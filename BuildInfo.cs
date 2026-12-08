@@ -72,6 +72,10 @@ internal static class BuildInfo
     //   * Protocol 25: boss snapshots carry the host boss's target (bt:), a boss replica levels up
     //     to the host phase, and remote hits that the host's replay refused are applied directly.
     //     A protocol 24 peer would keep its own boss target and phase.
+    //   * Protocol 26: remote hits carry their knockback, weapon pushes outside a hit travel as
+    //     "kb|" mob events, timed shooters follow the host's phase ("ts:"), carnivorous plants
+    //     share their bite, and bridge levers, secret levers and purple elevator buttons ("btn")
+    //     act for both players. A protocol 25 peer would ignore all of these.
     // These change how peers interpret the same exchange, so cross-version pairing is rejected.
-    public const int NetworkProtocolVersion = 25;
+    public const int NetworkProtocolVersion = 26;
 }

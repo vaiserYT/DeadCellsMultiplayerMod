@@ -156,6 +156,7 @@ public partial class InteractionSync :
         Hook_SwitchBossRune.close += Hook_SwitchBossRune_close;
         Hook_SwitchBossRune.updateCells += Hook_SwitchBossRune_updateCells;
         InstallTrapHooks();
+        InstallHazardHooks();
     }
 
     private static (double x, double y) GetEntityPixelPos(Entity e)
@@ -246,6 +247,7 @@ public partial class InteractionSync :
         PollLocalDoorUnlocks(ModEntry.me?._level, net);
         PollLocalFixtures(ModEntry.me?._level, net);
         PollTrapPhases(ModEntry.me?._level, net);
+        PollTimedShooterPhases(ModEntry.me?._level, net);
 
         if (net.TryConsumeInterDoorEvents(out var doorEvents))
             ApplyAndRelease(doorEvents, ApplyRemoteDoorEvents);
@@ -338,6 +340,7 @@ public partial class InteractionSync :
         _doorLockedState.Clear();
         ClearFixtureStateForLevel();
         ClearTrapStateForLevel();
+        ClearHazardStateForLevel();
         _elevatorLastInterSendTickMs.Clear();
         _elevatorLastAppliedSequence.Clear();
         _pressurePlateLastAppliedSequence.Clear();

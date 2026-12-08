@@ -465,9 +465,11 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             public readonly bool IsBoss;
             public readonly bool ReplaySpecialHit;
             public readonly double DamageHint;
+            public readonly double KnockbackX;
 
-            public PendingMobHitApply(Mob mob, int sourceUserId, int previousLife, int targetLife, int targetMaxLife, bool forceDie, int syncId, bool isBoss, bool replaySpecialHit, double damageHint)
+            public PendingMobHitApply(Mob mob, int sourceUserId, int previousLife, int targetLife, int targetMaxLife, bool forceDie, int syncId, bool isBoss, bool replaySpecialHit, double damageHint, double knockbackX = 0.0)
             {
+                KnockbackX = knockbackX;
                 Mob = mob;
                 SourceUserId = sourceUserId;
                 PreviousLife = previousLife;

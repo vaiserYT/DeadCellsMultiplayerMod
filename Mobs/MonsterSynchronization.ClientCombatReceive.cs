@@ -240,6 +240,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         continue;
                     }
 
+                    if (hit.KnockbackOnly)
+                    {
+                        // A push from the remote player's attack, no damage: the host gives its
+                        // enemy the same push so the remote screen's motion is not pulled back.
+                        if (isHost && !BossSyncHelpers.IsBossMob(mob))
+                            s_pendingRemoteKnockbacksScratch.Add((mob, hit.KnockbackX));
+                        continue;
+                    }
+
                     if (!TryGetMobLifeAndMaxSafe(mob, out var prevLife, out var maxLife))
                         continue;
 
@@ -280,11 +289,31 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         syncId,
                         isBoss,
                         replaySpecialHit,
-                        hit.DamageHint));
+                        hit.DamageHint,
+                        hit.KnockbackX));
                 }
             }
 
             LogRejectedPacketGeneration(isHost ? "mobHitOnHost" : "mobHitOnClient", rejectedCount, rejectedGeneration);
+
+            for (int i = 0; i < s_pendingRemoteKnockbacksScratch.Count; i++)
+            {
+                var (kbMob, kbx) = s_pendingRemoteKnockbacksScratch[i];
+                try
+                {
+                    if (kbMob != null && !kbMob.destroyed && kbMob.life > 0)
+                    {
+                        kbMob.bdx += kbx;
+                        if (MobSyncTrace.Enabled)
+                            Log.Information("[MobSync] host applied remote knockback dbdx={Delta}", kbx);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    DeadCellsMultiplayerMod.Tools.HookGuard.Report("ApplyRemoteKnockbackOnly", ex);
+                }
+            }
+            s_pendingRemoteKnockbacksScratch.Clear();
 
             FlushGhostDespawnEchoes(net, isHost);
 
@@ -325,7 +354,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     else
                     {
                         TryWakeMobForForcedSimulation(mob);
+                        var bdxBeforeReplay = ReadBdx(mob);
                         TryReplayIncomingSpecialHitReaction(mob, update.DamageHint);
+                        if (isHost && !update.IsBoss)
+                            ApplyRemoteHitKnockback(mob, update.SourceUserId, bdxBeforeReplay, update.KnockbackX);
                         appliedLife = GetMobLifeOrFallback(mob, update.TargetLife);
                         if (isHost && !update.IsBoss)
                             appliedLife = EnsureRemoteHitLanded(mob, update.PreviousLife, appliedLife, update.DamageHint);
@@ -461,6 +493,59 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             {
                 DeadCellsMultiplayerMod.Tools.HookGuard.Report("EnsureRemoteHitLanded", ex);
                 return lifeAfterReplay;
+            }
+        }
+
+        private static readonly List<(Mob Mob, double KnockbackX)> s_pendingRemoteKnockbacksScratch = new();
+
+        private static double ReadBdx(Mob mob)
+        {
+            try { return mob.bdx; } catch { return 0.0; }
+        }
+
+        /// <summary>
+        /// Host: gives a remote player's hit the knockback that player's game gave it.
+        /// </summary>
+        /// <remarks>
+        /// The native replay has to name a hero as the attacker, and the only hero in the host's
+        /// game is the host's. Its knockback therefore pushed the enemy away from the HOST: when the
+        /// joining player hit an enemy from the other side, the host threw it toward the joiner,
+        /// and on the joiner's screen it flew one way and then snapped back the other. The joiner's
+        /// game resolved the hit from where that player really stands, so its knockback is used
+        /// as is; packets without it (older peers) at least get the direction away from the
+        /// attacker's avatar.
+        /// </remarks>
+        private static void ApplyRemoteHitKnockback(Mob mob, int attackerUserId, double bdxBefore, double clientKnockbackX)
+        {
+            try
+            {
+                if (mob == null || mob.destroyed || mob.life <= 0)
+                    return;
+
+                if (clientKnockbackX != 0.0)
+                {
+                    mob.bdx = bdxBefore + clientKnockbackX;
+                    return;
+                }
+
+                var replayDelta = mob.bdx - bdxBefore;
+                if (System.Math.Abs(replayDelta) < 1e-6)
+                    return;
+
+                var net = LobbySession.NetRef;
+                if (net == null || !ModEntry.TryGetClientIndex(net.id, attackerUserId, out var slot))
+                    return;
+                var attacker = ModEntry.clients[slot];
+                if (attacker == null || attacker.destroyed)
+                    return;
+
+                var away = System.Math.Sign(GetWorldX(mob) - GetWorldX(attacker));
+                if (away != 0 && System.Math.Sign(replayDelta) != away)
+                    mob.bdx = bdxBefore - replayDelta;
+            }
+            catch (Exception ex)
+            {
+                DeadCellsMultiplayerMod.Tools.HookGuard.Report("ApplyRemoteHitKnockback", ex);
             }
         }
 

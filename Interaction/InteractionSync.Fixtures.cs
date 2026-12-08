@@ -198,6 +198,9 @@ public partial class InteractionSync
                         case FixtureKindTrap:
                             ApplyRemoteTrapEvent(level, ev);
                             break;
+                        case FixtureKindButton:
+                            ApplyRemoteButtonEvent(level, ev);
+                            break;
                     }
                 }
                 catch (Exception ex)

@@ -1460,6 +1460,7 @@ namespace DeadCellsMultiplayerMod
             if (DeadCellsMultiplayerMod.Tools.TestHarness.Enabled)
             {
                 DeadCellsMultiplayerMod.Tools.SmoothnessProbe.Frame();
+                DeadCellsMultiplayerMod.Tools.MobTrace.Frame();
                 DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.TestKillTimerFrame();
             }
             DetectAndSendBossCine();

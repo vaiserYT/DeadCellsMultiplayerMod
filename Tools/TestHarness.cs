@@ -202,6 +202,33 @@ internal static class TestHarness
                 output.AppendLine("OK " + DeadCellsMultiplayerMod.Interaction.InteractionSync.DescribeCineGuard());
                 break;
 
+            case "mtrace":
+            {
+                // mtrace <id> <seconds> | mtrace report: one enemy's drawn x, every frame.
+                if (parts.Length > 1 && parts[1] == "report") { output.AppendLine(MobTrace.Report()); break; }
+                var mob = FindMobBySyncId(level, int.Parse(parts[1], CultureInfo.InvariantCulture));
+                if (mob == null) { output.AppendLine("ERR no such mob"); break; }
+                var seconds = parts.Length > 2 ? double.Parse(parts[2], CultureInfo.InvariantCulture) : 2.0;
+                output.AppendLine(MobTrace.Start(mob, seconds));
+                break;
+            }
+
+            case "realhit":
+            {
+                // realhit <id> [dmg]: this player's hero really hits the enemy (native hit, with
+                // its knockback), as a weapon would; the mod's damage hook reports it as usual.
+                if (hero == null) { output.AppendLine("ERR no hero"); break; }
+                var mob = FindMobBySyncId(level, int.Parse(parts[1], CultureInfo.InvariantCulture));
+                if (mob == null) { output.AppendLine("ERR no such mob"); break; }
+                var dmg = parts.Length > 2 ? double.Parse(parts[2], CultureInfo.InvariantCulture) : 5.0;
+                var bdx0 = mob.bdx;
+                var life0 = mob.life;
+                dc.tool.atk.AttackUtils.Class.createFromHeroAndHit(hero, dmg, null, mob);
+                output.AppendLine(string.Create(CultureInfo.InvariantCulture,
+                    $"OK life {life0}->{mob.life} bdx {bdx0:0.###}->{mob.bdx:0.###} mob={mob.cx}:{mob.cy} hero={hero.cx}:{hero.cy}"));
+                break;
+            }
+
             case "setlife":
             {
                 // Test only, host: sets a mob's life to a share of its max (e.g. "setlife 43 0.3"),
@@ -428,6 +455,28 @@ internal static class TestHarness
                 break;
             }
 
+            case "activate":
+            {
+                // activate <cx> <cy>: this player's hero presses the interactive at that cell
+                // (button, lever...), as the interact key would.
+                if (hero == null || level?.entities == null) { output.AppendLine("ERR no hero"); break; }
+                var cx = int.Parse(parts[1], CultureInfo.InvariantCulture);
+                var cy = int.Parse(parts[2], CultureInfo.InvariantCulture);
+                var done = false;
+                for (var i = 0; i < level.entities.length && !done; i++)
+                {
+                    if (level.entities.getDyn(i) is not dc.en.Interactive it || it.cx != cx || it.cy != cy || Safe(() => it.destroyed, true))
+                        continue;
+                    var can = Safe(() => it.canBeActivated(hero), false);
+                    if (can)
+                        it.onActivate(hero, false);
+                    output.AppendLine($"OK {it.GetType().Name} canBeActivated={(can ? 1 : 0)}");
+                    done = true;
+                }
+                if (!done) output.AppendLine("ERR nothing interactive there");
+                break;
+            }
+
             case "find":
                 WriteFind(output, level, parts.Length > 1 ? parts[1] : string.Empty);
                 break;
@@ -487,6 +536,14 @@ internal static class TestHarness
                     " spd=" + F(Safe(() => a.speed, double.NaN)) +
                     " sg=" + Safe(() => a.syncGroup, -1) +
                     " seen=" + F(Safe(() => System.Math.Atan2(a.axe0.y, a.axe0.x), double.NaN)),
+                dc.en.ltrap.CarnivorousPlant p => "tOpen=" + F(Safe(() => p.tOpen, double.NaN)) +
+                    " tClose=" + F(Safe(() => p.tClose, double.NaN)) +
+                    " closedSpr=" + Safe(() => p.frontSprite?.groupName?.ToString() ?? "?", "?") +
+                    " boss=" + (Safe(() => p.fromGardenerBoss, false) ? 1 : 0),
+                dc.en.ltrap.TimedShooter s => "phase=" + F(PhaseOf(level, Safe(() => s.offsetF, double.NaN), Safe(() => s.tickS, double.NaN))) +
+                    " period=" + F(Safe(() => s.tickS, double.NaN) * 60.0),
+                dc.en.ltrap.TumulusTimedShooter s => "phase=" + F(PhaseOf(level, Safe(() => s.offsetF, double.NaN), Safe(() => s.tickS, double.NaN))) +
+                    " period=" + F(Safe(() => s.tickS, double.NaN) * 60.0),
                 _ => string.Empty
             };
             rows.Add($"trap type={trap.GetType().Name} cell={trap.cx:0000}:{trap.cy:0000} {state}");
@@ -498,6 +555,16 @@ internal static class TestHarness
             .Append(" utcMs=").Append(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()).AppendLine();
         foreach (var row in rows)
             output.AppendLine(row);
+    }
+
+    private static double PhaseOf(Level? level, double offsetF, double tickS)
+    {
+        var ftime = Safe(() => level!.game.ftime, double.NaN);
+        var period = tickS * 60.0;
+        if (!double.IsFinite(ftime) || !double.IsFinite(offsetF) || !(period > 0))
+            return double.NaN;
+        var r = (ftime - offsetF) % period;
+        return r < 0 ? r + period : r;
     }
 
     private static void WriteTypes(StringBuilder output, Level? level)
@@ -530,8 +597,16 @@ internal static class TestHarness
             if (entities.getDyn(i) is not Entity entity || Safe(() => entity.destroyed, true))
                 continue;
             var name = entity.GetType().Name;
-            if (name.Contains(needle, StringComparison.OrdinalIgnoreCase))
-                rows.Add($"{name} cell={entity.cx:0000}:{entity.cy:0000}");
+            if (!name.Contains(needle, StringComparison.OrdinalIgnoreCase))
+                continue;
+            var extra = entity switch
+            {
+                dc.en.inter.Portal p => $" light={(Safe(() => p.lightVisible, false) ? 1 : 0)} rootVisible={(Safe(() => p.root != null && p.root.visible, false) ? 1 : 0)}",
+                dc.en.inter.SecretLever l => $" used={(Safe(() => l.isUsed, false) ? 1 : 0)}",
+                dc.en.inter.PurpleElevatorButton b => $" activated={(Safe(() => b.isActivated, false) ? 1 : 0)}",
+                _ => string.Empty
+            };
+            rows.Add($"{name} cell={entity.cx:0000}:{entity.cy:0000}{extra}");
         }
 
         rows.Sort(StringComparer.Ordinal);

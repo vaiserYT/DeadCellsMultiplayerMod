@@ -50,6 +50,9 @@ public partial class InteractionSync
 
     // Client: one-way delay to the host, measured by echo, so a host angle can be projected to now.
     private double _trapOneWayMs = -1;
+    // The last few one-way samples; their minimum is the quickest the link gets (no jitter on top).
+    private readonly Queue<double> _trapRecentOneWayMs = new();
+    private double TrapMinOneWayMs => _trapRecentOneWayMs.Count > 0 ? _trapRecentOneWayMs.Min() : _trapOneWayMs;
     private long _lastTrapPingTickMs;
     private long _lastTrapPhaseReceivedTickMs;
 
@@ -319,6 +322,14 @@ public partial class InteractionSync
             return;
 
         var action = ev.Action ?? string.Empty;
+        if (action.StartsWith("ts:", StringComparison.Ordinal))
+        {
+            // Phase is host-owned, like the rotating traps below.
+            if (ev.UserId == HostUserId)
+                ApplyTimedShooterPhase(level, trap, action);
+            return;
+        }
+
         if (action.StartsWith("rot:", StringComparison.Ordinal))
         {
             // Phase is host-owned; a client never pushes its own clock onto the host.
@@ -349,6 +360,10 @@ public partial class InteractionSync
 
         switch (trap)
         {
+            case CarnivorousPlant plant when action == "close":
+                ApplyRemotePlantClose(plant);
+                break;
+
             case UnstablePF pf when action == "fire":
                 if (SafeRead(() => pf.ready, false))
                     pf.open();
@@ -445,6 +460,9 @@ public partial class InteractionSync
             return;
         var oneWay = rtt / 2.0;
         _trapOneWayMs = _trapOneWayMs <= 0 ? oneWay : _trapOneWayMs * 0.7 + oneWay * 0.3;
+        _trapRecentOneWayMs.Enqueue(oneWay);
+        while (_trapRecentOneWayMs.Count > 8)
+            _trapRecentOneWayMs.Dequeue();
     }
 
     /// <summary>

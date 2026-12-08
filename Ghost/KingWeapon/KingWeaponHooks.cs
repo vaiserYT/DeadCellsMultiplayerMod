@@ -243,21 +243,32 @@ internal static class KingWeaponHooks
     {
         if(KingWeaponSupport.IsInKingContext && ModEntry.me != null && ReferenceEquals(self, ModEntry.me))
             return;
+        var bdxBefore = ReadBdxSafe(self);
         orig(self, dx);
+        DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.OnEntityKnockedBack(self, bdxBefore);
+    }
+
+    private static double ReadBdxSafe(Entity self)
+    {
+        try { return self?.bdx ?? 0.0; } catch { return 0.0; }
     }
 
     private static void Hook_Entity_bump(Hook_Entity.orig_bump orig, Entity self, double dy, double ignoreResist, bool? dx)
     {
         if(KingWeaponSupport.IsInKingContext && ModEntry.me != null && ReferenceEquals(self, ModEntry.me))
             return;
+        var bdxBefore = ReadBdxSafe(self);
         orig(self, dy, ignoreResist, dx);
+        DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.OnEntityKnockedBack(self, bdxBefore);
     }
 
     private static void Hook_Entity_bumpAwayFrom(Hook_Entity.orig_bumpAwayFrom orig, Entity self, Entity e, double? pow, bool? ignoreResist)
     {
         if(KingWeaponSupport.IsInKingContext && ModEntry.me != null && ReferenceEquals(self, ModEntry.me))
             return;
+        var bdxBefore = ReadBdxSafe(self);
         orig(self, e, pow, ignoreResist);
+        DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.OnEntityKnockedBack(self, bdxBefore);
     }
 
     private static void Hook_Entity_cancelVelocities(Hook_Entity.orig_cancelVelocities orig, Entity self)

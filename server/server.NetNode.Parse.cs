@@ -525,8 +525,8 @@ public sealed partial class NetNode
         return true;
     }
 
-    /// <summary>Parse hit event: hit|life or hit|life|damageHint.</summary>
-    private static bool TryParseMobHitEvent(string ev, int index, double x, double y, int userId, string? mobType, int generation, out MobHit hit)
+    /// <summary>Parse hit event: hit|life, hit|life|damageHint or hit|life|damageHint|knockbackX.</summary>
+    internal static bool TryParseMobHitEvent(string ev, int index, double x, double y, int userId, string? mobType, int generation, out MobHit hit)
     {
         hit = default;
         if (string.IsNullOrEmpty(ev) || !ev.StartsWith("hit|", StringComparison.Ordinal))
@@ -543,8 +543,24 @@ public sealed partial class NetNode
         if (parts.Length > 2)
             double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out damageHint);
 
-        hit = new MobHit(userId, index, life, x, y, mobType ?? string.Empty, generation, damageHint);
+        var knockbackX = 0.0;
+        if (parts.Length > 3)
+            double.TryParse(parts[3], NumberStyles.Float, CultureInfo.InvariantCulture, out knockbackX);
+
+        hit = new MobHit(userId, index, life, x, y, mobType ?? string.Empty, generation, damageHint, knockbackX);
         return true;
+    }
+
+    /// <summary>Parse knockback event: kb|knockbackX (a push with no damage).</summary>
+    internal static bool TryParseMobKnockbackEvent(string ev, int index, double x, double y, int userId, string? mobType, int generation, out MobHit hit)
+    {
+        hit = default;
+        if (string.IsNullOrEmpty(ev) || !ev.StartsWith("kb|", StringComparison.Ordinal))
+            return false;
+        if (!double.TryParse(ev.AsSpan(3), NumberStyles.Float, CultureInfo.InvariantCulture, out var knockbackX))
+            return false;
+        hit = new MobHit(userId, index, -1, x, y, mobType ?? string.Empty, generation, 0.0, knockbackX, knockbackOnly: true);
+        return hit.KnockbackX != 0.0;
     }
 
     /// <summary>Parse MOBEVENT payload. Format: idx,x,y,dir[,type]§event1§event2;idx2,x2,y2,dir2[,type2]§event1. Events use § separator (they contain |).</summary>

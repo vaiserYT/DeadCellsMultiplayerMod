@@ -57,6 +57,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                   double.IsFinite(target.Dy) &&
                   System.Math.Abs(target.Dy) > ClientJumpVelocityEpsilon));
             var preserveLocalMotion = HasLocalQueuedOrChargingSkill(self) || networkAttackActive;
+            // This player's own hit just knocked the enemy back. Host updates in this window predate
+            // the hit, so X is left to the local knockback unless the gap is already large.
+            var localKnockback = hasGravity && !forcePositionSnap && IsClientLocalKnockbackActive(self);
 
             // The host position remains authoritative even while a native attack animation/action is
             // running on the replica. Previously those attack windows skipped position convergence,
@@ -141,6 +144,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         // Once the horizontal error is large, allow X convergence regardless of
                         // the vertical gap — the safe-landing/vertical paths handle Y separately.
                         absDeltaXForGate >= ClientGroundedMaxDirectCorrectionDistancePx;
+
+                    if (localKnockback && absDeltaXForGate < ClientLocalKnockbackMaxFreeDriftPx)
+                        canCorrectHorizontally = false;
 
                     if (canCorrectHorizontally)
                     {
@@ -243,6 +249,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         hasGravity,
                         syncY,
                         preserveLocalMotion,
+                        localKnockback,
                         safeGroundedLanding,
                         deltaX,
                         deltaY,
@@ -437,6 +444,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             bool hasGravity,
             bool syncY,
             bool preserveLocalMotion,
+            bool localKnockback,
             bool safeGroundedLanding,
             double deltaX,
             double deltaY,
@@ -447,6 +455,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             try
             {
+
                 var hostDx = double.IsFinite(target.Dx)
                     ? System.Math.Clamp(target.Dx, -ClientReplicaVelocityMaxRawMagnitude, ClientReplicaVelocityMaxRawMagnitude)
                     : 0.0;
@@ -454,9 +463,11 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
                 // During a host-selected native action, keep small local phase differences so the
                 // animation/skill can finish naturally. Correct meaningful divergence immediately.
-                if (!preserveLocalMotion ||
-                    System.Math.Abs(deltaX) >= ClientGroundedMaxCorrectionPxPerFrame ||
-                    System.Math.Abs(localDx - hostDx) > 0.50)
+                // During this player's own knockback the local velocity is the newer truth.
+                if (!localKnockback &&
+                    (!preserveLocalMotion ||
+                     System.Math.Abs(deltaX) >= ClientGroundedMaxCorrectionPxPerFrame ||
+                     System.Math.Abs(localDx - hostDx) > 0.50))
                 {
                     mob.dx = hostDx;
                     mob.bdx = 0;
@@ -788,6 +799,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             if (targetMaxLife > 0 && mob.maxLife != targetMaxLife)
                 mob.maxLife = targetMaxLife;
+
+            if (IsClient(LobbySession.NetRef))
+                targetLife = FilterClientPredictedLife(mob, targetLife);
 
             var clampedLife = targetLife;
             if (mob.maxLife > 0)

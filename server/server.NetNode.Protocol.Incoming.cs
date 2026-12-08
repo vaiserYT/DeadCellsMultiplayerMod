@@ -348,6 +348,11 @@ public sealed partial class NetNode
                                     AddBoundedLocked(_pendingMobHits, hit, PendingMobHitLimit);
                                 }
                             }
+                            else if (ev.StartsWith("kb|", StringComparison.Ordinal) && _role == NetRole.Host)
+                            {
+                                if (TryParseMobKnockbackEvent(ev, u.Index, u.X, u.Y, effectiveUserId, u.Type, u.Generation, out var kb))
+                                    AddBoundedLocked(_pendingMobHits, kb, PendingMobHitLimit);
+                            }
                             else if (ev == "die")
                             {
                                 var die = new MobDie(effectiveUserId, u.Index, u.X, u.Y, u.Generation, u.Type);

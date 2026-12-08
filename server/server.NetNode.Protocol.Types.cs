@@ -198,9 +198,22 @@ public sealed partial class NetNode
         public readonly double Y;
         public readonly string Type;
         public readonly double DamageHint;
+        /// <summary>
+        /// Horizontal knockback (cells per frame, signed) the sender's own game gave the enemy for
+        /// this hit; 0 when unknown. The sender's game resolved the hit from where that player
+        /// really stands, so it is the authority on direction and strength.
+        /// </summary>
+        public readonly double KnockbackX;
+        /// <summary>
+        /// True for a "kb|" event: the sender's attack pushed the enemy outside the damage call
+        /// (shield bashes, heavy weapons...). Carries no damage; the host only applies the push.
+        /// </summary>
+        public readonly bool KnockbackOnly;
 
-        public MobHit(int userId, int mobIndex, int hp, double x, double y, string type = "", int generation = 0, double damageHint = 0.0)
+        public MobHit(int userId, int mobIndex, int hp, double x, double y, string type = "", int generation = 0, double damageHint = 0.0, double knockbackX = 0.0, bool knockbackOnly = false)
         {
+            KnockbackOnly = knockbackOnly;
+            KnockbackX = double.IsFinite(knockbackX) && System.Math.Abs(knockbackX) <= 4.0 ? knockbackX : 0.0;
             UserId = userId;
             MobIndex = mobIndex;
             Generation = generation;

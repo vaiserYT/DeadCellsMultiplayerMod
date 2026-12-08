@@ -72,6 +72,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         private const double ClientGroundedBaseCorrectionPxPerFrame = 2.25;
         private const double ClientGroundedMaxCorrectionPxPerFrame = 4.50;
         private const double ClientGroundedMaxDirectCorrectionDistancePx = 24.0 * 8.0;
+        /// <summary>During a local knockback, host corrections wait unless the gap exceeds this.</summary>
+        private const double ClientLocalKnockbackMaxFreeDriftPx = 24.0 * 4.0;
         /// <summary>Large grounded drift (elite teleports/charges or a missed packet) must still converge instead of freezing forever.</summary>
         private const double ClientGroundedLargeDriftCorrectionPxPerFrame = 10.0;
         private const double ClientGroundedEmergencyDriftCorrectionPxPerFrame = 16.0;

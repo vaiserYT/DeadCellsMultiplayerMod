@@ -148,4 +148,40 @@ public sealed class MobWireTransportTests
         var line = "MOBMOVE|" + new string('1', 2000) + "\n";
         Assert.False(NetNode.ShouldSendSteamUnreliable(line, Encoding.UTF8.GetByteCount(line)));
     }
+
+    [Fact]
+    public void HitEventCarriesKnockbackWhenPresent()
+    {
+        Assert.True(NetNode.TryParseMobHitEvent("hit|120|7|-0.035", 4, 0, 0, 2, "Zombie", 1, out var hit));
+        Assert.Equal(120, hit.Hp);
+        Assert.Equal(7.0, hit.DamageHint);
+        Assert.Equal(-0.035, hit.KnockbackX);
+        Assert.False(hit.KnockbackOnly);
+
+        // Older senders: no knockback field.
+        Assert.True(NetNode.TryParseMobHitEvent("hit|120|7", 4, 0, 0, 2, "Zombie", 1, out var old));
+        Assert.Equal(0.0, old.KnockbackX);
+    }
+
+    [Theory]
+    [InlineData("kb|0.1", 0.1)]
+    [InlineData("kb|-0.25", -0.25)]
+    public void KnockbackEventIsAPushWithoutDamage(string ev, double expected)
+    {
+        Assert.True(NetNode.TryParseMobKnockbackEvent(ev, 4, 0, 0, 2, "Zombie", 1, out var hit));
+        Assert.True(hit.KnockbackOnly);
+        Assert.Equal(expected, hit.KnockbackX);
+        Assert.Equal(0.0, hit.DamageHint);
+    }
+
+    [Theory]
+    [InlineData("kb|0")]          // no push
+    [InlineData("kb|NaN")]
+    [InlineData("kb|9")]          // beyond any real knockback: rejected, never applied
+    [InlineData("kb|")]
+    [InlineData("hit|5")]
+    public void MalformedOrImplausibleKnockbackIsRejected(string ev)
+    {
+        Assert.False(NetNode.TryParseMobKnockbackEvent(ev, 4, 0, 0, 2, "Zombie", 1, out _));
+    }
 }
