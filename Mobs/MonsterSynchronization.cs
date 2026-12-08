@@ -1281,6 +1281,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
                     if (isHost && isSyncMob)
                         TryMaintainHostBossSurvivorTarget(self);
+                    if (isHost && isSyncMob)
+                        TryBalanceHostBossAggro(self);
 
                     if (isHost && isSyncMob)
                         TryApplyHostClientVisibilityInterest(self);

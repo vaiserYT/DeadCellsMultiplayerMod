@@ -110,8 +110,71 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             var update = new NetNode.MobEventUpdate(
                 syncId, GetSyncX(mob), GetSyncY(mob), 0, SingleEvent(hitEvent), BuildMobStateTypeSignature(mob), identityToken);
             net.SendMobEvents(SingleUpdate(update));
+            if (life == 0)
+            {
+                s_testKillMob = mob;
+                s_testKillStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                s_testKillResult = $"pending id={syncId}";
+            }
             return $"OK hit id={syncId} life {before} -> {life}";
         }
+
+        /// <summary>Test: how a client would resolve each player id as this enemy's attack target.</summary>
+        internal static string DescribeTargetResolution(int syncId)
+        {
+            Mob? mob;
+            lock (Sync)
+                mob = ResolveTrackedMobBySyncIdLocked(syncId);
+            if (mob == null)
+                return "ERR no enemy with that id";
+            var sb = new System.Text.StringBuilder();
+            var localId = LobbySession.NetRef?.id ?? 0;
+            sb.Append("localId=").Append(localId);
+            for (var uid = 1; uid <= 4; uid++)
+            {
+                sb.Append(" | uid").Append(uid).Append(':');
+                dc.Entity? e = null;
+                if (uid == localId)
+                    e = ModEntry.me;
+                else if (ModEntry.TryGetClientIndex(localId, uid, out var index))
+                    e = ModEntry.clients[index];
+                if (e == null) { sb.Append("none"); continue; }
+                bool opp = false, pres = false, direct = false;
+                try { opp = mob.isOpponent(e); } catch { }
+                try { pres = IsPreservablePlayerCombatTargetEntity(e); } catch { }
+                try { direct = TryResolveClientDirectPlayerCombatTarget(mob, uid, out _); } catch { }
+                sb.Append(e.GetType().Name).Append(" opp=").Append(opp ? 1 : 0).Append(" pres=").Append(pres ? 1 : 0).Append(" direct=").Append(direct ? 1 : 0);
+            }
+            return sb.ToString();
+        }
+
+        private static Mob? s_testKillMob;
+        private static long s_testKillStart;
+        private static string s_testKillResult = "none";
+
+        /// <summary>
+        /// Client test: after a lethal <see cref="TestClientHit"/>, checks every frame for the
+        /// host's confirmed death (the client never runs it on its own) and records how long the
+        /// player saw the enemy alive at 1 HP. Read with the "killtime" harness command.
+        /// </summary>
+        internal static void TestKillTimerFrame()
+        {
+            var mob = s_testKillMob;
+            if (mob == null)
+                return;
+            var ms = (System.Diagnostics.Stopwatch.GetTimestamp() - s_testKillStart) * 1000.0 /
+                     System.Diagnostics.Stopwatch.Frequency;
+            bool dead;
+            try { dead = mob.destroyed || mob.life <= 0; } catch { dead = true; }
+            if (dead || ms > 5000)
+            {
+                s_testKillResult = string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                    $"{(dead ? "confirmed" : "TIMEOUT")} after {ms:0} ms");
+                s_testKillMob = null;
+            }
+        }
+
+        internal static string TestKillTime() => s_testKillResult;
 
         internal static string DescribeStrandedForDiagnostics() => DescribeStrandedRecoveryForDiagnostics();
 

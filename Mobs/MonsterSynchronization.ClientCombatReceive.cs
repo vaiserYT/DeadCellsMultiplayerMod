@@ -327,6 +327,12 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         TryWakeMobForForcedSimulation(mob);
                         TryReplayIncomingSpecialHitReaction(mob, update.DamageHint);
                         appliedLife = GetMobLifeOrFallback(mob, update.TargetLife);
+                        if (isHost && !update.IsBoss)
+                            appliedLife = EnsureRemoteHitLanded(mob, update.PreviousLife, appliedLife, update.DamageHint);
+                        if (MobSyncTrace.Enabled)
+                            Log.Information(
+                                "[MobSync] remote hit replay syncId={SyncId} life {Before}->{After} hint={Hint} host={IsHost}",
+                                update.SyncId, update.PreviousLife, appliedLife, update.DamageHint, isHost);
                     }
                 }
                 else if (update.ForceDie)
@@ -408,6 +414,54 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             }
 
             s_pendingMobHitAppliesScratch.Clear();
+        }
+
+        /// <summary>
+        /// Host: makes a remote player's hit on a normal enemy count even when the native replay
+        /// did not land it.
+        /// </summary>
+        /// <remarks>
+        /// The client already resolved the hit with its own vanilla rules (shield blocks, armour,
+        /// crits, from where that player actually stands) and reports the damage it dealt. The
+        /// host's replay is attributed to the HOST's hero, and vanilla regularly refuses it
+        /// (measured: a 5-damage hit applied once and then 268 -> 268 on every later hit, and a
+        /// 327-damage killing blow ignored outright). The client was left with an enemy it could
+        /// hit forever without killing. Bosses are excluded: their invulnerable phases are real
+        /// and handled by the boss path.
+        /// </remarks>
+        private static int EnsureRemoteHitLanded(Mob mob, int prevLife, int lifeAfterReplay, double damageHint)
+        {
+            if (!double.IsFinite(damageHint) || damageHint < 1.0)
+                return lifeAfterReplay;
+
+            try
+            {
+                if (mob.destroyed || lifeAfterReplay <= 0)
+                    return lifeAfterReplay;
+
+                var expected = (int)System.Math.Max(0.0, prevLife - System.Math.Round(damageHint));
+                if (lifeAfterReplay <= expected)
+                    return lifeAfterReplay; // the native hit landed in full
+
+                // Genuinely unhittable right now (spawning, a scripted invulnerable state).
+                if (!mob.canBeHit())
+                    return lifeAfterReplay;
+
+                if (expected <= 0)
+                {
+                    mob.life = 0;
+                    mob.onDie();
+                    return 0;
+                }
+
+                mob.life = expected;
+                return expected;
+            }
+            catch (Exception ex)
+            {
+                DeadCellsMultiplayerMod.Tools.HookGuard.Report("EnsureRemoteHitLanded", ex);
+                return lifeAfterReplay;
+            }
         }
 
         private static void TryApplyHostBossFinishingHit(Mob mob, int targetMaxLife)

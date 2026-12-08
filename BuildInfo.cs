@@ -69,6 +69,9 @@ internal static class BuildInfo
     //     level id. Protocol 18 interpreted the second field as the seed itself.
     //   * Position snapshots carry the sender level id plus a monotonic sequence, so a delayed
     //     unreliable Steam packet from the previous passage cannot overwrite new-world coordinates.
+    //   * Protocol 25: boss snapshots carry the host boss's target (bt:), a boss replica levels up
+    //     to the host phase, and remote hits that the host's replay refused are applied directly.
+    //     A protocol 24 peer would keep its own boss target and phase.
     // These change how peers interpret the same exchange, so cross-version pairing is rejected.
-    public const int NetworkProtocolVersion = 24;
+    public const int NetworkProtocolVersion = 25;
 }

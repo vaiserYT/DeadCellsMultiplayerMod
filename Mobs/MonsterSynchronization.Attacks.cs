@@ -381,6 +381,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return;
             }
 
+            EnforceHostChosenTarget(mob);
+
             RefreshClientNetworkAttackState(mob);
             var queuedOrCharging = HasLocalQueuedOrChargingSkill(mob);
             var networkAttackActive = IsClientNetworkAttackActive(mob);
@@ -469,19 +471,75 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             return cleared;
         }
 
+        /// <summary>
+        /// Client: keep the replica on the player the HOST's enemy last attacked.
+        /// </summary>
+        /// <remarks>
+        /// Vanilla AI only knows one hero, the local one. Whenever the brain runs (it is unlocked
+        /// while a host-chosen skill charges, and bosses chain skills back to back) it re-targets
+        /// the local player. Aimed attacks then went at the wrong person: measured on Time Keeper,
+        /// host boss tgt=host while the client's copy stayed on the client, even with the client
+        /// at the far end of the arena, so its shurikens flew at a player the real boss ignored.
+        /// </remarks>
+        /// <summary>Host: the co-op user id of the player this boss is after (0 = none), for the boss state.</summary>
+        internal static int GetHostTargetUserIdForBossState(Mob mob)
+        {
+            var net = LobbySession.NetRef;
+            if (mob == null || net == null || !IsHost(net))
+                return 0;
+            try { return ResolveHostTargetUserId(mob.aTarget, net.id); }
+            catch { return 0; }
+        }
+
+        /// <summary>Client: adopt the host boss's current target (from the boss state) as the enforced one.</summary>
+        internal static void ApplyHostBossTargetUserId(Mob mob, int targetUserId)
+        {
+            if (mob == null || targetUserId <= 0 || !IsClient(LobbySession.NetRef))
+                return;
+            if (!TryResolveClientDirectPlayerCombatTarget(mob, targetUserId, out var target))
+                return;
+            lock (Sync)
+                clientCachedAttackTargetByMob[mob] = target;
+        }
+
+        private static void EnforceHostChosenTarget(Mob mob)
+        {
+            Entity? hostChosen;
+            lock (Sync)
+                clientCachedAttackTargetByMob.TryGetValue(mob, out hostChosen);
+            if (hostChosen == null)
+                return;
+
+            try
+            {
+                if (ReferenceEquals(mob.aTarget, hostChosen))
+                    return;
+                if (!IsPreservablePlayerCombatTargetForMob(mob, hostChosen))
+                    return;
+                mob.setAttackTarget(hostChosen);
+            }
+            catch
+            {
+            }
+        }
+
         private static void TryLockClientMobAiAuthority(Mob mob)
         {
             if (mob == null)
                 return;
 
+            bool newlyTracked;
             lock (Sync)
-            {
-                if (!clientAiLockedMobs.Add(mob))
-                    return;
-            }
+                newlyTracked = clientAiLockedMobs.Add(mob);
 
             try
             {
+                // Vanilla code unlocks AI on its own too (end of an intro cinematic, stun or
+                // scripted state), behind the back of this bookkeeping. The replica then thinks
+                // for itself and picks its own targets and attacks (seen: client Time Keeper
+                // aiLocked=0 mid-fight). Re-lock whenever the native state says it is free.
+                if (!newlyTracked && mob.aiLocked())
+                    return;
                 mob.lockAiS(ClientAiAuthorityLockDurationSeconds);
             }
             catch

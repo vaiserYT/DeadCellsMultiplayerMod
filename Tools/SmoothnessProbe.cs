@@ -28,7 +28,7 @@ internal static class SmoothnessProbe
 
     private readonly record struct Stats(
         int Updates, double MedianIntervalMs, int Gaps40, int Gaps70, double MaxGapMs,
-        int Snaps, int Flips, double MedianStepPx);
+        int Snaps, int Flips, double MedianStepPx, double MaxStepPx = 0);
 
     private static bool s_active;
     private static long s_startTimestamp;
@@ -195,7 +195,8 @@ internal static class SmoothnessProbe
             mobs.Count > 0 ? mobs.Max(s => s.MaxGapMs) : 0,
             mobs.Sum(s => s.Snaps),
             mobs.Sum(s => s.Flips),
-            mobs.Count > 0 ? Median(mobs.Select(s => s.MedianStepPx)) : 0);
+            mobs.Count > 0 ? Median(mobs.Select(s => s.MedianStepPx)) : 0,
+            mobs.Count > 0 ? mobs.Max(s => s.MaxStepPx) : 0);
         sb.Append("mobs   tracked=").Append(s_mobTrackList.Count).Append(" moving=").Append(mobs.Count).Append(' ')
           .Append(Describe(combined));
         return sb.ToString();
@@ -203,7 +204,7 @@ internal static class SmoothnessProbe
 
     private static string Describe(Stats s) =>
         $"updates={s.Updates} medianUpdateMs={F(s.MedianIntervalMs)} gapsOver40ms={s.Gaps40} gapsOver70ms={s.Gaps70} " +
-        $"maxGapMs={F(s.MaxGapMs)} snaps={s.Snaps} flips={s.Flips} medianStepPx={F(s.MedianStepPx)}";
+        $"maxGapMs={F(s.MaxGapMs)} snaps={s.Snaps} flips={s.Flips} medianStepPx={F(s.MedianStepPx)} maxStepPx={F(s.MaxStepPx)}";
 
     private static Stats Analyse(Track track)
     {
@@ -264,7 +265,7 @@ internal static class SmoothnessProbe
         }
 
         return new Stats(changes.Count, intervals.Count > 0 ? Median(intervals) : 0, gaps40, gaps70, maxGap,
-            snaps, flips, medianStep);
+            snaps, flips, medianStep, changes.Max(c => c.step));
     }
 
     private static double Median(IEnumerable<double> values)

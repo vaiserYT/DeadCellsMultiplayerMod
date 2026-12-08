@@ -5,6 +5,7 @@ using dc.en;
 using dc.en.inter;
 using dc.en.inter.zdoor;
 using dc.pr;
+using ModCore.Utilities;
 using DeadCellsMultiplayerMod.Mobs.Bosses;
 using MobSync = DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization;
 
@@ -168,9 +169,65 @@ internal static class TestHarness
                     parts.Length > 2 ? int.Parse(parts[2], CultureInfo.InvariantCulture) : 100));
                 break;
 
+            case "aggrowhy":
+            {
+                var bm = FindMobBySyncId(level, int.Parse(parts[1], CultureInfo.InvariantCulture));
+                output.AppendLine(bm == null ? "ERR no such mob" : MobSync.DescribeHostBossAggro(bm));
+                break;
+            }
+
+            case "tgtwhy":
+                output.AppendLine(MobSync.DescribeTargetResolution(int.Parse(parts[1], CultureInfo.InvariantCulture)));
+                break;
+
+            case "killtime":
+                output.AppendLine(MobSync.TestKillTime());
+                break;
+
+            case "bump":
+            {
+                // bump <id> [pow]: the game's own knockback, away from this player's hero, on this
+                // machine's copy of the enemy. On the host it is an authoritative knockback the
+                // client must show smoothly; on a client it is what a weapon hit does locally.
+                var id = int.Parse(parts[1], CultureInfo.InvariantCulture);
+                var pow = parts.Length > 2 ? double.Parse(parts[2], CultureInfo.InvariantCulture) : 1.0;
+                var mob = FindMobBySyncId(level, id);
+                if (mob == null || hero == null) { output.AppendLine("ERR no such mob or no hero"); break; }
+                mob.bumpAwayFrom(hero, pow, true);
+                output.AppendLine(string.Create(CultureInfo.InvariantCulture, $"OK bump id={id} pow={pow} dx={mob.dx:0.###} dy={mob.dy:0.###}"));
+                break;
+            }
+
             case "cineguard":
                 output.AppendLine("OK " + DeadCellsMultiplayerMod.Interaction.InteractionSync.DescribeCineGuard());
                 break;
+
+            case "setlife":
+            {
+                // Test only, host: sets a mob's life to a share of its max (e.g. "setlife 43 0.3"),
+                // so later boss phases can be reached without a long fight.
+                if (LobbySession.NetRef?.IsHost != true) { output.AppendLine("ERR host only"); break; }
+                var mob = FindMobBySyncId(level, int.Parse(parts[1], CultureInfo.InvariantCulture));
+                if (mob == null) { output.AppendLine("ERR no such mob"); break; }
+                var share = double.Parse(parts[2], CultureInfo.InvariantCulture);
+                mob.life = System.Math.Max(1, (int)(mob.maxLife * share));
+                if (mob is dc.en.mob.Boss b) { try { b.checkForLevelUp(); } catch { } }
+                output.AppendLine($"OK life={mob.life}/{mob.maxLife}");
+                break;
+            }
+
+            case "cineskip":
+            {
+                // Test only: ends the running cutscene the way the skip button would, for intros
+                // that wait on a dialogue key press the test rig cannot give.
+                var cine = Safe(() => dc.pr.Game.Class.ME?.curCine, null);
+                if (cine == null || Safe(() => cine.destroyed, true)) { output.AppendLine("ERR no cine"); break; }
+                var name = cine.GetType().Name;
+                try { cine.closeAllSays(); } catch { }
+                cine.cm?.skip();
+                output.AppendLine("OK skipped " + name);
+                break;
+            }
 
             case "mobfix":
                 output.AppendLine("OK " + MobSync.DescribeStrandedForDiagnostics());
@@ -321,6 +378,17 @@ internal static class TestHarness
                     active.Append(' ').Append(i).Append('x').Append(perId.length);
                 }
                 output.Append("OK active=").Append(total).Append(active).AppendLine();
+                break;
+            }
+
+            case "setdest":
+            {
+                // setdest <cx> <cy> <LevelId>: retarget an exit (run on BOTH peers, then "exit" on
+                // the host) to reach a boss arena without playing the whole route.
+                var exit = FindAt<Exit>(level, parts);
+                if (exit == null || parts.Length < 4) { output.AppendLine("ERR no exit there / no level id"); break; }
+                exit.destLevel = parts[3].AsHaxeString();
+                output.AppendLine($"OK exit {exit.cx}:{exit.cy} dest={exit.destLevel}");
                 break;
             }
 
@@ -551,20 +619,32 @@ internal static class TestHarness
             {
                 rows.Add(string.Create(
                     CultureInfo.InvariantCulture,
-                    $"id={MobSync.GetSyncIdForDiagnostics(mob)} type={type} life={Safe(() => mob.life, -1)}/{Safe(() => mob.maxLife, -1)} {DeadCellsMultiplayerMod.Mobs.Bosses.BossStateSync.DescribeForDiagnostics(mob)} aiLocked={(Safe(() => mob.aiLocked(), false) ? 1 : 0)} cell={Safe(() => mob.cx, 0)}:{Safe(() => mob.cy, 0)} anim={Safe(() => mob.spr?.groupName?.ToString(), "?")}"));
+                    $"id={MobSync.GetSyncIdForDiagnostics(mob)} type={type} life={Safe(() => mob.life, -1)}/{Safe(() => mob.maxLife, -1)} {DeadCellsMultiplayerMod.Mobs.Bosses.BossStateSync.DescribeForDiagnostics(mob)} aiLocked={(Safe(() => mob.aiLocked(), false) ? 1 : 0)} cell={Safe(() => mob.cx, 0)}:{Safe(() => mob.cy, 0)} anim={Safe(() => mob.spr?.groupName?.ToString(), "?")} tgt={TargetOf(mob)}"));
                 continue;
             }
             var x = Safe(() => (mob.cx + mob.xr) * 24.0, 0.0);
             var y = Safe(() => (mob.cy + mob.yr) * 24.0, 0.0);
             rows.Add(string.Create(
                 CultureInfo.InvariantCulture,
-                $"id={MobSync.GetSyncIdForDiagnostics(mob)} type={type} px={F(x)} py={F(y)} life={Safe(() => mob.life, -1)} elite={(Safe(() => mob.elite, false) ? 1 : 0)} boss={(BossSyncHelpers.IsBossMob(mob) ? 1 : 0)} aiLocked={(Safe(() => mob.aiLocked(), false) ? 1 : 0)} localAuth={(MobSync.IsClientLocalAuthorityForDiagnostics(mob) ? 1 : 0)}"));
+                $"id={MobSync.GetSyncIdForDiagnostics(mob)} type={type} px={F(x)} py={F(y)} life={Safe(() => mob.life, -1)} elite={(Safe(() => mob.elite, false) ? 1 : 0)} boss={(BossSyncHelpers.IsBossMob(mob) ? 1 : 0)} aiLocked={(Safe(() => mob.aiLocked(), false) ? 1 : 0)} localAuth={(MobSync.IsClientLocalAuthorityForDiagnostics(mob) ? 1 : 0)} tgt={TargetOf(mob)}"));
         }
 
         rows.Sort(StringComparer.Ordinal);
         output.Append("count=").Append(rows.Count).AppendLine();
         foreach (var row in rows)
             output.AppendLine(row);
+    }
+
+    /// <summary>Who this enemy is going after: me (this machine's hero), remote (the other player), none.</summary>
+    private static string TargetOf(Mob mob)
+    {
+        var target = Safe<Entity?>(() => mob.aTarget, null);
+        if (target == null)
+            return "none";
+        if (ReferenceEquals(target, ModEntry.me))
+            return "me";
+        var name = target.GetType().Name;
+        return name.Contains("King", StringComparison.Ordinal) || name.Contains("Ghost", StringComparison.Ordinal) ? "remote" : name;
     }
 
     private static void WriteDoors(StringBuilder output, Level? level)

@@ -824,6 +824,8 @@ namespace DeadCellsMultiplayerMod
             _pendingClientDisposeTicks.Remove(slot);
         }
 
+        private readonly long[] _lastDestroyedKingRebuildMs = new long[NetNode.MaxClientSlots];
+
         private GhostKing? EnsureClientKingSlot(int slot)
         {
             var existingDuringTransition = slot >= 0 && slot < clients.Length ? clients[slot] : null;
@@ -837,7 +839,25 @@ namespace DeadCellsMultiplayerMod
 
             var existing = clients[slot];
             if (existing != null)
-                return existing;
+            {
+                var destroyed = true;
+                try { destroyed = existing.destroyed; } catch { }
+                if (!destroyed)
+                    return existing;
+
+                // The game itself can destroy the shell mid-level (Dracula's second form clears
+                // the arena, for one). Keeping the dead reference left the partner invisible and
+                // untargetable for the rest of the level, so rebuild it - at most every 2 s.
+                var nowMs = System.Environment.TickCount64;
+                if (nowMs - _lastDestroyedKingRebuildMs[slot] < 2000)
+                    return null;
+                _lastDestroyedKingRebuildMs[slot] = nowMs;
+                Logger.Warning(
+                    "[NetMod] Remote GhostKing slot={Slot} remoteId={RemoteId} was destroyed by the game; rebuilding",
+                    slot,
+                    clientIds[slot]);
+                ClearRemoteKingRuntimeSlot(slot);
+            }
 
             if (_ghost == null || me == null || me._level == null)
                 return null;
@@ -1370,36 +1390,7 @@ namespace DeadCellsMultiplayerMod
                 if (client == null && head == null)
                     continue;
 
-                _pendingClientDisposeTicks.Remove(slot);
-
-                // The GhostKing itself was already destroyed by the save purge. Avoid calling its
-                // disposal path a second time. The head is a separate runtime process, so retire it
-                // defensively before dropping our reference.
-                clientHeads[slot] = null;
-                if (head != null)
-                {
-                    try
-                    {
-                        if (!TryDisposeRuntimeProcessImmediately(head))
-                            head.dispose();
-                    }
-                    catch
-                    {
-                    }
-                }
-
-                clients[slot] = null!;
-                pendingClientHeadRecreate[slot] = false;
-                ResetGhostHeadRuntimeState(slot);
-
-                clientLastBodyAnims[slot] = null;
-                clientLastBodyAnimQueues[slot] = null;
-                clientLastBodyAnimGs[slot] = null;
-                clientLastHeadAnims[slot] = null;
-                clientLastDirs[slot] = 0;
-                clientLastDownedOffsets[slot] = false;
-                rLastX[slot] = 0;
-                rLastY[slot] = 0;
+                ClearRemoteKingRuntimeSlot(slot);
                 invalidated++;
             }
 
@@ -1416,6 +1407,46 @@ namespace DeadCellsMultiplayerMod
             // GhostKing in that teardown window and could later crash native skin/head cleanup
             // (notably Null access .heroHeadSkin). If gameplay continues, the normal hero update
             // calls ReceiveGhostCoords on the next live frame and recreates the shell safely.
+        }
+
+        /// <summary>
+        /// Drops this game's runtime shell for a remote player (body and head) while keeping the
+        /// player's network identity, labels and cosmetics, so the next snapshot rebuilds it.
+        /// The body is assumed to be destroyed already; it is not disposed a second time.
+        /// </summary>
+        private void ClearRemoteKingRuntimeSlot(int slot)
+        {
+            _pendingClientDisposeTicks.Remove(slot);
+
+            // The GhostKing itself is already destroyed (save purge, or the game). Avoid calling its
+            // disposal path a second time. The head is a separate runtime process, so retire it
+            // defensively before dropping our reference.
+            var head = clientHeads[slot];
+            clientHeads[slot] = null;
+            if (head != null)
+            {
+                try
+                {
+                    if (!TryDisposeRuntimeProcessImmediately(head))
+                        head.dispose();
+                }
+                catch
+                {
+                }
+            }
+
+            clients[slot] = null!;
+            pendingClientHeadRecreate[slot] = false;
+            ResetGhostHeadRuntimeState(slot);
+
+            clientLastBodyAnims[slot] = null;
+            clientLastBodyAnimQueues[slot] = null;
+            clientLastBodyAnimGs[slot] = null;
+            clientLastHeadAnims[slot] = null;
+            clientLastDirs[slot] = 0;
+            clientLastDownedOffsets[slot] = false;
+            rLastX[slot] = 0;
+            rLastY[slot] = 0;
         }
 
         private void DisposeClientSlot(int slot, bool clearIdentity)

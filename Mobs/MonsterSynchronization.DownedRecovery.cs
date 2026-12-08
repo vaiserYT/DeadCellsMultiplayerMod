@@ -177,6 +177,131 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             }
         }
 
+        private const long HostBossAggroReviewIntervalMs = 2500;
+        private const double HostBossAggroSwitchMarginPx = 24.0 * 6.0;
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Mob, System.Runtime.CompilerServices.StrongBox<long>> s_hostBossAggroReview = new();
+        // The player each boss is committed to between reviews. Vanilla boss AI resets aTarget to
+        // the host's hero within moments (measured: switched to the client, back on the host by the
+        // next sample), so the choice is re-applied every frame until the next review.
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Mob, Entity> s_hostBossChosenTarget = new();
+
+        /// <summary>
+        /// Host: lets a boss turn on whichever player is clearly closer.
+        /// </summary>
+        /// <remarks>
+        /// Vanilla boss AI only knows the host's hero, so in co-op a boss chased the host forever:
+        /// measured on Time Keeper, with the client next to it and the host across the arena, the
+        /// host's boss kept tgt=host in 8/8 samples. Reviewed every 2.5 s and never mid-skill, with
+        /// a 6-tile margin so the boss does not flip between two players standing together.
+        /// </remarks>
+        private static void TryBalanceHostBossAggro(Mob mob)
+        {
+            if (mob == null || !IsHost(LobbySession.NetRef) || !BossSyncHelpers.IsBossMob(mob) ||
+                !IsMobHostileToPlayers(mob) || ModEntry.HasAnyPlayerDownedForCombat())
+                return;
+
+            EnforceHostBossChosenTarget(mob);
+
+            var now = Environment.TickCount64;
+            var review = s_hostBossAggroReview.GetValue(mob, _ => new System.Runtime.CompilerServices.StrongBox<long>(0));
+            if (now - review.Value < HostBossAggroReviewIntervalMs)
+                return;
+            if (HasLocalQueuedOrChargingSkill(mob))
+                return;
+            review.Value = now;
+
+            try
+            {
+                if (mob.destroyed || mob.life <= 0)
+                    return;
+
+                var closest = ResolveClosestLivingHostCombatTarget(mob, HostBossSurvivorRetargetMaxDistancePx);
+                if (closest == null)
+                    return;
+                var current = s_hostBossChosenTarget.TryGetValue(mob, out var committed) ? committed : mob.aTarget;
+                if (ReferenceEquals(current, closest))
+                    return;
+
+                if (current != null && IsKnownPlayerEntity(current))
+                {
+                    double Dist(Entity e)
+                    {
+                        var dx = GetWorldX(e) - GetWorldX(mob);
+                        var dy = GetWorldY(e) - GetWorldY(mob);
+                        return System.Math.Sqrt(dx * dx + dy * dy);
+                    }
+
+                    if (Dist(closest) + HostBossAggroSwitchMarginPx >= Dist(current))
+                        return;
+                }
+
+                s_hostBossChosenTarget.AddOrUpdate(mob, closest);
+                mob.setAttackTarget(closest);
+            }
+            catch
+            {
+            }
+        }
+
+        private static void EnforceHostBossChosenTarget(Mob mob)
+        {
+            if (!s_hostBossChosenTarget.TryGetValue(mob, out var chosen))
+                return;
+            try
+            {
+                if (ReferenceEquals(mob.aTarget, chosen))
+                    return;
+                if (!IsAcquirablePlayerCombatTargetForMob(mob, chosen, requireDetectArea: false))
+                {
+                    s_hostBossChosenTarget.Remove(mob);
+                    return;
+                }
+                mob.setAttackTarget(chosen);
+            }
+            catch
+            {
+            }
+        }
+
+        /// <summary>Test harness: why a host boss does or does not switch targets.</summary>
+        private static string SafeDiag(Func<string> read)
+        {
+            try { return read(); } catch { return "?"; }
+        }
+
+        internal static string DescribeHostBossAggro(Mob mob)
+        {
+            string Name(Entity? e) => e == null ? "none" : ReferenceEquals(e, ModEntry.me) ? "host" : e.GetType().Name;
+            var queued = false;
+            try { queued = HasLocalQueuedOrChargingSkill(mob); } catch { }
+            Entity? closest = null, current = null;
+            try { closest = ResolveClosestLivingHostCombatTarget(mob, HostBossSurvivorRetargetMaxDistancePx); } catch { }
+            try { current = mob.aTarget; } catch { }
+            var acq = new System.Text.StringBuilder();
+            void Acq(string label, Entity? e)
+            {
+                if (e == null) return;
+                bool a = false, ident = false;
+                try { a = IsAcquirablePlayerCombatTargetForMob(mob, e, requireDetectArea: false); } catch { }
+                try { ident = IsEntityOnCurrentCombatIdentity(e); } catch { }
+                acq.Append(' ').Append(label).Append(":acq=").Append(a ? 1 : 0).Append(",ident=").Append(ident ? 1 : 0)
+                   .Append(",life=").Append(SafeDiag(() => e.life.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+                   .Append(",targ=").Append(SafeDiag(() => e._targetable ? "1" : "0"))
+                   .Append(",opp=").Append(SafeDiag(() => mob.isOpponent(e) ? "1" : "0"))
+                   .Append(",down=").Append(SafeDiag(() => ModEntry.IsEntityDownedForCombat(e) ? "1" : "0"))
+                   .Append(",dest=").Append(SafeDiag(() => e.destroyed ? "1" : "0"))
+                   .Append(",shell=").Append(SafeDiag(() => IsRemotePlayerCombatShell(e) ? "1" : "0"))
+                   .Append(",pres=").Append(SafeDiag(() => IsPreservablePlayerCombatTargetEntity(e) ? "1" : "0"))
+                   .Append(",hard=").Append(SafeDiag(() => IsHardInvalidPlayerTargetEntity(e) ? "1" : "0"))
+                   .Append(",corpse=").Append(SafeDiag(() => IsCorpseLikeCombatTargetEntity(e) ? "1" : "0"))
+                   .Append(",type=").Append(e.GetType().Name)
+                   .Append(",dist=").Append(((int)System.Math.Abs(GetWorldX(e) - GetWorldX(mob))).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+            Acq("host", ModEntry.me);
+            for (var i = 0; i < ModEntry.clients.Length; i++) Acq("client" + i, ModEntry.clients[i]);
+            return $"queued={(queued ? 1 : 0)} current={Name(current)} closest={Name(closest)} downedAny={(ModEntry.HasAnyPlayerDownedForCombat() ? 1 : 0)}{acq}";
+        }
+
         private static Entity? ResolveClosestLivingHostCombatTarget(Mob mob, double maxDistancePx)
         {
             if (mob == null)

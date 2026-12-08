@@ -1065,6 +1065,31 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
             base.disposeGfx();
         }
 
+        /// <summary>
+        /// KingSkin's own frame update can destroy the entity (seen in Dracula's second-form pit,
+        /// where the shell's position briefly leaves what KingSkin considers valid ground). This
+        /// shell is a network avatar, not a level object: its position is replaced by the next
+        /// snapshot, and losing it made the partner vanish and become untargetable for the rest
+        /// of the level. Level teardown and the mod's own disposal still destroy it normally.
+        /// </summary>
+        public override void destroy()
+        {
+            if (_inNativeFixedUpdate && !_networkTransitionRetired)
+            {
+                var now = System.Environment.TickCount64;
+                if (now - _lastSelfDestroyLogMs > 5000)
+                {
+                    _lastSelfDestroyLogMs = now;
+                    Serilog.Log.Information("[GhostKing] kept remote avatar alive: native update tried to destroy it at cell {Cx}:{Cy}", cx, cy);
+                }
+                return;
+            }
+            base.destroy();
+        }
+
+        private bool _inNativeFixedUpdate;
+        private long _lastSelfDestroyLogMs;
+
         public override void dispose()
         {
             PrepareForNetworkTransition();
@@ -1238,7 +1263,15 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
         public override void fixedUpdate()
         {
             EnsureRuntimeDependencies();
-            base.fixedUpdate();
+            _inNativeFixedUpdate = true;
+            try
+            {
+                base.fixedUpdate();
+            }
+            finally
+            {
+                _inNativeFixedUpdate = false;
+            }
             scarf?.push(0.0, Ref<bool>.Null);
         }
 

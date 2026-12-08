@@ -657,7 +657,34 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (ShouldBlockSkillHook(self?.owner, "OldMobSkill.execute", out var net, out var ownerMob))
                 return;
 
-            orig(self, a);
+            // A replayed skill finishes its charge in native code a few frames after the replay,
+            // and some skill bodies read the owner's target without a null check (Dracula's
+            // beast form: headLaser crashed the joiner's game with "Null access"). A client
+            // replica's target can be gone by then, so give it the local hero, which is what
+            // vanilla would be aiming at.
+            if (ownerMob != null && IsClient(net))
+            {
+                try
+                {
+                    var target = ownerMob.aTarget;
+                    if ((target == null || target.destroyed) && ModEntry.me != null && !ModEntry.me.destroyed)
+                        ownerMob.aTarget = ModEntry.me;
+                }
+                catch
+                {
+                }
+            }
+
+            try
+            {
+                orig(self, a);
+            }
+            catch (Exception ex)
+            {
+                // An exception escaping a hook ends the game. Losing one attack is the better outcome.
+                DeadCellsMultiplayerMod.Tools.HookGuard.Report("OldMobSkill.execute.orig", ex);
+                return;
+            }
 
             try
             {

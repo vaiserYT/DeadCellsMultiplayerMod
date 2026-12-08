@@ -1458,7 +1458,10 @@ namespace DeadCellsMultiplayerMod
             LobbySession.TickMenu(dt);
             DeadCellsMultiplayerMod.Tools.TestHarness.Tick();
             if (DeadCellsMultiplayerMod.Tools.TestHarness.Enabled)
+            {
                 DeadCellsMultiplayerMod.Tools.SmoothnessProbe.Frame();
+                DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.TestKillTimerFrame();
+            }
             DetectAndSendBossCine();
             ApplyReceivedBossHeroTeleport();
             TickPulledBossTrigger();

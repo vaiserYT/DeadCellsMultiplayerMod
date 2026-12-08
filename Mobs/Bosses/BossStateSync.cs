@@ -13,6 +13,9 @@ public static class BossStateSync
     private const string PhasePrefix = "bp:";
     private const string ActionPrefix = "ba:";
     private const string EmergedPrefix = "bemg:";
+    // The player the host's boss is after, as a co-op user id. Bosses chain skills, so waiting
+    // for the next attack event left the client's copy aiming at the old player for seconds.
+    private const string TargetPrefix = "bt:";
     // NOTE: there are deliberately no "bproj:" / "btent:" / "barena:" payload fields.
     //
     // Boss-owned Mob subclasses use the normal authoritative mob registry. This does NOT
@@ -62,6 +65,10 @@ public static class BossStateSync
         // authoritative boss after a native phase/proxy rebuild without guessing from coordinates
         // or requiring the client's (potentially stale) HP to match the host first.
         parts.Add(BossMarker);
+
+        var hostTargetUserId = DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.GetHostTargetUserIdForBossState(mob);
+        if (hostTargetUserId > 0)
+            parts.Add(TargetPrefix + hostTargetUserId.ToString(CultureInfo.InvariantCulture));
 
         if (bossEntityId > 0)
             parts.Add(EntityIdPrefix + bossEntityId.ToString(CultureInfo.InvariantCulture));
@@ -208,6 +215,7 @@ public static class BossStateSync
         bool? emergedVal = null;
         bool? vulnerableVal = null;
         bool? platformsVal = null;
+        int? targetVal = null;
 
         var parts = payload.Split('.', StringSplitOptions.RemoveEmptyEntries);
         foreach (var token in parts)
@@ -228,6 +236,11 @@ public static class BossStateSync
                 if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var p))
                     platformsVal = p != 0;
             }
+            else if (t.StartsWith(TargetPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                if (int.TryParse(t[TargetPrefix.Length..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var u))
+                    targetVal = u;
+            }
             else if (t.StartsWith(EmergedPrefix, StringComparison.OrdinalIgnoreCase))
             {
                 var s = t[EmergedPrefix.Length..].Trim();
@@ -247,6 +260,9 @@ public static class BossStateSync
                     actionVal = a;
             }
         }
+
+        if (targetVal.HasValue)
+            DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.ApplyHostBossTargetUserId(mob, targetVal.Value);
 
         if (mob is GardenerBoss gardener)
         {
@@ -323,6 +339,23 @@ public static class BossStateSync
                         catch { aliveForInterrupt = false; }
                         if (!isFirstObservation && aliveForInterrupt)
                             BossReflection.TryInterruptMobSkills(mob);
+
+                        // Bosses whose phase IS Boss.bossLevel (Time Keeper and others) cannot be
+                        // written (see BossPhaseWriteMemberNames), and vanilla only levels up from
+                        // damage - which a replica never takes, its HP is copied from the host. So
+                        // the client's Time Keeper stayed in phase 1 (measured: host phase=2,
+                        // client phase=1 for the rest of the fight). Run vanilla's own level-up once
+                        // per observed change: the HP-threshold check first (client HP mirrors the
+                        // host's), the transition itself if that did not fire.
+                        if (!isFirstObservation && aliveForInterrupt && mob is dc.en.mob.Boss levelBoss &&
+                            levelBoss.bossLevel < phaseVal.Value)
+                        {
+                            levelBoss.checkForLevelUp();
+                            if (levelBoss.bossLevel < phaseVal.Value)
+                                levelBoss.prepareLevelUp();
+                            BossSyncDiag.Trace("boss level-up replayed host={Host} local={Local} type={Type}",
+                                phaseVal.Value, levelBoss.bossLevel, mob.GetType().Name);
+                        }
                         BossSyncDiag.Trace("generic boss phase applied phase={Phase} type={Type}", phaseVal.Value, mob.GetType().Name);
                     }
                 }
