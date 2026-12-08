@@ -342,6 +342,21 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private static virtual_colorMap_consoleCmdId_glowData_group_head_incompatibleHeads_item_model_onlyDefaultHead_scarfBlendMode_scarfs_? _cachedLocalSkinInfo;
         private static string? _cachedLocalHeroHeadSkin;
 
+        /// <summary>
+        /// Dresses player data that came from the host's save in this player's own outfit, so a
+        /// joining player who resumes a run does not come back looking like the host.
+        /// </summary>
+        internal static void ApplyRememberedLocalCosmeticsTo(User? user)
+        {
+            if (user == null)
+                return;
+
+            if (!string.IsNullOrWhiteSpace(_cachedLocalHeroSkin))
+                user.heroSkin = _cachedLocalHeroSkin.AsHaxeString();
+            if (!string.IsNullOrWhiteSpace(_cachedLocalHeroHeadSkin))
+                user.heroHeadSkin = _cachedLocalHeroHeadSkin.AsHaxeString();
+        }
+
         internal static void RememberLocalHeroSkinFromUser(User? user, string source)
         {
             if (user == null)

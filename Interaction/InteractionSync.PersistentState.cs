@@ -44,21 +44,6 @@ public partial class InteractionSync
     private readonly HashSet<Teleport> _hostOpenedTeleports =
         new(ReferenceEqualityComparer.Instance);
 
-    /// <summary>
-    /// Idempotency window for latched mechanisms.
-    /// </summary>
-    /// <remarks>
-    /// VineLadder.activate() and Teleport.open() are not guarded natively, so a heartbeat would
-    /// re-run the activation and its FX every beat. This is a TIME window rather than a
-    /// once-per-level claim on purpose: nothing on the wire distinguishes a heartbeat repeat from a
-    /// genuine second activation, and a permanent claim would silently swallow the latter. The
-    /// window only has to exceed the heartbeat period to suppress the repeats.
-    /// </remarks>
-    private readonly Dictionary<Entity, long> _lastPersistentInteractionApplyTickMs =
-        new(ReferenceEqualityComparer.Instance);
-
-    private const int PersistentInteractionRetriggerGuardMs = DoorStateHeartbeatMs + 1000;
-
     private long _lastPersistentInteractionHeartbeatMs;
 
     /// <summary>Guards momentary pressure plates against heartbeat-induced repeat triggering.</summary>
@@ -71,7 +56,6 @@ public partial class InteractionSync
     {
         _hostActivatedVineLadders.Clear();
         _hostOpenedTeleports.Clear();
-        _lastPersistentInteractionApplyTickMs.Clear();
         _lastRemotePlateTriggerTickMs.Clear();
         _lastPersistentInteractionHeartbeatMs = 0;
     }
@@ -94,26 +78,6 @@ public partial class InteractionSync
         if (net == null || !net.IsAlive || !net.IsHost)
             return;
         _hostOpenedTeleports.Add(teleport);
-    }
-
-    /// <summary>
-    /// True when a latched mechanism may be applied now; false while inside the repeat-suppression
-    /// window that filters out the host's state heartbeat.
-    /// </summary>
-    private bool TryClaimPersistentInteractionApply(Entity? entity)
-    {
-        if (entity == null)
-            return false;
-
-        var now = System.Environment.TickCount64;
-        if (_lastPersistentInteractionApplyTickMs.TryGetValue(entity, out var last) &&
-            now - last < PersistentInteractionRetriggerGuardMs)
-        {
-            return false;
-        }
-
-        _lastPersistentInteractionApplyTickMs[entity] = now;
-        return true;
     }
 
     /// <summary>
@@ -142,6 +106,17 @@ public partial class InteractionSync
             return;
 
         var cache = GetInteractionCache(level);
+        // Restored saves and late join may never pass through our activation hooks. Recover
+        // their native latches too, so the heartbeat includes mechanisms opened before joining.
+        foreach (var vine in cache.VineLadders)
+            if (SafeRead(() => vine.used, false))
+                _hostActivatedVineLadders.Add(vine);
+        foreach (var teleport in cache.Teleports)
+            if (SafeRead(() => teleport.opened, false))
+                _hostOpenedTeleports.Add(teleport);
+        foreach (var teleport in cache.TriggerTeleports)
+            if (SafeRead(() => teleport.opened, false))
+                _hostOpenedTeleports.Add(teleport);
         BroadcastLatchedButtons(net, level, cache.Buttons, levelId);
         BroadcastLatchedButtons(net, level, cache.TriggerButtons, levelId);
         BroadcastLatchedVineLadders(net, level, levelId);

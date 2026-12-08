@@ -374,6 +374,13 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (mob == null)
                 return;
 
+            // Nobody else is simulating this enemy: give it back its own brain.
+            if (IsClientLocalAuthority(mob))
+            {
+                TryUnlockClientMobAiAuthority(mob);
+                return;
+            }
+
             RefreshClientNetworkAttackState(mob);
             var queuedOrCharging = HasLocalQueuedOrChargingSkill(mob);
             var networkAttackActive = IsClientNetworkAttackActive(mob);

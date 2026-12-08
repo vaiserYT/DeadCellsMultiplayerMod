@@ -533,12 +533,14 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             ResetBossDeathWatchdogStateLocked();
             ResetBossIdentityStateLocked();
             clientPendingSuppressedMobDies.Clear();
+            ResetStrandedRecoveryLocked();
             clientAuthoritativeStateSeenSyncIds.Clear();
             parsedAnimPayloadCache.Clear();
             hostMobTypeBySyncId.Clear();
             ClearHostClientInterestLocked();
             hostLastSentMobStatesBySyncId.Clear();
             clientLastAcceptedHostPositionFrameBySyncId.Clear();
+            s_clientLastFedPositionBySyncId.Clear();
             s_lastHostActiveReliableKeyframeFrame = -99999.0;
             s_lastHostActiveReliableKeyframeToken = 0;
             s_lastHostBossReliableKeyframeFrame = -99999.0;

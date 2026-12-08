@@ -22,6 +22,11 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // Life/death must sync even when the mob is far/off-screen (visual interpolation stays gated below).
             ApplyAuthoritativeLifeState(self, target.Life, target.MaxLife);
 
+            // A locally simulated enemy keeps taking the host's health, but not its transform: the
+            // host's copy is asleep, and its last position would drag the enemy back every frame.
+            if (IsClientLocalAuthority(self))
+                return;
+
             if (!ShouldProcessClientVisualState(self))
                 return;
 
@@ -182,12 +187,39 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         : (hardSnapY ? predictedY : currentY + deltaY * interpolationAlpha);
                 }
 
+                // setPosPixel/setPosCase are vanilla's teleport: they also reset lastSprX/Y, the
+                // point vanilla eases the sprite from between 30 Hz logic steps (Entity.spriteUpdate
+                // with easeSpritePos). Resetting it made client enemies jump once per step instead of
+                // gliding like the host's. Ordinary corrections keep the pre-step point vanilla saved
+                // at the start of this fixedUpdate; real snaps still reset it.
+                var isSnapMove = forcePositionSnap || hardSnapX || hardSnapY || safeGroundedLanding;
+                var keepEaseFrom = false;
+                double easeFromX = 0, easeFromY = 0;
+                if (!isSnapMove)
+                {
+                    try
+                    {
+                        easeFromX = self.lastSprX;
+                        easeFromY = self.lastSprY;
+                        keepEaseFrom = true;
+                    }
+                    catch
+                    {
+                    }
+                }
+
                 try
                 {
                     if (syncY)
                         self.setPosPixel(lerpedX, lerpedY);
                     else
                         SetWorldXKeepingY(self, lerpedX);
+
+                    if (keepEaseFrom)
+                    {
+                        self.lastSprX = easeFromX;
+                        self.lastSprY = easeFromY;
+                    }
                 }
                 catch
                 {
@@ -301,12 +333,34 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             else if (syncVerticalPosition)
                 nextY = hardSnap ? predictedY : currentY + deltaY * alpha;
 
+            // Keep vanilla's sprite-ease start point across ordinary corrections (see the mob path).
+            var keepEaseFrom = false;
+            double easeFromX = 0, easeFromY = 0;
+            if (!hardSnap && !safeGroundedLanding)
+            {
+                try
+                {
+                    easeFromX = boss.lastSprX;
+                    easeFromY = boss.lastSprY;
+                    keepEaseFrom = true;
+                }
+                catch
+                {
+                }
+            }
+
             try
             {
                 if (syncVerticalPosition)
                     boss.setPosPixel(nextX, nextY);
                 else
                     SetWorldXKeepingY(boss, nextX);
+
+                if (keepEaseFrom)
+                {
+                    boss.lastSprX = easeFromX;
+                    boss.lastSprY = easeFromY;
+                }
             }
             catch
             {

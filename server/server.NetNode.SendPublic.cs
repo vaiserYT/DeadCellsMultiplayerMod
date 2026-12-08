@@ -1,5 +1,6 @@
 using System.Globalization;
 using DeadCellsMultiplayerMod;
+using DeadCellsMultiplayerMod.Interaction;
 using DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
 using DeadCellsMultiplayerMod.PortableCore;
 
@@ -10,7 +11,7 @@ public sealed partial class NetNode
         if (!HasAnyConnection()) return;
         if (ID <= 0) return;
         var positionSequence = Interlocked.Increment(ref _nextPositionSequence);
-        var line = BuildPosLine(ID, cx, cy, dir, levelId, positionSequence);
+        var line = BuildPosLine(ID, cx, cy, dir, levelId, positionSequence, LocalClockMs());
         _ = SendLineSafe(line);
     }
 
@@ -192,6 +193,20 @@ public sealed partial class NetNode
         _log.Information("[NetNode] Sent run seed seq={Sequence} seed={Seed} launch={LaunchKind}", sequence, seed, safeLaunchKind);
     }
 
+    /// <summary>
+    /// One part of the host's saved world, for a co-op Continue. Reliable and ordered on both
+    /// transports; it is sent ahead of the launch intent so the world is whole when that arrives.
+    /// </summary>
+    public void SendContinueWorldChunk(string transferId, int index, int count, string chunk)
+    {
+        if (!HasAnyConnection() || _role != NetRole.Host)
+            return;
+
+        SendRaw(string.Create(
+            CultureInfo.InvariantCulture,
+            $"CWORLD|{transferId}|{index}|{count}|{chunk}"));
+    }
+
     public void SendRunRestart(int seed)
     {
         if (!HasAnyConnection())
@@ -234,6 +249,33 @@ public sealed partial class NetNode
         var idPart = ID > 0 ? $"{ID}|" : string.Empty;
         SendRaw("USER|" + idPart + safe);
         _log.Information("[NetNode] Sent username {Username}", safe);
+    }
+
+    /// <summary>Client: this game's DLC install mask, for the host's session-wide DLC set.</summary>
+    public void SendDlcMask(int mask)
+    {
+        if (ID <= 0 || !HasAnyConnection())
+            return;
+        _ = SendLineSafe(string.Create(CultureInfo.InvariantCulture, $"DLCMASK|{ID}|{mask}\n"));
+    }
+
+    /// <summary>
+    /// Client: ask the host about enemies this game has heard nothing about for a while.
+    /// Payload: <c>id,x,y,type;...</c> for the level identity <paramref name="generation"/>.
+    /// </summary>
+    public void SendMobQuery(int generation, string payload)
+    {
+        if (ID <= 0 || !HasAnyConnection() || string.IsNullOrEmpty(payload))
+            return;
+        _ = SendLineSafe(string.Create(CultureInfo.InvariantCulture, $"MOBQ|{ID}|{generation}|{payload}\n"));
+    }
+
+    /// <summary>Host: the DLC set every game in the session plays with.</summary>
+    public void SendDlcEffective(int mask)
+    {
+        if (!HasAnyConnection())
+            return;
+        _ = SendLineSafe(string.Create(CultureInfo.InvariantCulture, $"DLCEFF|{mask}\n"));
     }
 
     public void SendReady(bool ready)
@@ -868,6 +910,23 @@ public sealed partial class NetNode
         _ = SendLineSafe(line);
     }
 
+    /// <summary>
+    /// Client only: where this client has moved enemies the host is not currently simulating.
+    /// Same entry layout as MOBMOVE, under its own tag because it flows the other way.
+    /// </summary>
+    public void SendMobPositionFeed(IReadOnlyList<MobMoveSnapshot> moves)
+    {
+        if (_role != NetRole.Client)
+            return;
+        if (!HasAnyConnection())
+            return;
+        if (moves == null || moves.Count == 0)
+            return;
+
+        var line = "MOBPOS|" + MobWireCodec.BuildMobMovesLine(moves)["MOBMOVE|".Length..];
+        _ = SendLineSafe(line);
+    }
+
     public void SendMobAttack(int mobIndex, string skillId, bool requiresTargetInArea, int? data, double x, double y, int targetUserId, int dir = 0, int generation = 0)
     {
         if (_role != NetRole.Host)
@@ -1050,15 +1109,27 @@ public sealed partial class NetNode
         SendRaw($"BOSSCINE|{safe}");
     }
 
-    public void SendBossHeroTeleport(double x, double y, int dir)
+    /// <summary>
+    /// Pulls the other players to this hero as a boss fight starts, naming the trigger that fired
+    /// so each receiver can check its own copy of it first.
+    /// </summary>
+    public void SendBossHeroTeleport(
+        double x,
+        double y,
+        int dir,
+        string? levelId,
+        int triggerCx,
+        int triggerCy,
+        string? triggerEventId)
     {
         if (!HasAnyConnection())
             return;
         if (ID <= 0)
             return;
 
-        SendRaw(
-            $"BOSSHEROTELE|{ID.ToString(CultureInfo.InvariantCulture)}|{x.ToString(CultureInfo.InvariantCulture)}|{y.ToString(CultureInfo.InvariantCulture)}|{dir.ToString(CultureInfo.InvariantCulture)}");
+        var line = BuildBossHeroTeleportLine(
+            new BossHeroTeleportEvent(ID, x, y, dir, levelId, triggerCx, triggerCy, triggerEventId));
+        SendRaw(line.TrimEnd('\n'));
     }
 
     public void SendInterDoor(int userId, double x, double y, string action, bool broken, string levelId)
@@ -1161,6 +1232,17 @@ public sealed partial class NetNode
         SendRaw($"INTERTELEPORT|{x.ToString(CultureInfo.InvariantCulture)}|{y.ToString(CultureInfo.InvariantCulture)}|{safeLevel}");
     }
 
+    /// <summary>Publishes one fixture state change (see <see cref="InterFixtureEvent"/>).</summary>
+    public void SendInterFixture(string kind, int cx, int cy, string action, string levelId)
+    {
+        if (!HasAnyConnection())
+            return;
+        if (ID <= 0 || string.IsNullOrWhiteSpace(kind) || string.IsNullOrWhiteSpace(action))
+            return;
+
+        _ = SendLineSafe(BuildInterFixtureLine(new InterFixtureEvent(ID, kind, cx, cy, action, levelId)));
+    }
+
     public void SendInterBreakableGround(double x, double y, string levelId = "")
     {
         if (!HasAnyConnection())
@@ -1227,6 +1309,33 @@ public sealed partial class NetNode
             return;
 
         SendRaw($"RUNEPROG|{safe}");
+    }
+
+    /// <summary>
+    /// Tells the other players that this machine cannot run the replica of a weapon kind, so its
+    /// owner should show that weapon through body animations instead.
+    /// </summary>
+    public void SendWeaponVisualOnly(string kindId)
+    {
+        if (string.IsNullOrWhiteSpace(kindId) || !HasAnyConnection())
+            return;
+
+        SendRaw("WPNVISUAL|" + SanitizeProtocolToken(kindId, 128));
+    }
+
+    /// <summary>
+    /// Client only: report permanent unlocks this player earned DURING the session (a rune picked
+    /// up in the run), so the host's save and every other player receive them too.
+    /// </summary>
+    public void SendRuneGain(string csvPermanentIds)
+    {
+        if (_role != NetRole.Client || string.IsNullOrWhiteSpace(csvPermanentIds))
+            return;
+        if (!HasAnyConnection())
+            return;
+
+        var safe = csvPermanentIds.Replace("|", "/").Replace("\r", string.Empty).Replace("\n", string.Empty);
+        SendRaw($"RUNEGAIN|{safe}");
     }
 
     private void SendRaw(string payload)

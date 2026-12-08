@@ -13,7 +13,12 @@ namespace DeadCellsMultiplayerMod
 {
     internal static partial class LobbySession
     {
+        // Beta builds keep co-op saves apart so a test build can never touch Stable co-op worlds.
+#if DCMM_BETA
+        internal const string MultiplayerSaveFolderName = "MSave-beta";
+#else
         internal const string MultiplayerSaveFolderName = "MSave";
+#endif
         internal const string SavedGamesTitleLocalizationKey = "SAUVEGARDES";
         internal const int CopyActionCode = 20;
         internal const int LiteralKeyboardXKeyCode = 88;
@@ -237,6 +242,7 @@ namespace DeadCellsMultiplayerMod
             if (deletedMultiplayerSlot.HasValue)
             {
                 MUser.ClearCoopId(deletedMultiplayerSlot.Value);
+                DeadCellsMultiplayerMod.AdvancedCoop.CoopAdvancedHardening.DeleteUnlockRecord(deletedMultiplayerSlot.Value);
                 NotifyMultiplayerSaveSlotChanged();
             }
         }
@@ -279,6 +285,20 @@ namespace DeadCellsMultiplayerMod
 
         internal static dc.String Hook__Save_fileName(Hook__Save.orig_fileName orig, int? slot)
         {
+            // A joining player resuming a co-op run reads the HOST's world, not a slot of their
+            // own. See ContinueWorldTransfer.
+            if (IsClientHostWorldLoadActive)
+            {
+                try
+                {
+                    return MakeHLString(HostWorldScratchRelativePath);
+                }
+                catch (Exception ex)
+                {
+                    _log?.Warning("[NetMod][Continue] Failed to resolve the host world path: {Message}", ex.Message);
+                }
+            }
+
             if (!ShouldUseMultiplayerSaveStore())
                 return orig(slot);
 
@@ -296,6 +316,10 @@ namespace DeadCellsMultiplayerMod
 
         internal static bool ShouldUseMultiplayerSaveStore()
         {
+            // A write that must not reach a main slot outranks every menu and session state.
+            if (IsMultiplayerStoreWriteForced)
+                return true;
+
             if (_multiplayerSaveMenuKind == MultiplayerSaveMenuKind.OriginalSourceSelection)
                 return false;
 
@@ -921,6 +945,7 @@ namespace DeadCellsMultiplayerMod
                 var targetRelativePath = GetMultiplayerSaveRelativeFilePath(targetSlot);
                 dc.tool.File.Class.saveBytes.Invoke(MakeHLString(targetRelativePath), sourceBytes);
                 MUser.ClearCoopId(targetSlot);
+                DeadCellsMultiplayerMod.AdvancedCoop.CoopAdvancedHardening.DeleteUnlockRecord(targetSlot);
                 return true;
             }
             catch (Exception ex)

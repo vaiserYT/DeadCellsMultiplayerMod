@@ -10,7 +10,12 @@ namespace DeadCellsMultiplayerMod
     {
         private const int CurrentVersion = 1;
         private const int MaxCoopIdLength = 128;
+        // Beta builds keep co-op saves apart so a test build can never touch Stable co-op worlds.
+#if DCMM_BETA
+        private const string MultiplayerSaveFolderName = "MSave-beta";
+#else
         private const string MultiplayerSaveFolderName = "MSave";
+#endif
         private const string MetadataExtension = ".coop.json";
         private static readonly object Sync = new();
         private static int _cachedSlot = -1;

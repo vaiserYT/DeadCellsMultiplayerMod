@@ -431,24 +431,102 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
+        private const long RestartStreamDiscardValidMs = 30_000;
+        private static long _restartStreamDiscardTickMs;
+
+        /// <summary>
+        /// Client, receive thread: the host's restart line has just been read from the stream.
+        /// </summary>
+        /// <remarks>
+        /// The host sends "restart" and then, a moment later, the seed and layout of the level it
+        /// regenerated. Everything pending when the restart line is read belongs to the run being
+        /// abandoned; everything read after it belongs to the new one. This is the only place that
+        /// boundary is known, so the stale data is dropped here.
+        ///
+        /// It used to be dropped later, when the queued restart finally ran on the game thread.
+        /// By then the new seed and layout had usually arrived, so the restart threw away exactly
+        /// what it was about to wait for - while their sequence numbers stayed recorded as "seen",
+        /// which made the client reject every re-send as a duplicate. After a party wipe the client
+        /// sat on the loading screen until the 40-second timeout aborted the session.
+        /// </remarks>
+        internal static void DiscardLevelSyncSupersededByRestart()
+        {
+            DiscardPendingLevelSync();
+            Interlocked.Exchange(ref _restartStreamDiscardTickMs, Environment.TickCount64);
+        }
+
         internal static void ResetGeneratedLevelSyncForRestart()
         {
             // A same-run restart revisits the same level ids. Never let the client's old cached
             // seed/graph satisfy the new generation before the host has produced the replacement.
+            //
+            // If the restart line already drew that boundary in stream order (see above), whatever
+            // is pending now arrived AFTER it and is the replacement - leave it alone.
+            var discardedAt = Interlocked.Exchange(ref _restartStreamDiscardTickMs, 0);
+            var alreadyDiscardedInOrder =
+                discardedAt != 0 && Environment.TickCount64 - discardedAt <= RestartStreamDiscardValidMs;
+            if (!alreadyDiscardedInOrder)
+                DiscardPendingLevelSync();
+
+            ResetLevelReloadState();
+            ClearPendingBossRuneReloadState();
+        }
+
+        /// <summary>
+        /// Drops pending seeds and layouts, and forgets having received them.
+        /// </summary>
+        /// <remarks>
+        /// The second half matters as much as the first. "Last received sequence" exists to reject
+        /// duplicates of something still held; once the thing itself is thrown away, keeping its
+        /// number would reject the host's periodic re-send of it too, and nothing could ever fill
+        /// the gap. Rolling the marker back to the last sequence that was actually APPLIED keeps
+        /// the protection against genuinely old data and lets a re-send through.
+        /// </remarks>
+        private static void DiscardPendingLevelSync()
+        {
             lock (_levelSeedLock)
             {
+                foreach (var pending in _remoteLevelSeedsByLevelId)
+                {
+                    var seq = pending.Value?.Seq ?? 0;
+                    if (seq <= 0 ||
+                        !_lastReceivedLevelSeedSequenceByLevelId.TryGetValue(pending.Key, out var received) ||
+                        received != seq)
+                    {
+                        continue;
+                    }
+
+                    if (_lastAppliedLevelSeedSequenceByLevelId.TryGetValue(pending.Key, out var applied))
+                        _lastReceivedLevelSeedSequenceByLevelId[pending.Key] = applied;
+                    else
+                        _lastReceivedLevelSeedSequenceByLevelId.Remove(pending.Key);
+                }
+
                 _remoteLevelSeedsByLevelId.Clear();
                 Monitor.PulseAll(_levelSeedLock);
             }
 
             lock (_levelGraphLock)
             {
+                foreach (var pending in _remoteLevelGraphs)
+                {
+                    var seq = pending.Value?.Seq ?? 0;
+                    if (seq <= 0 ||
+                        !_lastReceivedLevelGraphSequenceByLevelId.TryGetValue(pending.Key, out var received) ||
+                        received != seq)
+                    {
+                        continue;
+                    }
+
+                    if (_lastAppliedLevelGraphSequenceByLevelId.TryGetValue(pending.Key, out var applied))
+                        _lastReceivedLevelGraphSequenceByLevelId[pending.Key] = applied;
+                    else
+                        _lastReceivedLevelGraphSequenceByLevelId.Remove(pending.Key);
+                }
+
                 _remoteLevelGraphs.Clear();
                 Monitor.PulseAll(_levelGraphLock);
             }
-
-            ResetLevelReloadState();
-            ClearPendingBossRuneReloadState();
         }
 
         internal static void ResetTransientNetworkState()

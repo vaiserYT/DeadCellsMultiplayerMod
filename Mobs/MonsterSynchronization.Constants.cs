@@ -39,6 +39,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         /// <summary>After a level registry rebuild, resend MOBREG + catch-up a few times for late-loading clients.</summary>
         private const int HostAuthoritativeBootstrapResyncCount = 6;
         private const double HostAuthoritativeBootstrapResyncIntervalFrames = 5.0;
+        // After bootstrap, heal a missed/failed runtime registration or a late-loading client.
+        private const double HostMobRegistryHeartbeatIntervalFrames = 30.0 * 3.0;
         /// <summary>Max mobs included in one catch-up pass (byte budget still applies).</summary>
         private const int HostPriorityResyncCatchUpBudgetPerFlush = 48;
         /// <summary>Keep a short host-side tombstone for dead mobs so clients that miss the one death packet still clean up 0-HP ghosts.</summary>
@@ -59,8 +61,13 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         private const double ClientAuthoritativeHardSnapDistancePx = 24.0 * 10.0;
         /// <summary>Clamp host velocity prediction so reduced-rate packets cannot overshoot through walls on clients.</summary>
         private const double ClientMaxPredictionFrames = 4.0;
-        /// <summary>Ground mobs use only a short local-time prediction window so corrections feel responsive without skipping collision.</summary>
-        private const double ClientGroundedMaxPredictionFrames = 1.5;
+        /// <summary>
+        /// How far past its last packet a walking enemy keeps moving on the client. Moving enemies are
+        /// sent about every 3 frames (50 ms) and arrive with network jitter on top; at 1.5 frames the
+        /// enemy stopped and waited for each packet (measured as 70-135 ms stalls online). 4 frames
+        /// covers a late packet; the per-frame X correction limits keep any overshoot to a few pixels.
+        /// </summary>
+        private const double ClientGroundedMaxPredictionFrames = 4.0;
         /// <summary>Ground mobs are corrected in small X steps. Direct large setPos snaps cut through solid tiles and corners.</summary>
         private const double ClientGroundedBaseCorrectionPxPerFrame = 2.25;
         private const double ClientGroundedMaxCorrectionPxPerFrame = 4.50;
@@ -122,6 +129,12 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         private const string OldSkillExecutePacketPrefix = "@oldexec:";
         private const string NewSkillExecutePacketPrefix = "@newexec:";
         private const int MobWirePacketByteBudget = 4096;
+        /// <summary>
+        /// MOBMOVE is the one mob line sent as an unreliable Steam datagram, which Steam rejects
+        /// above 1200 bytes. Under the old shared 4096 budget a busy room produced move lines
+        /// that were dropped whole online while arriving intact over localhost TCP.
+        /// </summary>
+        internal const int MobMoveWirePacketByteBudget = 1000;
         private static double GetClientInterpolationAlpha()
         {
             var configured = MultiplayerSettingsStorage.MobsInterpolationQuality;

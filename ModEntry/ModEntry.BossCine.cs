@@ -42,6 +42,15 @@ namespace DeadCellsMultiplayerMod
             if (deathTypeName.IndexOf("HeroDeath", StringComparison.OrdinalIgnoreCase) >= 0)
                 return;
 
+            // This is the fallback for an intro whose trigger hook did not announce it, so it must
+            // only speak for an actual boss intro. It used to fire for ANY cinematic in a boss
+            // level - the ambient "giant noise" scene on the way to the Giant, a level-entry scene,
+            // a boss's own death scene - and the receiver answers a bare announcement by firing its
+            // boss-room trigger. That started the boss intro on the other machine at the wrong
+            // moment, and spent this level's one announcement before the real fight began.
+            if (!IsBossIntroCinematic(cine))
+                return;
+
             if (TrySendBossCinePayload(BuildBossCinePayload(currentLevelId, null)))
                 MarkBossCineCompleted(currentLevelId);
         }
@@ -233,6 +242,7 @@ namespace DeadCellsMultiplayerMod
                 _suppressBossCineEchoByLevel.Clear();
                 _completedBossCineLevels.Clear();
                 _appliedBossHeroTeleportLevels.Clear();
+                ResetBossTriggerPulls();
                 return;
             }
 
@@ -338,17 +348,39 @@ namespace DeadCellsMultiplayerMod
                 {
                     if (teleport.UserId > 0 && teleport.UserId == localId)
                         continue;
-                    if (HasAppliedBossHeroTeleport(currentLevelId))
-                        continue;
 
-                    MarkBossHeroTeleportApplied(currentLevelId);
+                    HiddenTrigger? pulledTrigger = null;
+                    if (teleport.HasTrigger)
+                    {
+                        if (!TryAcceptBossTriggerPull(in teleport, localHero, currentLevelId, out pulledTrigger))
+                            continue;
+                    }
+                    else
+                    {
+                        // A pull that names no trigger cannot be checked against this game's own
+                        // state, so it keeps the original rule: clients only, once per level.
+                        if (_netRole == NetRole.Host || HasAppliedBossHeroTeleport(currentLevelId))
+                            continue;
+
+                        MarkBossHeroTeleportApplied(currentLevelId);
+                    }
+
                     SuppressBossCineSend(currentLevelId);
                     _suppressBossTriggerNetSendUntilTick =
                         Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * BossHeroTeleportEchoSuppressSeconds);
-                    localHero.cancelVelocities();
-                    localHero.setPosPixel(teleport.X, teleport.Y - BossHeroTeleportYOffsetPx);
-                    localHero.dir = teleport.Dir;
+
+                    // A hero in the middle of a cinematic is being moved by that cinematic; the
+                    // pull waits for it to end (TickPulledBossTrigger) instead of fighting it.
+                    if (pulledTrigger == null || !GameHasAnyCinematic(dc.pr.Game.Class.ME))
+                        MoveHeroToBossPull(localHero, teleport.X, teleport.Y, teleport.Dir);
+
+                    if (pulledTrigger != null)
+                        ArmPulledBossTrigger(pulledTrigger, currentLevelId, teleport.X, teleport.Y, teleport.Dir);
                 }
+            }
+            catch (Exception ex)
+            {
+                DeadCellsMultiplayerMod.Tools.HookGuard.Report("ModEntry.ApplyReceivedBossHeroTeleport", ex);
             }
             finally
             {
@@ -389,16 +421,10 @@ namespace DeadCellsMultiplayerMod
             if (level == null || string.IsNullOrWhiteSpace(genericEventId))
                 return false;
 
-            var entitiesByClass = level.entitiesByClass;
-            var triggerClid = HiddenTrigger.Class.__clid;
-            var entries = entitiesByClass?.get(triggerClid) as dc.hl.types.ArrayObj;
-            if (entries == null)
-                return false;
-
-            for (var i = 0; i < entries.length; i++)
+            var entries = DeadCellsMultiplayerMod.Tools.LevelEntityScan.OfType<HiddenTrigger>(level);
+            for (var i = 0; i < entries.Count; i++)
             {
-                if (entries.getDyn(i) is not HiddenTrigger ht)
-                    continue;
+                var ht = entries[i];
 
                 var evId = ht.genericEventId?.ToString();
                 if (!string.Equals(evId, genericEventId, StringComparison.Ordinal))
@@ -439,18 +465,13 @@ namespace DeadCellsMultiplayerMod
                 if (currentCine != null && !currentCine.destroyed)
                     return IsBossIntroCinematic(currentCine);
 
-                var entitiesByClass = level.entitiesByClass;
-                if (entitiesByClass != null)
                 {
-                    var triggerClid = HiddenTrigger.Class.__clid;
-                    var entries = entitiesByClass.get(triggerClid) as dc.hl.types.ArrayObj;
-                    if (entries != null)
+                    var entries = DeadCellsMultiplayerMod.Tools.LevelEntityScan.OfType<HiddenTrigger>(level);
                     {
                         HiddenTrigger? usedReplayCandidate = null;
-                        for (var i = 0; i < entries.length; i++)
+                        for (var i = 0; i < entries.Count; i++)
                         {
-                            if (entries.getDyn(i) is not HiddenTrigger ht)
-                                continue;
+                            var ht = entries[i];
 
                             var evId = ht.genericEventId?.ToString();
                             if (string.IsNullOrEmpty(evId))
@@ -606,7 +627,27 @@ namespace DeadCellsMultiplayerMod
             try
             {
                 var typeName = cine.GetType().Name ?? string.Empty;
-                return BossIntroCineTypeNames.Contains(typeName);
+                return BossIntroCineTypeNames.Contains(typeName) || IsLongFormBossIntroCinematic(cine);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Intros that open with dialogue the player advances by hand. They are real boss intros in
+        /// every respect, but they can legitimately outlast the stall cap the scripted ones get.
+        /// </summary>
+        private static bool IsLongFormBossIntroCinematic(dc.GameCinematic? cine)
+        {
+            if (cine == null)
+                return false;
+
+            try
+            {
+                return cine is EnterDookuBRCineBase ||
+                       BossIntroCineLongFormTypeNames.Contains(cine.GetType().Name ?? string.Empty);
             }
             catch
             {
@@ -767,6 +808,14 @@ namespace DeadCellsMultiplayerMod
                         TrySnapHeroToBossCinePosition(hero, finalX, finalY, finalDir);
                         return true;
 
+                    case "roomMedusa":
+                        if (level.boss is not dc.en.mob.Medusa medusa || medusa.destroyed)
+                            return false;
+
+                        RunWithSuppressedBossCineSend(() => _ = new EnterRoomMedusa(hero, medusa));
+                        TrySnapHeroToBossCinePosition(hero, finalX, finalY, finalDir);
+                        return true;
+
                     case "roomBehemoth":
                         RunWithSuppressedBossCineSend(() =>
                         {
@@ -800,14 +849,10 @@ namespace DeadCellsMultiplayerMod
 
             try
             {
-                var entries = level.entitiesByClass?.get(HiddenTrigger.Class.__clid) as dc.hl.types.ArrayObj;
-                if (entries == null)
-                    return;
-
-                for (var i = 0; i < entries.length; i++)
+                var entries = DeadCellsMultiplayerMod.Tools.LevelEntityScan.OfType<HiddenTrigger>(level);
+                for (var i = 0; i < entries.Count; i++)
                 {
-                    if (entries.getDyn(i) is not HiddenTrigger ht)
-                        continue;
+                    var ht = entries[i];
 
                     var eventId = ht.genericEventId?.ToString();
                     if (!string.Equals(eventId, genericEventId, StringComparison.Ordinal))
@@ -981,6 +1026,7 @@ namespace DeadCellsMultiplayerMod
         private dc.GameCinematic? _watchedBossIntroCine;
         private long _watchedBossIntroCineStartTick;
         private const double BossIntroCineHardCapSeconds = 30.0;
+        private const double BossIntroCineLongFormCapSeconds = 120.0;
 
         /// <summary>
         /// Control-unlock guarantee: no boss-intro cinematic may hold the letterbox and the
@@ -1013,7 +1059,10 @@ namespace DeadCellsMultiplayerMod
                     return;
 
                 var elapsed = Stopwatch.GetElapsedTime(_watchedBossIntroCineStartTick).TotalSeconds;
-                if (elapsed < BossIntroCineHardCapSeconds)
+                var cap = IsLongFormBossIntroCinematic(cine)
+                    ? BossIntroCineLongFormCapSeconds
+                    : BossIntroCineHardCapSeconds;
+                if (elapsed < cap)
                     return;
 
                 _watchedBossIntroCine = null;

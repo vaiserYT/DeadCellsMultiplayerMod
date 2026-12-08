@@ -53,13 +53,32 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
         public GhostKing(Level lvl, int x, int y) : base(lvl, x, y)
         {
         }
+        private static long s_lastSerializedReportTicks;
+
         object IHxbitSerializable<object>.GetData()
         {
+            // Being asked for save data means something that IS saved still points at this
+            // avatar. It should never happen; when it does, say so, because the only other trace
+            // is a type name buried in the save file.
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            var last = Interlocked.Read(ref s_lastSerializedReportTicks);
+            if (last == 0 || System.Diagnostics.Stopwatch.GetElapsedTime(last, now).TotalSeconds >= 5.0)
+            {
+                Interlocked.Exchange(ref s_lastSerializedReportTicks, now);
+                Serilog.Log.Warning(
+                    "[NetMod][SaveGuard] A remote player avatar is being written into a save: a saved object still references it");
+            }
+
             return new();
         }
 
         void IHxbitSerializable<object>.SetData(object data)
         {
+            // Restored from a save: this is a husk, not a player. An entity that was saved while
+            // pointing at it (an enemy's target) points at the husk again now, so make it read as
+            // dead and untargetable. onReload still destroys it when the level owns it.
+            try { life = 0; } catch { }
+            try { _targetable = false; } catch { }
         }
 
         /// <summary>

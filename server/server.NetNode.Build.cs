@@ -154,15 +154,28 @@ public sealed partial class NetNode
             $"PREVIVE|{request.ReviverId}|{request.TargetId}\n");
     }
 
-    private static string BuildPosLine(int id, double cx, double cy, int dir, string? levelId = null, long positionSequence = 0)
+    /// <summary>
+    /// <c>id|x|y|dir|level|sequence|senderMs</c>. senderMs is the original sender's clock, used by
+    /// the receiver's jitter buffer; peers that predate it ignore the extra field.
+    /// </summary>
+    private static string BuildPosLine(int id, double cx, double cy, int dir, string? levelId = null, long positionSequence = 0, double senderMs = double.NaN)
     {
         var safeLevelId = (levelId ?? string.Empty)
             .Replace("|", "/", StringComparison.Ordinal)
             .Replace("\r", string.Empty, StringComparison.Ordinal)
             .Replace("\n", string.Empty, StringComparison.Ordinal);
 
-        return string.Create(
-            CultureInfo.InvariantCulture,
-            $"{id}|{cx}|{cy}|{dir}|{safeLevelId}|{positionSequence}\n");
+        return double.IsFinite(senderMs)
+            ? string.Create(
+                CultureInfo.InvariantCulture,
+                $"{id}|{cx}|{cy}|{dir}|{safeLevelId}|{positionSequence}|{senderMs:0.#}\n")
+            : string.Create(
+                CultureInfo.InvariantCulture,
+                $"{id}|{cx}|{cy}|{dir}|{safeLevelId}|{positionSequence}\n");
     }
+
+    private static readonly double s_clockMsPerTick = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+
+    /// <summary>This process's monotonic clock in ms (the sender clock on position lines).</summary>
+    internal static double LocalClockMs() => System.Diagnostics.Stopwatch.GetTimestamp() * s_clockMsPerTick;
 }

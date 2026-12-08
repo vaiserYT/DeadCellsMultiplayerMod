@@ -344,19 +344,10 @@ namespace DeadCellsMultiplayerMod
         {
             try
             {
-                var entitiesByClass = level.entitiesByClass;
-                if (entitiesByClass == null)
-                    return null;
-
-                var switchClassId = SwitchBossRune.Class.__clid;
-                var entries = entitiesByClass.get(switchClassId) as ArrayObj;
-                if (entries == null)
-                    return null;
-
-                for (int i = 0; i < entries.length; i++)
+                var entries = DeadCellsMultiplayerMod.Tools.LevelEntityScan.OfType<SwitchBossRune>(level);
+                for (int i = 0; i < entries.Count; i++)
                 {
-                    if (entries.getDyn(i) is not SwitchBossRune altar)
-                        continue;
+                    var altar = entries[i];
 
                     var room = TryGetRoomAt(level, altar.cx, altar.cy);
                     if (room != null)

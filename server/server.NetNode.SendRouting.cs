@@ -12,7 +12,24 @@ public sealed partial class NetNode
         _client = null;
     }
 
-    private static bool IsRealtimeSteamLine(string line)
+    /// <summary>
+    /// Steam's unreliable P2P send is one UDP datagram: anything above 1200 bytes is rejected by
+    /// SendP2PPacket outright (it returns false, nothing is fragmented). Stay under that with a
+    /// margin, and upgrade anything larger to a reliable send instead of losing it.
+    /// </summary>
+    internal const int SteamUnreliableMaxPayloadBytes = 1100;
+
+    /// <summary>
+    /// Lines that are re-sent continuously, so a lost or late copy is repaired by the next one.
+    /// </summary>
+    /// <remarks>
+    /// Only these may be lossy. ANIM, HEADANIM, HP and MOBDRAW used to be in this set, but all four
+    /// are sent once when a value CHANGES: a single dropped datagram left the teammate frozen in
+    /// the wrong animation, showed a stale health bar, or (MOBDRAW) made the host believe the
+    /// client was not looking at an enemy and stop streaming it. None of that can happen on
+    /// localhost, where nothing is ever lost, and all of it happens over a real connection.
+    /// </remarks>
+    private static bool IsLossTolerantStreamLine(string line)
     {
         if (string.IsNullOrWhiteSpace(line))
             return false;
@@ -24,17 +41,10 @@ public sealed partial class NetNode
         if (IsPositionLine(trimmed))
             return true;
 
-        return trimmed.StartsWith("ANIM|", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("HEADANIM|", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("HP|", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("MOBSTATE|", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("MOBSTATE2|", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("MOBMOVE|", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("MOBDRAW|", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("INTERELEVSTATE|", StringComparison.OrdinalIgnoreCase);
+        return trimmed.StartsWith("MOBMOVE|", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool IsDroppableTcpRealtimeLine(string line)
+    internal static bool IsDroppableTcpRealtimeLine(string line)
     {
         if (string.IsNullOrWhiteSpace(line))
             return false;
@@ -42,9 +52,6 @@ public sealed partial class NetNode
         var trimmed = line.TrimStart();
         if (trimmed.Length == 0)
             return false;
-
-        if (IsPositionLine(trimmed))
-            return true;
 
         // A keep-alive whose predecessor is still in flight carries no information: the write that
         // is already queued proves the same thing. Queuing another behind a wedged socket would
@@ -53,13 +60,9 @@ public sealed partial class NetNode
             return true;
 
         // Only packets that are superseded by a newer frame may be dropped when TCP is
-        // congested. Full MOBSTATE bootstrap/resync chunks, HP, hits, deaths and control
-        // messages must remain reliable and ordered.
-        return trimmed.StartsWith("ANIM|", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("HEADANIM|", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("MOBMOVE|", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("MOBDRAW|", StringComparison.OrdinalIgnoreCase) ||
-               trimmed.StartsWith("INTERELEVSTATE|", StringComparison.OrdinalIgnoreCase);
+        // congested. Full MOBSTATE bootstrap/resync chunks, HP, hits, deaths, change-triggered
+        // animation/draw updates and control messages must remain reliable and ordered.
+        return IsLossTolerantStreamLine(trimmed);
     }
 
     private static bool IsPositionLine(string line)
@@ -80,21 +83,19 @@ public sealed partial class NetNode
         return true;
     }
 
-    private static EP2PSend ResolveSteamSendType(string line)
+    /// <summary>
+    /// Everything is reliable and ordered unless it is a continuously repeated stream that also
+    /// fits in one datagram. An oversized stream line goes reliable rather than being rejected by
+    /// Steam and silently lost.
+    /// </summary>
+    internal static bool ShouldSendSteamUnreliable(string line, int encodedByteCount)
     {
-        // Full mob tables are split into multiple chunks and form the authoritative bootstrap for
-        // a level. Sending those chunks unreliably can leave the client permanently missing a
-        // subset of enemies even though ordinary movement packets continue to arrive.
-        if (line.StartsWith("MOBEVENT|", StringComparison.OrdinalIgnoreCase) ||
-            line.StartsWith("MOBSTATE|", StringComparison.OrdinalIgnoreCase) ||
-            line.StartsWith("MOBSTATE2|", StringComparison.OrdinalIgnoreCase) ||
-            line.StartsWith("MOBREG|", StringComparison.OrdinalIgnoreCase) ||
-            line.StartsWith("MOBDIE|", StringComparison.OrdinalIgnoreCase))
-        {
-            return EP2PSend.k_EP2PSendReliable;
-        }
+        return IsLossTolerantStreamLine(line) && encodedByteCount <= SteamUnreliableMaxPayloadBytes;
+    }
 
-        return IsRealtimeSteamLine(line)
+    private static EP2PSend ResolveSteamSendType(string line, int encodedByteCount)
+    {
+        return ShouldSendSteamUnreliable(line, encodedByteCount)
             ? EP2PSend.k_EP2PSendUnreliable
             : EP2PSend.k_EP2PSendReliable;
     }
@@ -159,7 +160,7 @@ public sealed partial class NetNode
             return BroadcastLineSafe(line);
 
         if (transport.Kind == DeadCellsMultiplayerMod.Network.NetTransportKind.Steam && _steamBridge != null)
-            return SendLineToSteamBridgeSafe(_steamHostId.m_SteamID, line, ResolveSteamSendType(line), GetSteamOutgoingChannel());
+            return SendLineToSteamBridgeSafe(_steamHostId.m_SteamID, line, GetSteamOutgoingChannel());
 
         return SendLineToStreamSafe(_stream, _sendLock, line);
     }
@@ -176,7 +177,6 @@ public sealed partial class NetNode
                     steamSnapshot.Add(c);
             }
             if (steamSnapshot.Count == 0) return;
-            var sendType = ResolveSteamSendType(line);
             var channel = SteamP2PChannelHostToClient;
             var encoded = ProtocolWire.Encode(line, MaxProtocolLineChars);
             if (!encoded.Success)
@@ -185,10 +185,12 @@ public sealed partial class NetNode
                 return;
             }
             var bytes = encoded.Bytes;
+            var sendType = ResolveSteamSendType(line, bytes.Length);
             NetTrafficDiagnostics.RecordSent(bytes.Length);
             foreach (var client in steamSnapshot)
             {
-                _steamBridge.TrySend(client.SteamId.m_SteamID, sendType, channel, bytes, out _);
+                if (!_steamBridge.TrySend(client.SteamId.m_SteamID, sendType, channel, bytes, out _))
+                    NetTrafficDiagnostics.RecordSendError();
             }
             return;
         }
@@ -284,7 +286,7 @@ public sealed partial class NetNode
         catch (Exception ex)
         {
             NetTrafficDiagnostics.RecordSendError();
-            _log.Warning("[NetNode] send error: {msg}", ex.Message);
+            LogSendErrorThrottled(ex.Message);
         }
         finally
         {
@@ -294,6 +296,38 @@ public sealed partial class NetNode
             }
         }
     }
+
+    private long _sendErrorLogWindowStartMs = long.MinValue;
+    private int _sendErrorsSuppressed;
+
+    /// <summary>
+    /// A broken socket fails every write until it is cleaned up, hundreds per second. Logging each
+    /// one on the game's process caused hitches; one line per two seconds says the same thing.
+    /// </summary>
+    private void LogSendErrorThrottled(string message)
+    {
+        var now = Environment.TickCount64;
+        int suppressed;
+        lock (_sendErrorLogLock)
+        {
+            if (now - _sendErrorLogWindowStartMs < 2000)
+            {
+                _sendErrorsSuppressed++;
+                return;
+            }
+
+            suppressed = _sendErrorsSuppressed;
+            _sendErrorsSuppressed = 0;
+            _sendErrorLogWindowStartMs = now;
+        }
+
+        if (suppressed > 0)
+            _log.Warning("[NetNode] send error: {msg} ({Suppressed} more send errors in the previous 2 s not logged)", message, suppressed);
+        else
+            _log.Warning("[NetNode] send error: {msg}", message);
+    }
+
+    private readonly object _sendErrorLogLock = new();
 
     private Task SendLineToSteamClientSafe(SteamClientConnection client, string line, EP2PSend? sendType = null)
     {
@@ -307,13 +341,13 @@ public sealed partial class NetNode
         }
         var bytes = encoded.Bytes;
         NetTrafficDiagnostics.RecordSent(bytes.Length);
-        var st = sendType ?? ResolveSteamSendType(line);
+        var st = sendType ?? ResolveSteamSendType(line, bytes.Length);
         if (!_steamBridge.TrySend(client.SteamId.m_SteamID, st, SteamP2PChannelHostToClient, bytes, out var err))
             _log.Warning("[NetNode] Steam send failed to {SteamId}: {Error}", client.SteamId.m_SteamID, err);
         return Task.CompletedTask;
     }
 
-    private Task SendLineToSteamBridgeSafe(ulong steamId, string line, EP2PSend sendType, int channel)
+    private Task SendLineToSteamBridgeSafe(ulong steamId, string line, int channel)
     {
         if (_steamBridge == null || steamId == 0UL)
             return Task.CompletedTask;
@@ -327,9 +361,11 @@ public sealed partial class NetNode
             return Task.CompletedTask;
         }
         NetTrafficDiagnostics.RecordSent(bytes.Length);
+        var sendType = ResolveSteamSendType(line, bytes.Length);
 
         if (!_steamBridge.TrySend(steamId, sendType, channel, bytes, out var err))
         {
+            NetTrafficDiagnostics.RecordSendError();
             var ctx = line.StartsWith("HELLO", StringComparison.Ordinal) ? " HELLO" : string.Empty;
             _log.Warning("[NetNode] Steam send failed to {SteamId}: {Error}{Context}", steamId, err, ctx);
         }

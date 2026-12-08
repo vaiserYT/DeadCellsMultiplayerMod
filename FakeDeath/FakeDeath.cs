@@ -37,6 +37,16 @@ namespace DeadCellsMultiplayerMod
             var net = _net;
             var suppressBroadcast = GameDataSync.ConsumeSuppressDeathBroadcast();
 
+            // Match kill/onDie's session guard. A stale NetNode after disconnect cannot provide
+            // a teammate or revive handshake, so converting a new death would strand the player.
+            if (_netRole == NetRole.None || net == null || !net.IsAlive)
+            {
+                if (_localFakeDead || _remoteDowned.Count > 0)
+                    ResetFakeDeathState(unlockLocalHero: true, sendNetworkUpState: false);
+                orig(self);
+                return;
+            }
+
             if (me != null &&
                 ReferenceEquals(self, me) &&
                 (_localFakeDead || _localDeathConversionInProgress))
@@ -277,7 +287,7 @@ namespace DeadCellsMultiplayerMod
         {
             var net = _net;
             var hero = me;
-            if (_netRole == NetRole.None || net == null || hero == null)
+            if (_netRole == NetRole.None || net == null || !net.IsAlive || hero == null)
                 return;
             if (_localFakeDead)
                 return;
@@ -310,7 +320,7 @@ namespace DeadCellsMultiplayerMod
             try
             {
                 var net = _net;
-                if (_netRole == NetRole.None || net == null || me == null)
+                if (_netRole == NetRole.None || net == null || !net.IsAlive || me == null)
                 {
                     if (_localFakeDead || _remoteDowned.Count > 0)
                         ResetFakeDeathState(unlockLocalHero: true, sendNetworkUpState: false);
@@ -654,7 +664,8 @@ namespace DeadCellsMultiplayerMod
 
         private void EnterLocalFakeDeath(Hero hero, NetNode net)
         {
-            if (hero == null || net == null || _localFakeDead || _localDeathConversionInProgress)
+            if (hero == null || net == null || !net.IsAlive || _netRole == NetRole.None ||
+                _localFakeDead || _localDeathConversionInProgress)
                 return;
 
             _localDeathConversionInProgress = true;
@@ -961,6 +972,33 @@ namespace DeadCellsMultiplayerMod
             catch
             {
             }
+        }
+
+        /// <summary>
+        /// Test harness only: what a completed revive hold sends (the hold and the flask are the
+        /// local input side; the network and both games' revive handling are the part under test).
+        /// </summary>
+        internal static string TestReviveNearest()
+        {
+            var self = Instance;
+            var net = _net;
+            if (self == null || net == null || !net.IsAlive)
+                return "ERR no session";
+            if (me == null)
+                return "ERR no hero";
+            var nearest = self.FindNearestReviveTarget();
+            if (nearest == null)
+                return $"ERR no downed player in reach (downed known={self._remoteDowned.Count})";
+            net.SendPlayerReviveRequest(nearest.UserId);
+            return $"OK revive requested for user {nearest.UserId}";
+        }
+
+        internal static string TestDownedState()
+        {
+            var self = Instance;
+            if (self == null)
+                return "ERR no mod";
+            return $"localDowned={(self._localFakeDead ? 1 : 0)} remoteDowned={self._remoteDowned.Count}";
         }
 
         private void ProcessReviveHold(NetNode net)

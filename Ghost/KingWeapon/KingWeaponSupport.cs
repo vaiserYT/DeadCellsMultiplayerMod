@@ -53,6 +53,12 @@ internal static class KingWeaponSupport
         var kind = kindId?.Trim() ?? string.Empty;
         var compactKind = CompactWeaponId(kind);
 
+        if(kind.Length > 0 && RuntimeVisualOnlyKinds.ContainsKey(kind))
+        {
+            reason = "runtime-fault";
+            return true;
+        }
+
         if(compactKind.Contains("flint", StringComparison.OrdinalIgnoreCase))
         {
             reason = "kind-flint";
@@ -75,6 +81,40 @@ internal static class KingWeaponSupport
 
         reason = string.Empty;
         return false;
+    }
+
+    /// <summary>
+    /// Weapon kinds whose replica proved unable to run in this session, on this machine or a
+    /// teammate's. Kept for the life of the process: a weapon that faulted once will fault again.
+    /// </summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> RuntimeVisualOnlyKinds =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Demotes a weapon kind to presentation-only. From then on its owner stops requesting a
+    /// replica and sends ordinary body animations instead (the route Flint already takes), and
+    /// receivers stop building one - so the teammate still sees the swing, without the replica
+    /// that could not run. Returns true only the first time a kind is marked.
+    /// </summary>
+    internal static bool MarkKindVisualOnly(string? kindId)
+    {
+        var kind = kindId?.Trim() ?? string.Empty;
+        return kind.Length > 0 && kind.Length <= 128 && RuntimeVisualOnlyKinds.TryAdd(kind, 0);
+    }
+
+    internal static bool TryGetWeaponKindId(Weapon? weapon, out string kindId)
+    {
+        kindId = string.Empty;
+        try
+        {
+            if(weapon?.item?.kind is InventItemKind.Weapon weaponKind)
+                kindId = weaponKind.Param0?.ToString() ?? string.Empty;
+        }
+        catch
+        {
+        }
+
+        return kindId.Length > 0;
     }
 
     private static string CompactWeaponId(string value)

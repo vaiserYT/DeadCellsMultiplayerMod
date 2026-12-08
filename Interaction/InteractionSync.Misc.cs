@@ -17,8 +17,11 @@ public partial class InteractionSync
 {
     private bool Hook_SwitchBossRune_canBeActivated(Hook_SwitchBossRune.orig_canBeActivated orig, SwitchBossRune self, Hero by)
     {
+        // Only a client in a LIVE session defers to the host for the boss-cell count. A finished
+        // session can leave its node object behind; without the liveness check that stale client
+        // role kept the altar permanently unusable in the next single-player run.
         var net = LobbySession.NetRef;
-        if(net != null && !net.IsHost)
+        if(net != null && net.IsAlive && !net.IsHost)
             return false;
         return orig(self, by);
     }
@@ -228,14 +231,10 @@ public partial class InteractionSync
                 if (vineLadder == null)
                     continue;
 
-                // The host re-asserts latched vine ladders on a heartbeat; activate() is not
-                // idempotent natively, so apply each one exactly once per level.
-                if (!TryClaimPersistentInteractionApply(vineLadder))
-                    continue;
-
                 try
                 {
-                    vineLadder.activate();
+                    DeadCellsMultiplayerMod.PortableCore.InteractionState.ApplyLatched(
+                        () => vineLadder.used, () => vineLadder.activate());
                 }
                 catch (Exception ex)
                 {
@@ -306,13 +305,10 @@ public partial class InteractionSync
                     continue;
                 }
 
-                // See the vine ladder path: open() is re-asserted by the host heartbeat.
-                if (!TryClaimPersistentInteractionApply(teleport))
-                    continue;
-
                 try
                 {
-                    teleport.open();
+                    DeadCellsMultiplayerMod.PortableCore.InteractionState.ApplyLatched(
+                        () => teleport.opened, () => teleport.open());
                 }
                 catch (Exception ex)
                 {

@@ -29,92 +29,183 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 {
     public partial class MobsSynchronization
     {
+        /// <summary>State carried from before the vanilla death call to after it.</summary>
+        private struct MobDieContext
+        {
+            public int LifecycleGeneration;
+            public int LifecycleNetId;
+            public bool AuthoritativeClientDeath;
+            public bool ShouldSendDie;
+            public int DieSyncId;
+            public double DieX;
+            public double DieY;
+            public string DieType;
+            public NetNode? DieNet;
+            public bool IsBossDeathCandidate;
+        }
+
+        /// <summary>
+        /// How long a client mob may stay without a host id before it is treated as having no
+        /// counterpart on the host at all.
+        /// </summary>
+        private const double ClientUnboundMobGraceSeconds = 6.0;
+
+        private static readonly ConditionalWeakTable<Mob, StrongBox<long>> s_clientUnboundSinceTicks = new();
+
+        /// <summary>
+        /// Client: true when this enemy has gone unbound long enough that the host evidently has no
+        /// record of it.
+        /// </summary>
+        /// <remarks>
+        /// A client suppresses every local enemy death and waits for the host to confirm it. That
+        /// is right for a synchronized enemy, but it was applied to ANY enemy - including one the
+        /// host never registered, which can never be confirmed, never reports a hit (it has no id
+        /// to report against) and has its AI locked. Such a mob was a frozen statue that could not
+        /// be killed. Brief unbound periods are normal while a level's registry is still arriving,
+        /// so only an enemy that stays unbound past the grace window is released to die locally.
+        /// </remarks>
+        private static bool IsClientMobWithoutHostCounterpart(Mob mob)
+        {
+            if (mob == null || TryGetMobSyncId(mob, out var syncId) && syncId > 0)
+            {
+                if (mob != null)
+                    s_clientUnboundSinceTicks.Remove(mob);
+                return false;
+            }
+
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            var since = s_clientUnboundSinceTicks.GetOrCreateValue(mob);
+            if (since.Value == 0)
+            {
+                since.Value = now;
+                return false;
+            }
+
+            return System.Diagnostics.Stopwatch.GetElapsedTime(since.Value, now).TotalSeconds >= ClientUnboundMobGraceSeconds;
+        }
+
         private static void Hook_Mob_onDie(Hook_Mob.orig_onDie orig, Mob self)
         {
-            var lifecycleGeneration = 0;
-            var lifecycleNetId = -1;
-            var authoritativeClientDeath = false;
+            // Death is the most consequential enemy callback (loot, boss cinematics, door unlocks),
+            // so vanilla must run exactly as it would have. Only the co-op decisions on either side
+            // of it are contained, so a failure in them cannot unwind into the death sequence.
+            var context = default(MobDieContext);
+            context.LifecycleNetId = -1;
+            context.DieSyncId = -1;
+            context.DieType = string.Empty;
+
+            var skipVanilla = false;
+            try
+            {
+                skipVanilla = PrepareMobDie(self, ref context);
+            }
+            catch (Exception ex)
+            {
+                HookGuard.Report("Mob.onDie.before", ex);
+            }
+
+            if (skipVanilla)
+                return;
+
+            MarkVanillaDeathRan(self);
+            orig(self);
+
+            try
+            {
+                FinishMobDie(self, context);
+            }
+            catch (Exception ex)
+            {
+                HookGuard.Report("Mob.onDie.after", ex);
+            }
+        }
+
+        /// <summary>Returns true when the vanilla death must not run (duplicate or unsanctioned on a client).</summary>
+        private static bool PrepareMobDie(Mob self, ref MobDieContext context)
+        {
             if (self != null && IsClient(LobbySession.NetRef) &&
                 System.Threading.Volatile.Read(ref authoritativeClientMobDieDepth) > 0 &&
-                TryGetMobSyncId(self, out lifecycleNetId) &&
-                TryGetCurrentLevelIdentityToken(out lifecycleGeneration))
+                TryGetMobSyncId(self, out context.LifecycleNetId) &&
+                TryGetCurrentLevelIdentityToken(out context.LifecycleGeneration))
             {
                 lock (Sync)
                 {
-                    if (s_clientMobLifecycle.IsDead(lifecycleGeneration, lifecycleNetId))
-                        return;
+                    // The duplicate-death guard is about THIS enemy object: running vanilla onDie
+                    // twice on one object corrupts its death state. The network id being dead is
+                    // not enough to skip: when a host death lands on the wrong local copy, the id is
+                    // marked dead while the real copy is still standing, and skipping here left that
+                    // copy at 0 HP forever - frozen, untargetable, never despawned.
+                    if (s_clientMobLifecycle.IsDead(context.LifecycleGeneration, context.LifecycleNetId) &&
+                        HasVanillaDeathRun(self))
+                        return true;
                 }
 
-                authoritativeClientDeath = true;
+                context.AuthoritativeClientDeath = true;
             }
 
             if (ShouldSuppressClientBossDie(self))
             {
                 MarkSuppressedClientBossDie(self);
                 MarkSuppressedClientMobDie(self);
-                return;
+                return true;
             }
 
-            var shouldSendDie = false;
-            var dieSyncId = -1;
-            var dieX = 0.0;
-            var dieY = 0.0;
-            var dieType = string.Empty;
-            NetNode? dieNet = null;
-            var isClient = false;
-            var isBossDeathCandidate = false;
-            if (self != null && suppressMobDieSendDepth <= 0)
+            if (self == null || suppressMobDieSendDepth > 0)
+                return false;
+
+            context.DieNet = LobbySession.NetRef;
+            var isClient = IsClient(context.DieNet);
+            context.IsBossDeathCandidate = BossSyncHelpers.IsBossMob(self);
+
+            // Client is not authoritative for mob death; wait for host confirmation. The
+            // authoritative depth is set only while applying a host-confirmed death, allowing
+            // vanilla onDie to run exactly once for normal mobs, elites and bosses.
+            if (isClient && IsSyncMob(self) &&
+                System.Threading.Volatile.Read(ref authoritativeClientMobDieDepth) <= 0 &&
+                !MayClientMobDieLocally(self))
             {
-                dieNet = LobbySession.NetRef;
-                isClient = IsClient(dieNet);
-                isBossDeathCandidate = BossSyncHelpers.IsBossMob(self);
-
-                // Client is not authoritative for mob death; wait for host confirmation. The
-                // authoritative depth is set only while applying a host-confirmed death, allowing
-                // vanilla onDie to run exactly once for normal mobs, elites and bosses.
-                if (isClient && IsSyncMob(self) &&
-                    System.Threading.Volatile.Read(ref authoritativeClientMobDieDepth) <= 0)
+                MarkSuppressedClientMobDie(self);
+                try
                 {
-                    MarkSuppressedClientMobDie(self);
-                    try
-                    {
-                        if (self.life <= 0)
-                            self.life = GetClientAuthoritativeLifeFallback(self, 1);
-                    }
-                    catch
-                    {
-                    }
-
-                    return;
+                    if (self.life <= 0)
+                        self.life = GetClientAuthoritativeLifeFallback(self, 1);
+                }
+                catch
+                {
                 }
 
-                if (dieNet != null &&
-                    dieNet.IsAlive &&
-                    dieNet.IsHost &&
-                    TryGetMobSyncId(self, out dieSyncId))
-                {
-                    shouldSendDie = true;
-                    dieX = GetSyncX(self);
-                    dieY = GetSyncY(self);
-                    dieType = BuildMobStateTypeSignature(self);
-                }
+                return true;
             }
 
-            orig(self);
+            if (context.DieNet != null &&
+                context.DieNet.IsAlive &&
+                context.DieNet.IsHost &&
+                TryGetMobSyncId(self, out context.DieSyncId))
+            {
+                context.ShouldSendDie = true;
+                context.DieX = GetSyncX(self);
+                context.DieY = GetSyncY(self);
+                context.DieType = BuildMobStateTypeSignature(self);
+            }
 
+            return false;
+        }
+
+        private static void FinishMobDie(Mob self, MobDieContext context)
+        {
             if (self == null)
                 return;
 
             ClearSuppressedClientBossDie(self);
 
-            if (authoritativeClientDeath)
+            if (context.AuthoritativeClientDeath)
             {
                 var stillAlive = false;
                 try { stillAlive = !self.destroyed && self.life > 0; } catch { }
                 if (!stillAlive)
                 {
                     lock (Sync)
-                        s_clientMobLifecycle.MarkDead(lifecycleGeneration, lifecycleNetId);
+                        s_clientMobLifecycle.MarkDead(context.LifecycleGeneration, context.LifecycleNetId);
                 }
             }
 
@@ -122,7 +213,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // same encounter with positive life.  That is not a victory.  Keep its authoritative
             // mapping and immediately publish the rebuilt phase instead of sending a death packet,
             // removing tracking, or reviving players early.
-            if (shouldSendDie && isBossDeathCandidate)
+            if (context.ShouldSendDie && context.IsBossDeathCandidate)
             {
                 var bossContinues = false;
                 try { bossContinues = !self.destroyed && self.life > 0; } catch { }
@@ -143,17 +234,18 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 }
             }
 
-            if (shouldSendDie && dieNet != null && dieNet.IsAlive && dieSyncId >= 0)
+            var dieNet = context.DieNet;
+            if (context.ShouldSendDie && dieNet != null && dieNet.IsAlive && context.DieSyncId >= 0)
             {
                 if (TryGetCurrentLevelIdentityToken(out var identityToken))
                 {
                     lock (Sync)
                     {
-                        RememberHostDeathTombstoneLocked(self, dieSyncId, dieX, dieY, identityToken);
+                        RememberHostDeathTombstoneLocked(self, context.DieSyncId, context.DieX, context.DieY, identityToken);
                     }
 
                     // Authoritative death: one reliable MOBDIE path (no dual MOBEVENT|die).
-                    dieNet.SendMobDie(dieSyncId, dieX, dieY, identityToken, dieType);
+                    dieNet.SendMobDie(context.DieSyncId, context.DieX, context.DieY, identityToken, context.DieType);
                 }
             }
 
@@ -162,6 +254,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 RemoveTrackedMobLocked(self, "on_die");
             }
         }
+
 
         private static void RunWithSuppressedMobDieSend(Action action)
         {

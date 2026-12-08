@@ -49,6 +49,9 @@ public class LevelExitSync :
         public string LevelId = string.Empty;
     }
 
+    /// <summary>The host always holds network id 1; clients are assigned 2 and up.</summary>
+    private const int HostUserId = 1;
+
     private const double ExitCircleRadiusPx = 84.0;
     private const double ExitCounterYOffsetPx = 100.0;
     private const double ExitStateResendSeconds = 0.20;
@@ -126,10 +129,55 @@ public class LevelExitSync :
     private long _clientAwaitingCommitSinceTicks;
     private const double ClientTransitionCommitFallbackSeconds = 6.0;
 
+    /// <summary>
+    /// The network session the transition sequences belong to. They are monotonic only inside one
+    /// session: a host that restarts (or a former host that now joins as a client) starts counting
+    /// from 1 again, and a peer still holding the previous session's high-water mark would reject
+    /// every commit as "already applied" and never pass a door again.
+    /// </summary>
+    private NetNode? _exitSessionNet;
+
+    /// <summary>When the local native door activation was last invoked, for the stuck-transition watchdog.</summary>
+    private long _transitionStartedTicks;
+    private int _transitionHeroUpdates;
+    private const double TransitionStuckRetrySeconds = 10.0;
+    private const int TransitionStuckRetryHeroUpdates = 600;
+
+    private static bool IsCinematicRunning()
+    {
+        try
+        {
+            var cine = (ModEntry.me?._level?.game ?? dc.pr.Game.Class.ME)?.curCine;
+            return cine != null && !cine.destroyed;
+        }
+        catch
+        {
+            // Unknown state: assume something is still running rather than risk a double load.
+            return true;
+        }
+    }
+
+    /// <summary>How long "everyone else is already in the destination" must hold before following alone.</summary>
+    private long _catchUpSinceTicks;
+    private string _catchUpDoorKey = string.Empty;
+    private const double CatchUpConfirmSeconds = 1.0;
+    private const double PeerLevelReportFreshSeconds = 3.0;
+
+    /// <summary>
+    /// Client: the host is standing ready at an exit of this level, or has already left it. The
+    /// host runs the authoritative boss simulation and vanilla only lets it use an exit once the
+    /// encounter is over, so either fact proves the fight has ended even if the local boss replica
+    /// never received its death. Without this, one missed boss death sealed the client's exit and
+    /// with it the whole party's progress.
+    /// </summary>
+    private static volatile bool s_hostConfirmsExitUsable;
+
     /// <summary>Exit/portal/boss-door entities only — avoids scanning <c>level.entities</c> every hero frame.</summary>
     private readonly List<Entity?> _exitTargetCandidates = new();
 
     private Level? _exitCandidatesLevel;
+    private int _exitCandidatesEntityCount = -1;
+    private long _exitCandidatesRecheckTicks;
     private int _exitTargetCandidatesVersion;
     private Level? _nearestExitCacheLevel;
     private bool _nearestExitCacheHasValue;
@@ -166,6 +214,61 @@ public class LevelExitSync :
         Hook_Level.registerEntity += Hook_Level_registerEntity;
         Hook_Level.unregisterEntity += Hook_Level_unregisterEntity;
         Hook_Level.onDispose += Hook_Level_onDispose;
+
+        // Level changes that are walked or fallen into rather than opened with the interact key.
+        // They never pass through the exit rendezvous above, so they need their own ordering rule.
+        Hook_ExitToQueenTrigger.canBeActivated += (orig, self, by) => MayUseWalkInExit(by) && orig(self, by);
+        Hook_FallToLevelTrigger.canBeActivated += (orig, self, by) => MayUseWalkInExit(by) && orig(self, by);
+        Hook_ExitToDookuTrigger.canBeActivated += (orig, self, by) => MayUseWalkInExit(by) && orig(self, by);
+        Hook_ExitToDeathTrigger.canBeActivated += (orig, self, by) => MayUseWalkInExit(by) && orig(self, by);
+        Hook_ExitToRichterCastle.canBeActivated += (orig, self, by) => MayUseWalkInExit(by) && orig(self, by);
+        Hook_TopLighthouseGetAway.canBeActivated += (orig, self, by) => MayUseWalkInExit(by) && orig(self, by);
+    }
+
+    /// <summary>Client: the host has already left the level this client is still in.</summary>
+    private static volatile bool s_hostLeftThisLevel;
+
+    private static long s_nextWalkInExitHintTicks;
+
+    /// <summary>
+    /// Ordering rule for walk-in level changes: the host goes first.
+    /// </summary>
+    /// <remarks>
+    /// A client cannot build a level on its own - its generator waits for the layout the host
+    /// produces. An interact-key exit is safe because it waits for the host's commit, but a
+    /// trigger volume fires the moment a hero touches it. A client that reached one first started
+    /// loading a level the host had not generated, sat on the loading screen until the wait timed
+    /// out and was then dropped from the session. Holding the trigger shut on the client until the
+    /// host is through means the layout always exists by the time the client asks for it.
+    /// </remarks>
+    private static bool MayUseWalkInExit(Hero? by)
+    {
+        try
+        {
+            var net = LobbySession.NetRef;
+            if (net == null || !net.IsAlive || net.IsHost || net.id <= 0)
+                return true;
+            if (by == null || !ReferenceEquals(by, ModEntry.me))
+                return true;
+            if (s_hostLeftThisLevel)
+                return true;
+
+            var now = Stopwatch.GetTimestamp();
+            if (now >= s_nextWalkInExitHintTicks)
+            {
+                s_nextWalkInExitHintTicks = now + Stopwatch.Frequency * 4L;
+                MultiplayerUI.PushSystemMessage(
+                    Localize("The host has to lead the way through here."),
+                    4.0,
+                    1.0);
+            }
+
+            return false;
+        }
+        catch
+        {
+            return true;
+        }
     }
 
     private void Hook_Exit_postUpdate(Hook_Exit.orig_postUpdate orig, Exit self)
@@ -310,6 +413,8 @@ public class LevelExitSync :
             return;
         }
 
+        EnsureExitSession(net);
+
         // Prevent boss arena doors from opening for clients during active boss fights.
         // Block the activation outright: falling through to origActivate() here let the
         // client transition natively and ALONE while the host kept coordinating at the door.
@@ -365,9 +470,13 @@ public class LevelExitSync :
             return;
         }
 
+        EnsureExitSession(net);
+
         var currentLevel = hero._level;
         if (!ReferenceEquals(_lastLevel, currentLevel))
             ResetLevelState(currentLevel);
+
+        ReleaseStuckTransition();
 
         if (ConsumeIncomingExitReadyStates(net))
             MarkExitUiStateDirty();
@@ -404,23 +513,161 @@ public class LevelExitSync :
         // A host-issued commit always wins over the local rendezvous evaluation.
         ConsumeExitTransitionCommits(net, hero, currentLevel);
 
-        if (_localPressed &&
-            _localInsideCircle &&
-            nearestTarget != null &&
-            !string.IsNullOrEmpty(_localDoorKey) &&
-            !string.Equals(_transitionDoorKey, _localDoorKey, StringComparison.Ordinal) &&
-            AreAllPlayersReadyForDoor(_localDoorKey, net))
+        var waitingAtDoor = _localPressed &&
+                            _localInsideCircle &&
+                            nearestTarget != null &&
+                            !string.IsNullOrEmpty(_localDoorKey) &&
+                            !string.Equals(_transitionDoorKey, _localDoorKey, StringComparison.Ordinal);
+
+        if (waitingAtDoor && AreAllPlayersReadyForDoor(_localDoorKey, net))
         {
-            if (TryBeginCoordinatedTransition(net, nearestTarget, hero))
-                TriggerExitTransition(nearestTarget, hero, null);
+            ResetCatchUp();
+            if (TryBeginCoordinatedTransition(net, nearestTarget!, hero))
+                TriggerExitTransition(nearestTarget!, hero, null);
         }
         else
         {
             _clientAwaitingCommitSinceTicks = 0;
+            if (waitingAtDoor)
+                TryCatchUpThroughExit(net, nearestTarget!, hero);
+            else
+                ResetCatchUp();
         }
 
         ReportStalledExitRendezvous(net);
         UpdateExitPointer(net);
+    }
+
+    private void EnsureExitSession(NetNode net)
+    {
+        if (ReferenceEquals(_exitSessionNet, net))
+            return;
+
+        _exitSessionNet = net;
+        _nextExitTransitionSequence = 0;
+        _lastAppliedExitTransitionSequence = 0;
+        _clientAwaitingCommitSinceTicks = 0;
+        s_hostConfirmsExitUsable = false;
+        s_hostLeftThisLevel = false;
+        ResetCatchUp();
+    }
+
+    private void ResetCatchUp()
+    {
+        _catchUpSinceTicks = 0;
+        _catchUpDoorKey = string.Empty;
+    }
+
+    /// <summary>
+    /// A door activation that did not actually change the level must not latch the coordinator
+    /// shut. <see cref="_transitionDoorKey"/> suppresses re-evaluation of the door that is being
+    /// transitioned through; if the hero is still standing in the same level seconds later the
+    /// native activation was refused, and without this the player could never retry that door.
+    /// </summary>
+    private void ReleaseStuckTransition()
+    {
+        if (string.IsNullOrEmpty(_transitionDoorKey) || _transitionStartedTicks == 0)
+        {
+            _transitionHeroUpdates = 0;
+            return;
+        }
+
+        // Releasing too early would be far worse than releasing late: re-activating a door while
+        // its transition is still running would start a second level load. So this needs all of:
+        // enough wall-clock time, enough LIVE hero updates in this level (a blocking level load
+        // produces none, so load time does not count), and no cinematic in progress (the level
+        // transition itself is one).
+        _transitionHeroUpdates++;
+        if (Stopwatch.GetElapsedTime(_transitionStartedTicks).TotalSeconds < TransitionStuckRetrySeconds ||
+            _transitionHeroUpdates < TransitionStuckRetryHeroUpdates ||
+            IsCinematicRunning())
+        {
+            return;
+        }
+
+        _transitionHeroUpdates = 0;
+        _log.Warning(
+            "[ExitSync] Transition through door={DoorKey} did not leave the level after {Seconds:F0}s; allowing a retry",
+            _transitionDoorKey,
+            TransitionStuckRetrySeconds);
+        _transitionDoorKey = string.Empty;
+        _transitionStartedTicks = 0;
+        _hasLastSentState = false;
+        MarkExitUiStateDirty();
+    }
+
+    /// <summary>
+    /// Recovery for a party that has been split across a level boundary.
+    /// </summary>
+    /// <remarks>
+    /// The rendezvous requires every player at the same door, which is impossible once one of them
+    /// is already on the other side - a lost or refused transition used to leave the host waiting
+    /// in the new level and the friend waiting in the old one, permanently. If every other player
+    /// is already in the level this exit leads to, there is nobody left to wait for and nothing to
+    /// coordinate: that level already exists on the host, so following through cannot create a
+    /// second, different world.
+    /// </remarks>
+    private void TryCatchUpThroughExit(NetNode net, Entity target, Hero hero)
+    {
+        var destination = ResolveExitDestinationLevelId(target);
+        if (string.IsNullOrWhiteSpace(destination) || !AreAllOtherPlayersInLevel(destination, net.id))
+        {
+            ResetCatchUp();
+            return;
+        }
+
+        if (!string.Equals(_catchUpDoorKey, _localDoorKey, StringComparison.Ordinal))
+        {
+            _catchUpDoorKey = _localDoorKey;
+            _catchUpSinceTicks = Stopwatch.GetTimestamp();
+            return;
+        }
+
+        if (Stopwatch.GetElapsedTime(_catchUpSinceTicks).TotalSeconds < CatchUpConfirmSeconds)
+            return;
+
+        ResetCatchUp();
+        _log.Warning(
+            "[ExitSync] Everyone else is already in {Destination}; following through door={DoorKey} without a rendezvous",
+            destination,
+            _localDoorKey);
+
+        if (net.IsHost)
+        {
+            // Keep the host's transitions on the one authored path so its sequence stays ahead of
+            // anything a client has applied.
+            if (!TryBeginCoordinatedTransition(net, target, hero))
+                return;
+        }
+        else
+        {
+            try { net.RequestLevelSeed(destination); } catch { }
+            try { net.RequestLevelGraph(destination); } catch { }
+        }
+
+        ApplyLocalTimerPause(false);
+        TriggerExitTransition(target, hero, null);
+    }
+
+    private bool AreAllOtherPlayersInLevel(string levelId, int localId)
+    {
+        var others = 0;
+        var now = Stopwatch.GetTimestamp();
+        foreach (var userId in _activePlayerIds)
+        {
+            if (userId <= 0 || userId == localId)
+                continue;
+
+            others++;
+            if (!_playerStates.TryGetValue(userId, out var state) ||
+                !string.Equals(state.LevelId, levelId, StringComparison.Ordinal) ||
+                Stopwatch.GetElapsedTime(state.LastTick, now).TotalSeconds > PeerLevelReportFreshSeconds)
+            {
+                return false;
+            }
+        }
+
+        return others > 0;
     }
 
     /// <summary>
@@ -541,6 +788,16 @@ public class LevelExitSync :
             if (hasSelected)
             {
                 var commit = selected;
+
+                // Already going through this very door (this player followed on its own a moment
+                // before the commit landed). Activating it again mid-transition would start a
+                // second level load on top of the first.
+                if (string.Equals(_transitionDoorKey, BuildDoorKey(commit.DoorCx, commit.DoorCy), StringComparison.Ordinal))
+                {
+                    _lastAppliedExitTransitionSequence = commit.Sequence;
+                    return;
+                }
+
                 var target = FindExitTargetByCoordinates(currentLevel, commit.DoorCx, commit.DoorCy);
                 if (target == null)
                 {
@@ -594,10 +851,13 @@ public class LevelExitSync :
     /// <summary>Destination level id of an exit, for cross-peer validation. Empty when unknown.</summary>
     private static string ResolveExitDestinationLevelId(Entity? target)
     {
-        if (target is not Exit exit)
-            return string.Empty;
+        if (target is Exit exit)
+            return SafeRead(() => exit.destLevel?.ToString() ?? string.Empty, string.Empty);
 
-        return SafeRead(() => exit.destLevel?.ToString() ?? string.Empty, string.Empty);
+        if (target is Portal portal)
+            return SafeRead(() => portal.destMap?.id?.ToString() ?? string.Empty, string.Empty);
+
+        return string.Empty;
     }
 
     /// <summary>
@@ -752,6 +1012,30 @@ public class LevelExitSync :
             ModEntry.ApplyLocalDownedExitPenaltyIfNeeded();
 
         _transitionDoorKey = BuildDoorKey(target.cx, target.cy);
+        _transitionStartedTicks = Stopwatch.GetTimestamp();
+        _transitionHeroUpdates = 0;
+
+        // A client only gets here on the host's say-so (a transition commit, or the host already
+        // being on the other side). If this client's copy of the exit is still locked - its boss
+        // replica has not died, its cinematic never ran - vanilla would answer the activation
+        // with the "door is closed" animation and leave this player behind for good. The host's
+        // world is the authority on whether the way is open, so clear the stale local lock.
+        if (target is Exit lockedExit && LobbySession.NetRef is { IsAlive: true, IsHost: false })
+        {
+            try
+            {
+                if (lockedExit.locked)
+                {
+                    lockedExit.locked = false;
+                    _log.Information(
+                        "[ExitSync] Cleared a stale local lock on exit {DoorKey}: the host has already authorized this transition",
+                        _transitionDoorKey);
+                }
+            }
+            catch
+            {
+            }
+        }
 
         // Arm the level-boundary fence for the whole transition: from this activation until the new
         // level's registry commit, mob sync applies nothing and sends nothing. Every consumer of
@@ -895,9 +1179,16 @@ public class LevelExitSync :
                 // "ready at this door" just because the grid coordinates happen to collide.
                 var reportedLevelId = state.LevelId ?? string.Empty;
                 var localLevelId = SafeRead(() => currentLevel?.map?.id?.ToString() ?? string.Empty, string.Empty);
-                if (reportedLevelId.Length > 0 &&
-                    localLevelId.Length > 0 &&
-                    !string.Equals(reportedLevelId, localLevelId, StringComparison.Ordinal))
+                var reportedFromOtherLevel = reportedLevelId.Length > 0 &&
+                                             localLevelId.Length > 0 &&
+                                             !string.Equals(reportedLevelId, localLevelId, StringComparison.Ordinal);
+                if (state.UserId == HostUserId && !net.IsHost)
+                {
+                    s_hostConfirmsExitUsable = reportedFromOtherLevel || isReady;
+                    s_hostLeftThisLevel = reportedFromOtherLevel;
+                }
+
+                if (reportedFromOtherLevel)
                 {
                     // Record presence (so the player still counts as connected) but never as ready.
                     var otherLevelState = GetOrCreatePlayerState(state.UserId);
@@ -1246,7 +1537,7 @@ public class LevelExitSync :
         return FindExitTargetByCoordinates(level, cx, cy);
     }
 
-    private Entity? FindExitTargetByCoordinates(Level? level, int cx, int cy)
+    private Entity? FindExitTargetByCoordinates(Level? level, int cx, int cy, bool rescanned = false)
     {
         if (level == null)
             return null;
@@ -1285,6 +1576,14 @@ public class LevelExitSync :
         if (removedCandidates > 0)
             HandleRemovedExitTargetCandidates();
 
+        // Not in the cached list: rescan the level once before concluding the door is missing
+        // (the host's commit for it would otherwise be rejected as a world desync).
+        if (!rescanned)
+        {
+            _exitCandidatesLevel = null;
+            return FindExitTargetByCoordinates(level, cx, cy, rescanned: true);
+        }
+
         return null;
     }
 
@@ -1317,7 +1616,10 @@ public class LevelExitSync :
             var hero = ModEntry.me;
             if (hero == null || hero._level == null)
                 return false;
-            
+
+            if (s_hostConfirmsExitUsable)
+                return false;
+
             var level = hero._level;
             var boss = level.boss;
             if (boss != null && !boss.destroyed && boss.life > 0)
@@ -1500,13 +1802,28 @@ public class LevelExitSync :
             return;
         }
 
+        var entities = level.entities;
         if (ReferenceEquals(_exitCandidatesLevel, level))
-            return;
+        {
+            // The list can be filled while the level is still being populated (some rooms are
+            // activated in two steps), and an exit created afterwards under another level object
+            // never reaches the add hook. A door missing from this list is invisible to the
+            // rendezvous and made the host's commit look like a world desync, stranding the
+            // client. Re-check at most once a second, and only when the entity count moved.
+            var now = Stopwatch.GetTimestamp();
+            if (now < _exitCandidatesRecheckTicks)
+                return;
+            _exitCandidatesRecheckTicks = now + Stopwatch.Frequency;
+            var count = entities.length;
+            if (count == _exitCandidatesEntityCount)
+                return;
+        }
 
         _exitCandidatesLevel = level;
+        _exitCandidatesEntityCount = entities.length;
+        _exitCandidatesRecheckTicks = Stopwatch.GetTimestamp() + Stopwatch.Frequency;
         _exitTargetCandidates.Clear();
         _exitTargetsByDoorKey.Clear();
-        var entities = level.entities;
         for (int i = 0; i < entities.length; i++)
         {
             var e = entities.getDyn(i) as Entity;
@@ -1824,6 +2141,10 @@ public class LevelExitSync :
         _lastSentDoorCy = 0;
         _lastSentStateFlags = 0;
         _transitionDoorKey = string.Empty;
+        _transitionStartedTicks = 0;
+        s_hostConfirmsExitUsable = false;
+        s_hostLeftThisLevel = false;
+        ResetCatchUp();
         // Must reset per level. A stale non-zero value carried into the next biome would already be
         // older than the fallback window, so the client's very first rendezvous there would skip
         // waiting for the host commit entirely and transition on its own.

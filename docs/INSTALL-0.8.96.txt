@@ -1,0 +1,23 @@
+Dead Cells Multiplayer Mod 0.8.96 — protocol 23 — experimental sync fixes
+
+Use this exact build on BOTH computers. It cannot join protocol 22 or older builds.
+
+1. Close Dead Cells and its DCCM launcher.
+2. Back up your Dead Cells save folder and Steam userdata/<your account>/588650/remote,
+   including MSave and the .coop.json sidecars. Keep each player's backup separate.
+3. Keep a copy of the previous mod folder so you can restore the old mod build if needed.
+4. With DCCM already installed, extract this ZIP's contents directly into:
+   <Dead Cells>/coremod/mods/DeadCellsMultiplayerMod/
+   modinfo.json must be directly inside that folder, alongside the DLL and res.pak.
+   Keep only one enabled copy of this mod. A .disabled folder remains disabled.
+5. Start with <Dead Cells>/coremod/core/host/startup/DeadCellsModding.exe.
+6. Host and join normally. Continue uses the host's existing co-op world as before.
+
+This package does not contain or replace saves. AssemblyVersion remains 1.0.0.0,
+and the existing save compatibility resolver remains enabled.
+
+This build fixes confirmed defects but has NOT been tested in native two-player gameplay.
+It is not a certification that all bosses, scripted rooms and DLC encounters are synchronized.
+Read SYNC-AUDIT.md for the fixes, remaining gaps and validation matrix.
+
+Lumafly installs Hollow Knight mods. This is a Dead Cells/DCCM package.

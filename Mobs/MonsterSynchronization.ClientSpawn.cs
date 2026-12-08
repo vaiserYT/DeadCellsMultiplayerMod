@@ -27,48 +27,14 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
     /// already constructs a GhostKing: (Level, int x, int y) then init().
     ///
     /// The spawned replica is a puppet like every other client mob — client AI stays locked and the
-    /// host remains authoritative for position, HP, state and death. If construction fails for a
-    /// type, that type is cached as unsupported so the failure costs one attempt, not one per packet.
+    /// host remains authoritative for position, HP, state and death. Unsupported type lookups are
+    /// cached; a failed native initialization must never be registered as a healthy replica.
     /// </remarks>
     public partial class MobsSynchronization
     {
         private static readonly Dictionary<string, Type?> s_clientSpawnTypeCache = new(StringComparer.Ordinal);
         private static long s_clientSpawnAttempts;
         private static long s_clientSpawnSucceeded;
-
-        private static void TryInvokeNoArgMember(object target, string methodName)
-        {
-            try
-            {
-                var method = target.GetType().GetMethod(
-                    methodName,
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-                    null,
-                    Type.EmptyTypes,
-                    null);
-                method?.Invoke(target, null);
-            }
-            catch
-            {
-            }
-        }
-
-        private static void TryInvokeLevelMember(object target, string methodName, Level level)
-        {
-            try
-            {
-                var method = target.GetType().GetMethod(
-                    methodName,
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-                    null,
-                    new[] { typeof(Level) },
-                    null);
-                method?.Invoke(target, new object[] { level });
-            }
-            catch
-            {
-            }
-        }
 
         /// <summary>
         /// Extracts the runtime class portion of a host type signature ("typeId|RuntimeClass").
@@ -202,7 +168,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             return best;
         }
 
-        private static object?[] BuildMobReplicaConstructorArgs(ConstructorInfo ctor, Level level, int cx, int cy)
+        private static object?[] BuildMobReplicaConstructorArgs(
+            ConstructorInfo ctor, Level level, int cx, int cy, string? typeSignature)
         {
             var parameters = ctor.GetParameters();
             var args = new object?[parameters.Length];
@@ -212,10 +179,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             for (var i = 3; i < parameters.Length; i++)
             {
-                // Tier/kind arguments only seed local stats and visuals. The replica's AI is locked
-                // and the host overwrites life/maxLife on the first authoritative state, so defaults
-                // never decide anything the second player can observe.
                 var parameter = parameters[i];
+                if (parameter.ParameterType == typeof(string))
+                {
+                    // Template mobs (Bat/S_Worm/etc.) need their real kind during native
+                    // construction to find assets and skill data. A later HP snapshot cannot
+                    // repair a constructor that already dereferenced a null kind.
+                    args[i] = DeadCellsMultiplayerMod.PortableCore.MobSpawnAuthority.RequireKind(typeSignature);
+                    continue;
+                }
                 if (parameter.HasDefaultValue)
                 {
                     args[i] = parameter.DefaultValue;
@@ -281,24 +253,41 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 var cx = (int)System.Math.Floor(x / PixelsPerCase);
                 var cy = (int)System.Math.Floor(y / PixelsPerCase);
 
-                var created = ctor.Invoke(BuildMobReplicaConstructorArgs(ctor, level, cx, cy)) as Mob;
-                if (created == null)
+                // Mark the construction window: the entity registers itself from inside its own
+                // constructor, and the registry must not mistake this stand-in for a game spawn.
+                Mob? created = null;
+                System.Threading.Interlocked.Increment(ref s_clientCreatingReplicaDepth);
+                try
                 {
-                    MobSyncTrace.LogClientSpawn(runtimeClass, false, "ctor_null");
-                    return null;
+                    created = ctor.Invoke(BuildMobReplicaConstructorArgs(ctor, level, cx, cy, typeSignature)) as Mob;
+                    if (created == null)
+                    {
+                        MobSyncTrace.LogClientSpawn(runtimeClass, false, "ctor_null");
+                        return null;
+                    }
+
+                    // Both methods are on the installed proxy's Mob/Entity contract. Let a
+                    // failure propagate instead of accepting an uninitialized, frozen enemy.
+                    created.init();
+                    created.set_level(level);
+                    created.setPosPixel(x, y);
+                }
+                catch
+                {
+                    // Keep cleanup inside the replica-construction window: registry hooks must
+                    // not publish the discarded stand-in as a separate local spawn or death.
+                    try { created?.dispose(); } catch { }
+                    throw;
+                }
+                finally
+                {
+                    System.Threading.Interlocked.Decrement(ref s_clientCreatingReplicaDepth);
                 }
 
-                // init() and set_level() are called reflectively on purpose. They exist on the
-                // KingSkin path the mod already constructs, but I can't verify their presence on
-                // every Mob subclass without the game assemblies, and a missing member here would
-                // be a compile error rather than a graceful no-op.
-                TryInvokeNoArgMember(created, "init");
-                TryInvokeLevelMember(created, "set_level", level);
-
-                // Land exactly on the host's position rather than the rounded cell, so the first
-                // interpolation step starts from the authoritative point instead of dragging the
-                // replica up to half a tile.
-                try { created.setPosPixel(x, y); } catch { }
+                s_clientSyntheticReplicaCreatedTicks.Remove(created);
+                s_clientSyntheticReplicaCreatedTicks.Add(
+                    created,
+                    new System.Runtime.CompilerServices.StrongBox<long>(System.Diagnostics.Stopwatch.GetTimestamp()));
 
                 // The replica must never run its own AI; the host drives it like every other
                 // client mob. Position is corrected by the normal authoritative stream.

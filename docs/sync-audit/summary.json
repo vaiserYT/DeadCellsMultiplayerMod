@@ -1,0 +1,11 @@
+{
+  "GeneratedUtc": "2026-10-29T22:19:45.9944019Z",
+  "ProxyFile": "E:\\SteamLibrary\\steamapps\\common\\Dead Cells\\coremod\\cache\\GameProxy.dll",
+  "ProxySha256": "7F200B37EF895190CC1AFE1A61946EA45F3A95D17C2493967D22300E6BF53E2A",
+  "ProxyTypes": 10134,
+  "EntityTypes": 593,
+  "MobTypes": 141,
+  "BossTypes": 14,
+  "NonMobActorsOutsideRegistry": 253,
+  "Scope": "Static generated game API metadata. Not a scan of native execution, all game assets, or proof of multiplayer correctness."
+}

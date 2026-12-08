@@ -19,6 +19,9 @@ public partial class InteractionSync :
     IOnAdvancedModuleInitializing,
     IOnHeroUpdate
 {
+    /// <summary>The host always holds network id 1; clients are assigned 2 and up.</summary>
+    private const int HostUserId = 1;
+
     private const double PosTolerance = 1.0;
 
     private const double PlatePosTolerance = 8.0;
@@ -144,12 +147,15 @@ public partial class InteractionSync :
         Hook_TreasureChest.open += Hook_TreasureChest_open;
         Hook_VineLadder.activate += Hook_VineLadder_activate;
         Hook_Teleport.open += Hook_Teleport_open;
+        Hook_HiddenTrigger.trigger += Hook_HiddenTrigger_trigger;
         Hook_Portal.show += Hook_Portal_show;
         Hook_Portal.close += Hook_Portal_close;
         Hook_Hero.breakBreakableGround += Hook_Hero_breakBreakableGround;
+        Hook_BreakableWall.onDie += Hook_BreakableWall_onDie;
         Hook_SwitchBossRune.canBeActivated += Hook_SwitchBossRune_canBeActivated;
         Hook_SwitchBossRune.close += Hook_SwitchBossRune_close;
         Hook_SwitchBossRune.updateCells += Hook_SwitchBossRune_updateCells;
+        InstallTrapHooks();
     }
 
     private static (double x, double y) GetEntityPixelPos(Entity e)
@@ -175,7 +181,9 @@ public partial class InteractionSync :
     {
         try
         {
-            return ModEntry.me?._level?.map?.id?.ToString() ?? string.Empty;
+            return ModEntry.TryGetLocalLevelContext(out var levelId, out var branchToken)
+                ? InteractionState.ContextKey(levelId, branchToken)
+                : string.Empty;
         }
         catch
         {
@@ -185,12 +193,7 @@ public partial class InteractionSync :
 
     private static bool IsInteractionEventForCurrentLevel(string? eventLevelId)
     {
-        if (string.IsNullOrWhiteSpace(eventLevelId))
-            return true; // Backwards compatibility with older interaction packets.
-
-        var currentLevelId = GetCurrentInteractionLevelId();
-        return !string.IsNullOrWhiteSpace(currentLevelId) &&
-               string.Equals(currentLevelId, eventLevelId.Trim(), StringComparison.Ordinal);
+        return InteractionState.MatchesContext(GetCurrentInteractionLevelId(), eventLevelId);
     }
 
     private static T SafeRead<T>(Func<T> fn, T fallback)
@@ -240,6 +243,9 @@ public partial class InteractionSync :
 
         EnsureInteractionRuntimeLevel(ModEntry.me?._level);
         PollLocalButtonActivations(ModEntry.me?._level);
+        PollLocalDoorUnlocks(ModEntry.me?._level, net);
+        PollLocalFixtures(ModEntry.me?._level, net);
+        PollTrapPhases(ModEntry.me?._level, net);
 
         if (net.TryConsumeInterDoorEvents(out var doorEvents))
             ApplyAndRelease(doorEvents, ApplyRemoteDoorEvents);
@@ -279,6 +285,9 @@ public partial class InteractionSync :
 
         if (net.TryConsumeBossRuneUpdateCells(out var updateCellsEvents))
             ApplyAndRelease(updateCellsEvents, ApplyRemoteBossRuneUpdateCells);
+
+        if (net.TryConsumeInterFixtureEvents(out var fixtureEvents))
+            ApplyAndRelease(fixtureEvents, ApplyRemoteFixtureEvents);
     }
 
     private void EnsureInteractionRuntimeLevel(Level? level)
@@ -325,6 +334,10 @@ public partial class InteractionSync :
     {
         _lastAuthoritativeDoorState.Clear();
         _lastDoorStateSentTickMs.Clear();
+        _doorLastOpenDir.Clear();
+        _doorLockedState.Clear();
+        ClearFixtureStateForLevel();
+        ClearTrapStateForLevel();
         _elevatorLastInterSendTickMs.Clear();
         _elevatorLastAppliedSequence.Clear();
         _pressurePlateLastAppliedSequence.Clear();

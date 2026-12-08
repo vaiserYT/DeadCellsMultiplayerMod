@@ -298,9 +298,28 @@ internal static class KingWeaponHooks
 
     private static void Hook_Entity_removeAffects(Hook_Entity.orig_removeAffects orig, Entity self, virtual_a_t_uniqId_val_ list)
     {
-        if(ShouldSuppressLocalHeroAffectMutation(self))
+        // An EXPIRED effect must always go. Entity.preUpdate walks the effect list as
+        //   if (a.t <= 0) removeAffects(a) else i++
+        // and only advances when the effect was not expired, so refusing to remove one froze the
+        // game for good: a downed player whose stun/burn ran out hung on the spot (seen live,
+        // client "not responding" right after being downed).
+        if(ShouldSuppressLocalHeroAffectMutation(self) && !IsExpiredAffect(list))
             return;
         orig(self, list);
+    }
+
+    private static bool IsExpiredAffect(virtual_a_t_uniqId_val_? affect)
+    {
+        if(affect == null)
+            return true;
+        try
+        {
+            return !(affect.t > 0);
+        }
+        catch
+        {
+            return true; // unreadable: let vanilla decide rather than risk the loop
+        }
     }
 
     private static void Hook_Entity_removeAllAffects(Hook_Entity.orig_removeAllAffects orig, Entity self, int list)
@@ -405,14 +424,84 @@ internal static class KingWeaponHooks
         return true;
     }
 
+    /// <summary>
+    /// How many times a teammate's weapon replica may throw before it is retired.
+    /// </summary>
+    private const int RemoteWeaponFaultLimit = 3;
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Weapon, System.Runtime.CompilerServices.StrongBox<int>> RemoteWeaponFaults = new();
+
+    /// <summary>
+    /// Runs one vanilla update of a teammate's weapon replica.
+    /// </summary>
+    /// <remarks>
+    /// A remote weapon is presentation only - real damage travels through mob sync - but it runs
+    /// the weapon's own vanilla code against a stand-in owner, and some weapons reach for hero
+    /// state the stand-in does not have. prepare/fixedUpdate/postUpdate were the only replica
+    /// paths left unguarded, and they are the per-frame ones, so a weapon that could not cope
+    /// closed the game for the player watching it. A fault now costs that replica a frame, and a
+    /// replica that keeps faulting is retired until the teammate equips the weapon again.
+    /// </remarks>
+    private static void RunKingWeaponTick(Weapon self, Action tick, string site, bool repatchSkillAfter = false)
+    {
+        if(RemoteWeaponFaults.TryGetValue(self, out var faults) && faults.Value >= RemoteWeaponFaultLimit)
+            return;
+
+        try
+        {
+            KingWeaponSupport.PatchCurrentSkill(self);
+            KingWeaponSupport.WithKingContext(self, tick);
+            if(repatchSkillAfter)
+                KingWeaponSupport.PatchCurrentSkill(self);
+            KingWeaponSupport.SyncSource(self);
+        }
+        catch(Exception ex)
+        {
+            ReportKingWeaponFault(self, site, ex);
+        }
+    }
+
+    private static void ReportKingWeaponFault(Weapon self, string site, Exception ex)
+    {
+        DeadCellsMultiplayerMod.Tools.HookGuard.Report("KingWeapon." + site, ex);
+
+        try
+        {
+            var faults = RemoteWeaponFaults.GetOrCreateValue(self);
+            if(++faults.Value != RemoteWeaponFaultLimit)
+                return;
+
+            KingWeaponSupport.TryGetWeaponKindId(self, out var kind);
+            ModEntry.Instance?.Logger.Warning(
+                "[KingWeapon] retiring teammate weapon replica after repeated faults kind={Kind} site={Site}",
+                kind,
+                site);
+
+            // Retiring the replica alone would leave the teammate attacking with no visible swing.
+            // Demote the whole weapon kind instead, and tell the owner, who then sends the swing as
+            // a normal body animation.
+            if(KingWeaponSupport.MarkKindVisualOnly(kind))
+            {
+                try { LobbySession.NetRef?.SendWeaponVisualOnly(kind); } catch { }
+            }
+
+            // Disposing a weapon from inside its own update would pull it out of the list the game
+            // is iterating. Hand it to the frame pump, which runs after the entity update.
+            MainThreadPump.EnqueueMainThread(() =>
+            {
+                try { KingWeaponSupport.RetireRemoteWeapon(self); } catch { }
+            });
+        }
+        catch
+        {
+        }
+    }
+
     private static void Hook_Weapon_prepare(Hook_Weapon.orig_prepare orig, Weapon self, double attackSpeed)
     {
         if(KingWeaponSupport.IsKingWeapon(self))
         {
-            KingWeaponSupport.PatchCurrentSkill(self);
-            KingWeaponSupport.WithKingContext(self, () => orig(self, attackSpeed));
-            KingWeaponSupport.PatchCurrentSkill(self);
-            KingWeaponSupport.SyncSource(self);
+            RunKingWeaponTick(self, () => orig(self, attackSpeed), "Weapon.prepare", repatchSkillAfter: true);
             return;
         }
 
@@ -432,7 +521,9 @@ internal static class KingWeaponHooks
     private static double Hook_Weapon_get_shootX(Hook_Weapon.orig_get_shootX orig, Weapon self)
     {
         if(KingWeaponSupport.TryGetSource(self, out var source) && source != null)
-            return source.get_shootX();
+        {
+            try { return source.get_shootX(); } catch { return 0.0; }
+        }
         if(KingWeaponSupport.IsRetiredRemoteWeapon(self))
             return 0.0;
         return orig(self);
@@ -441,7 +532,9 @@ internal static class KingWeaponHooks
     private static double Hook_Weapon_get_shootY(Hook_Weapon.orig_get_shootY orig, Weapon self)
     {
         if(KingWeaponSupport.TryGetSource(self, out var source) && source != null)
-            return source.get_shootY();
+        {
+            try { return source.get_shootY(); } catch { return 0.0; }
+        }
         if(KingWeaponSupport.IsRetiredRemoteWeapon(self))
             return 0.0;
         return orig(self);
@@ -494,9 +587,7 @@ internal static class KingWeaponHooks
     {
         if(KingWeaponSupport.IsKingWeapon(self))
         {
-            KingWeaponSupport.PatchCurrentSkill(self);
-            KingWeaponSupport.WithKingContext(self, () => orig(self));
-            KingWeaponSupport.SyncSource(self);
+            RunKingWeaponTick(self, () => orig(self), "Weapon.fixedUpdate");
             return;
         }
 
@@ -507,9 +598,7 @@ internal static class KingWeaponHooks
     {
         if(KingWeaponSupport.IsKingWeapon(self))
         {
-            KingWeaponSupport.PatchCurrentSkill(self);
-            KingWeaponSupport.WithKingContext(self, () => orig(self));
-            KingWeaponSupport.SyncSource(self);
+            RunKingWeaponTick(self, () => orig(self), "Weapon.postUpdate");
             return;
         }
 
@@ -581,9 +670,7 @@ internal static class KingWeaponHooks
     {
         if(KingWeaponSupport.IsKingWeapon(self))
         {
-            KingWeaponSupport.PatchCurrentSkill(self);
-            KingWeaponSupport.WithKingContext(self, () => orig(self));
-            KingWeaponSupport.SyncSource(self);
+            RunKingWeaponTick(self, () => orig(self), "BaseBow.fixedUpdate");
             return;
         }
         orig(self);
@@ -592,7 +679,9 @@ internal static class KingWeaponHooks
     private static double Hook_BaseBow_get_shootY(Hook_BaseBow.orig_get_shootY orig, BaseBow self)
     {
         if(KingWeaponSupport.TryGetSource(self, out var source) && source != null)
-            return source.get_shootY();
+        {
+            try { return source.get_shootY(); } catch { return 0.0; }
+        }
         if(KingWeaponSupport.IsRetiredRemoteWeapon(self))
             return 0.0;
         return orig(self);
@@ -622,7 +711,23 @@ internal static class KingWeaponHooks
             return;
         }
         orig(self, entity);
-        ModEntry.Instance?.NotifyLocalBowShotFromKingWeaponHooks(self);
+        NotifyLocalSafely(() => ModEntry.Instance?.NotifyLocalBowShotFromKingWeaponHooks(self), "BaseBow.shoot");
+    }
+
+    /// <summary>
+    /// Publishes a local weapon event to the teammate. Runs right after the real vanilla call for
+    /// the player's own weapon, so a failure here must never unwind into that weapon's code.
+    /// </summary>
+    private static void NotifyLocalSafely(Action notify, string site)
+    {
+        try
+        {
+            notify();
+        }
+        catch(Exception ex)
+        {
+            DeadCellsMultiplayerMod.Tools.HookGuard.Report("KingWeapon.NotifyLocal." + site, ex);
+        }
     }
 
     private static void Hook_BaseBow_dynamicChargeExecute(Hook_BaseBow.orig_dynamicChargeExecute orig, BaseBow self)
@@ -738,7 +843,9 @@ internal static class KingWeaponHooks
             return;
         }
 
-        ModEntry.Instance?.NotifyLocalShieldHoldingPulseFromKingWeaponHooks(self, ratio);
+        NotifyLocalSafely(
+            () => ModEntry.Instance?.NotifyLocalShieldHoldingPulseFromKingWeaponHooks(self, ratio),
+            "BaseShield.onShieldHolding");
         orig(self, ratio);
     }
 
@@ -849,14 +956,14 @@ internal static class KingWeaponHooks
     {
         orig(self, h);
         if(ModEntry.me != null && ReferenceEquals(h, ModEntry.me))
-            ModEntry.Instance?.NotifyLocalAmmoChangedFromKingWeaponHooks(self?.item);
+            NotifyLocalSafely(() => ModEntry.Instance?.NotifyLocalAmmoChangedFromKingWeaponHooks(self?.item), "Ammo.retrieve");
     }
 
     private static void Hook_Ammo_pickUp(Hook_Ammo.orig_pickUp orig, Ammo self, Hero h)
     {
         orig(self, h);
         if(ModEntry.me != null && ReferenceEquals(h, ModEntry.me))
-            ModEntry.Instance?.NotifyLocalAmmoChangedFromKingWeaponHooks(self?.item);
+            NotifyLocalSafely(() => ModEntry.Instance?.NotifyLocalAmmoChangedFromKingWeaponHooks(self?.item), "Ammo.pickUp");
     }
 
     private static bool TryGetAmmoSource(Ammo? ammo, out KingSkin source)

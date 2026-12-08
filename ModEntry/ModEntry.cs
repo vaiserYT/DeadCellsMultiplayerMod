@@ -275,13 +275,11 @@ namespace DeadCellsMultiplayerMod
                     }
                 }
 
-                var triggers = level.entitiesByClass?.get(HiddenTrigger.Class.__clid) as ArrayObj;
-                if (triggers != null)
+                var triggers = DeadCellsMultiplayerMod.Tools.LevelEntityScan.OfType<HiddenTrigger>(level);
                 {
-                    for (var i = 0; i < triggers.length; i++)
+                    for (var i = 0; i < triggers.Count; i++)
                     {
-                        if (triggers.getDyn(i) is not HiddenTrigger trigger)
-                            continue;
+                        var trigger = triggers[i];
                         var eventId = trigger.genericEventId?.ToString();
                         if (!string.IsNullOrWhiteSpace(eventId) && BossRoomGenericEventIds.Contains(eventId))
                             return true;
@@ -296,12 +294,33 @@ namespace DeadCellsMultiplayerMod
         }
 
         /// <summary>Known boss-room genericEventIds from game's HiddenTrigger (set via marker.customId in level data).</summary>
+        /// <remarks>
+        /// Checked against the trigger id table in the game executable: these are all thirteen
+        /// "room*" boss entrances. roomMedusa was missing, so her fight was never announced.
+        /// </remarks>
         private static readonly HashSet<string> BossRoomGenericEventIds = new(StringComparer.Ordinal)
         {
             "roomDeath", "roomBeholder", "roomBerserk", "roomCollectorBoss", "roomDooku",
             "roomGardenerBoss", "roomGiant", "roomKingsHand", "roomQueen", "roomBehemoth",
-            "roomMamaTick", "roomKingsHandAsKing"
+            "roomMamaTick", "roomKingsHandAsKing", "roomMedusa"
         };
+
+        /// <summary>
+        /// Fight starters that fire more than once in a single level: the Lighthouse climb starts a
+        /// separate fight per Servant. Kept apart from <see cref="BossRoomGenericEventIds"/> because
+        /// that set also answers "which trigger is THE boss room of this level", and here there is
+        /// no single answer - these are only ever matched by their exact cell.
+        /// </summary>
+        private static readonly HashSet<string> BossStageTriggerEventIds = new(StringComparer.Ordinal)
+        {
+            "startAmazonBrutalBossFight", "startAmazonSurvivalBossFight", "startAmazonTacticBossFight"
+        };
+
+        private static bool IsBossFightTriggerEventId(string? eventId)
+        {
+            return !string.IsNullOrWhiteSpace(eventId) &&
+                   (BossRoomGenericEventIds.Contains(eventId) || BossStageTriggerEventIds.Contains(eventId));
+        }
 
         private static bool IsBossRoomEventIdCandidate(string? eventId)
         {
@@ -336,6 +355,20 @@ namespace DeadCellsMultiplayerMod
             "EnterThroneRoom", "EnterThroneBossRush", "EnterThroneRoomAsKing", "EnterGiantRoom",
             "EnterModifiedGiantRoom", "EnterDualBehemoth", "EnterDookuBossRoom", "StartCollectorFight", "StartCollectorFightAlt",
             "MeetCollectorEnd"
+        };
+
+        /// <summary>
+        /// Boss intros the list above never recognised. An unrecognised intro is not quarantined
+        /// from mob sync, so the host's live boss state was forced onto a boss the local cinematic
+        /// was still scripting - the letterbox-and-control-lock failure the quarantine exists to
+        /// prevent. Dracula's intro is not here by name: "EnterDookuBossRoom" above is only the
+        /// factory, and the cinematic that actually runs is one of a dozen per-character classes,
+        /// matched by their shared base type in IsBossIntroCinematic.
+        /// </summary>
+        private static readonly HashSet<string> BossIntroCineLongFormTypeNames = new(StringComparer.Ordinal)
+        {
+            "EnterRoomMedusa", "EnterTimeKeeperRoomFirst",
+            "StartAmazonBrutalBossFight", "StartAmazonSurvivalBossFight", "StartAmazonTacticBossFight"
         };
         private string? _lastBossCineSentLevelId;
         private long _lastBossCineSentTick;
@@ -457,6 +490,18 @@ namespace DeadCellsMultiplayerMod
         {
             Instance = this;
 
+            // Before anything can load a save: see SaveTypeIdentity.
+            DeadCellsMultiplayerMod.Tools.SaveTypeIdentity.Install();
+
+            // Protocol lines are parsed with the invariant culture, but many are built with plain
+            // string interpolation. Under a Windows region that writes "12,5" or a typographic
+            // minus sign those numbers stop parsing on the peer (mob attack direction -1, damage
+            // hints, seeds, boss-cinematic coordinates). It never shows on a PC set to an English
+            // region and breaks sync for a friend whose PC is not, so formatting must not depend
+            // on the player's regional settings at all.
+            System.Globalization.CultureInfo.DefaultThreadCurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
+
             InitializeOptionalModule(
                 DebugModuleId.MultiplayerModLang,
                 "MultiplayerModLang",
@@ -560,6 +605,7 @@ namespace DeadCellsMultiplayerMod
             Hook_MiniMap.track += Hook_MiniMap_track;
             Hook__LevelStruct.get += Hook__LevelStruct_get;
             Hook_LevelGen.generateGraph += Hook_LevelGen_generateGraph;
+            Hook_LevelGen.generate += Hook_LevelGen_generate;
             Hook_Boot.update += hook_boot_update;
             Hook_Game.pause += Hook_Game_pause;
             Hook_Hero.kill += Hook_Hero_kill;
@@ -816,24 +862,77 @@ namespace DeadCellsMultiplayerMod
             double? senderPreX = null;
             double? senderPreY = null;
             int? senderPreDir = null;
-            double? senderPostX = null;
-            double? senderPostY = null;
-            int? senderPostDir = null;
             var senderWasUsed = false;
 
-            if (self != null)
+            try
             {
-                senderGenericEventId = self.genericEventId?.ToString()?.Trim();
-                try { senderWasUsed = self.used; } catch { }
-            }
+                if (self != null)
+                {
+                    senderGenericEventId = self.genericEventId?.ToString()?.Trim();
+                    try { senderWasUsed = self.used; } catch { }
+                }
 
-            if (dh != null && me != null && ReferenceEquals(dh, me))
-                TryCaptureBossCineHeroPosition(me, out senderPreX, out senderPreY, out senderPreDir);
+                if (dh != null && me != null && ReferenceEquals(dh, me))
+                    TryCaptureBossCineHeroPosition(me, out senderPreX, out senderPreY, out senderPreDir);
+            }
+            catch (Exception ex)
+            {
+                DeadCellsMultiplayerMod.Tools.HookGuard.Report("HiddenTrigger.trigger.capture", ex);
+            }
 
             orig(self, dh);
 
+            // Everything after the trigger itself is the mod announcing the fight. A failure there
+            // must cost the announcement, not the game: an exception leaving a hook is fatal.
+            try
+            {
+                AnnounceLocalBossTrigger(
+                    self,
+                    dh,
+                    senderLevelId,
+                    senderGenericEventId,
+                    senderWasUsed,
+                    senderPreX,
+                    senderPreY,
+                    senderPreDir);
+            }
+            catch (Exception ex)
+            {
+                DeadCellsMultiplayerMod.Tools.HookGuard.Report("HiddenTrigger.trigger", ex);
+            }
+        }
+
+        private void AnnounceLocalBossTrigger(
+            HiddenTrigger? self,
+            Entity? dh,
+            string senderLevelId,
+            string? senderGenericEventId,
+            bool senderWasUsed,
+            double? senderPreX,
+            double? senderPreY,
+            int? senderPreDir)
+        {
+            double? senderPostX = null;
+            double? senderPostY = null;
+            int? senderPostDir = null;
+
             if (_suppressBossCineSendDepth > 0)
                 return;
+
+            // This game's copy of a fight a peer already announced: the peer's pull is what moved
+            // the hero onto it. There is nothing to announce back, and the level's intro counts as
+            // handled here too - otherwise the level-wide fallback announces it a second time and
+            // the peer, whose own trigger is long used, answers by replaying its intro.
+            if (self != null && IsPulledBossTrigger(self, senderLevelId))
+            {
+                if (DidBossTriggerStart(dc.pr.Game.Class.ME, self))
+                {
+                    ConsumePulledBossTrigger(self, senderLevelId);
+                    MarkBossCineCompleted(senderLevelId);
+                }
+                return;
+            }
+
             if (_suppressBossTriggerNetSendUntilTick != 0 &&
                 Stopwatch.GetTimestamp() < _suppressBossTriggerNetSendUntilTick)
                 return;
@@ -842,13 +941,21 @@ namespace DeadCellsMultiplayerMod
             if (self == null || dh == null || me == null || !ReferenceEquals(dh, me))
                 return;
 
-            if (!BossLevelIds.Contains(senderLevelId))
+            // The level list is not complete (Medusa's arena is a room inside an ordinary level),
+            // so a known fight trigger qualifies wherever it is found.
+            var isBossFightTrigger = IsBossFightTriggerEventId(senderGenericEventId);
+            if (!BossLevelIds.Contains(senderLevelId) && !isBossFightTrigger)
                 return;
 
             // Boss Rush can reuse one level for multiple native room triggers. Clear only the
             // legacy presentation marker for a genuinely fresh Boss Rush trigger; do not add a
             // sequence barrier, AI pause, forced victory, or client-side re-entry.
-            if (!senderWasUsed && string.Equals(senderLevelId, "BossRushZone", StringComparison.OrdinalIgnoreCase))
+            // The Lighthouse is the same shape - one level, a separate fight per Servant - so a
+            // fresh stage trigger opens a new announcement there as well.
+            var isStageTrigger = !string.IsNullOrWhiteSpace(senderGenericEventId) &&
+                                 BossStageTriggerEventIds.Contains(senderGenericEventId);
+            if (!senderWasUsed &&
+                (isStageTrigger || string.Equals(senderLevelId, "BossRushZone", StringComparison.OrdinalIgnoreCase)))
             {
                 ClearBossCineCompleted(senderLevelId);
                 _appliedBossHeroTeleportLevels.Remove(senderLevelId);
@@ -860,16 +967,23 @@ namespace DeadCellsMultiplayerMod
                 IsBossCineSendSuppressed(senderLevelId) ||
                 HasAppliedBossHeroTeleport(senderLevelId))
                 return;
-            if (string.IsNullOrWhiteSpace(senderGenericEventId))
-                return;
-            if (!BossRoomGenericEventIds.Contains(senderGenericEventId))
+            if (!isBossFightTrigger)
                 return;
             if (!DidBossTriggerStart(dc.pr.Game.Class.ME, self))
                 return;
 
             TryCaptureBossCineHeroPosition(me, out senderPostX, out senderPostY, out senderPostDir);
             if (senderPreX.HasValue && senderPreY.HasValue)
-                _net.SendBossHeroTeleport(senderPreX.Value, senderPreY.Value, senderPreDir ?? 0);
+            {
+                _net.SendBossHeroTeleport(
+                    senderPreX.Value,
+                    senderPreY.Value,
+                    senderPreDir ?? 0,
+                    senderLevelId,
+                    self.cx,
+                    self.cy,
+                    senderGenericEventId);
+            }
 
             if (TrySendBossCinePayload(BuildBossCinePayload(
                 senderLevelId,
@@ -886,6 +1000,38 @@ namespace DeadCellsMultiplayerMod
         private void Hook_User_unserialize(Hook_User.orig_unserialize orig, User self, dc.hxbit.Serializer v)
         {
             orig(self, v);
+
+            // Read from the host's save for a co-op Continue: this is another player's data. It is
+            // never saved here, and nothing about it may be mistaken for this player's own -
+            // neither their outfit nor their "original" settings to restore after the session.
+            var foreignWorld = false;
+            try
+            {
+                foreignWorld = LobbySession.IsClientHostWorldLoadActive;
+                if (foreignWorld)
+                {
+                    LobbySession.MarkForeignWorldUser(self);
+                    _ConnectionUI.ApplyRememberedLocalCosmeticsTo(self);
+                    Logger.Information("[NetMod][Continue] Read the host's saved world; its player data will never be saved locally");
+                }
+            }
+            catch
+            {
+            }
+
+            if (foreignWorld)
+                return;
+
+            // Remember where this player data came from; see MultiplayerSaves.MainSlotGuard.
+            try
+            {
+                if (LobbySession.ShouldUseMultiplayerSaveStore())
+                    LobbySession.MarkUserFromMultiplayerStore(self);
+            }
+            catch
+            {
+            }
+
             try { _ConnectionUI.RememberLocalHeroSkinFromUser(self, "unserialize"); } catch { }
             if (_netRole == NetRole.Client)
                 GameDataSync.CaptureOriginalUserData(self, allowReplaceWhenBetter: true);
@@ -911,6 +1057,15 @@ namespace DeadCellsMultiplayerMod
             // client does not own the authoritative run and transient remote identities can be
             // serialized into MSave. The host remains the only writer while the session is live;
             // normal local saving resumes after disconnect/role reset.
+            // Player data loaded from another player's save (co-op Continue) is never written to
+            // disk here, in any role and at any time - including after the session has ended while
+            // the run it belongs to is still in memory.
+            if (LobbySession.IsForeignWorldUser(u))
+            {
+                Logger.Information("[NetMod][SaveGuard] did not save the host's world into a local slot");
+                return;
+            }
+
             var menuRole = LobbySession.CurrentRole;
             if (_netRole == NetRole.Client || menuRole == NetRole.Client)
             {
@@ -957,6 +1112,7 @@ namespace DeadCellsMultiplayerMod
             //
             // The scope decides from the live serializer values rather than from role, so stale role
             // state cannot bypass it, and it is inert whenever the local identity is already active.
+            using (LobbySession.GuardMainSlotAgainstMultiplayerUser(u, Logger))
             using (GameDataSync.BeginLocalSerializerSaveScope("Save.save"))
             {
                 orig(u, onlyGameData);
@@ -1199,6 +1355,7 @@ namespace DeadCellsMultiplayerMod
             _suppressBossCineEchoByLevel.Clear();
             _completedBossCineLevels.Clear();
             _appliedBossHeroTeleportLevels.Clear();
+            ResetBossTriggerPulls();
             _lastBossCineSentLevelId = null;
             _lastBossCineSentTick = 0;
             ResetFakeDeathState(unlockLocalHero: true, sendNetworkUpState: false, clearRemoteDownedTracking: false, clearDownedAnnouncements: false);
@@ -1299,8 +1456,12 @@ namespace DeadCellsMultiplayerMod
             PlayPopupWindowGuard.Tick();
             CheckRemoteKingRenderSafety("frame");
             LobbySession.TickMenu(dt);
+            DeadCellsMultiplayerMod.Tools.TestHarness.Tick();
+            if (DeadCellsMultiplayerMod.Tools.TestHarness.Enabled)
+                DeadCellsMultiplayerMod.Tools.SmoothnessProbe.Frame();
             DetectAndSendBossCine();
             ApplyReceivedBossHeroTeleport();
+            TickPulledBossTrigger();
             ApplyReceivedBossCine();
             SuppressRemoteBossDeathCineIfNeeded();
             EnforceBossIntroCineControlUnlock();
@@ -1324,6 +1485,8 @@ namespace DeadCellsMultiplayerMod
                 return;
 
             me = localHero;
+            if (DeadCellsMultiplayerMod.Tools.TestHarness.Enabled)
+                DeadCellsMultiplayerMod.Tools.SmoothnessProbe.HeroTick();
             var hitchStart = RuntimeHitchWatch.Start();
             var stepStart = RuntimeHitchWatch.Start();
             ApplyDebugHeroRuntimeOptions();

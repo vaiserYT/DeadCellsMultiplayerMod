@@ -6,8 +6,51 @@ namespace DeadCellsMultiplayerMod;
 /// </summary>
 internal static class BuildInfo
 {
-    public const string Version = "0.8.91";
-    public const string SourceMarker = "v0.8.91-online-worldsync-p19";
+#if DCMM_BETA
+    public const string Channel = "beta";
+    public const string Version = "0.9.0-beta.1";
+    public const string SourceMarker = "v0.9.0-beta.1-traps-p24";
+#else
+    public const string Channel = "stable";
+    public const string Version = "0.8.97";
+    public const string SourceMarker = "v0.8.97-traps-p24";
+#endif
+    // Protocol 24: level traps are shared. INTERFIX kind "trap" carries "fire" (crumbling, flip,
+    //   pendulum, pulley), "open"/"closed" (lever platforms), "in"/"out" (triggered spikes) and
+    //   host-only "rot:<angle>" for rotating balls/axes. A protocol 23 peer ignores these and its
+    //   traps stay where its own hero left them, so the two are kept from pairing.
+    // Protocol 23: all interaction addresses include level#branch, matching the fixture
+    // adapter. Unscoped/old packets are rejected instead of affecting another room's objects.
+    // Protocol 22: a co-op "Continue" resumes the HOST's saved world for everyone.
+    //   * CWORLD: before a LoadSave launch the host sends its save file in parts; a joining
+    //     player loads that instead of a slot of their own and refuses to resume without it.
+    //     A protocol 21 host never sends it, so a joining player on this build would wait in
+    //     the lobby; a protocol 21 joining player would load an unrelated local save, which is
+    //     the split-world failure this change exists to end.
+    //   * Joining players no longer need a save or a matching co-op world id to continue.
+    // Protocol 21: shared world state and boss fights that start for everyone.
+    //   * BOSSHEROTELE carries level|triggerCx|triggerCy|eventId after the position. The receiver
+    //     acts only if its own copy of that trigger exists in its current level and is unused,
+    //     and the HOST now honours a named pull from a client (it refused all of them before). A
+    //     protocol 20 peer sends unnamed pulls, which the host still refuses, so a client on the
+    //     old build could never start a fight for a host on this one.
+    //   * INTERDOOR actions gained "open:<dir>", "unlock", "state_open:<dir>" and
+    //     "state_closed_locked". A protocol 20 peer ignores the lock ones and stays shut out of a
+    //     door its partner unlocked.
+    //   * INTERFIX: sub-room door (ZDoor) unlock/open and secret-wall breaks, shared as a union.
+    //   * MOBPOS: a client reports positions of enemies it is simulating alone because the host
+    //     is in another level or sub-room.
+    //   * WPNVISUAL: a weapon whose replica faulted is switched to presentation-only on every peer.
+    // Protocol 20: online reliability and party-split recovery.
+    //   * ANIM, HEADANIM, HP and MOBDRAW are sent reliably; only player positions and MOBMOVE stay
+    //     on the lossy channel, and MOBMOVE lines are kept inside one Steam datagram.
+    //   * Mob state payloads may carry an "el:1" elite marker that the client acts on.
+    //   * RUNEGAIN: a client reports permanent unlocks earned during the session to the host.
+    //   * A client follows through an exit on its own when every other player is already in the
+    //     destination level, and holds walk-in level triggers until the host has gone through.
+    // None of these change how an existing line is parsed, but a protocol 19 peer would apply only
+    // half of each exchange (it never sends RUNEGAIN, never follows a split party, still drops
+    // interest updates), so the two builds are kept from pairing.
     // Protocol 19: launch convergence, level-boundary identity, sequenced level seeds and ordered player positions.
     //   * The host re-publishes the full launch prerequisite set (GEN/CGDATA/RUNCOMMIT/SEED/
     //     RUNEXEC) until the client confirms, and GEN is host-cached and replayed to late joiners.
@@ -27,5 +70,5 @@ internal static class BuildInfo
     //   * Position snapshots carry the sender level id plus a monotonic sequence, so a delayed
     //     unreliable Steam packet from the previous passage cannot overwrite new-world coordinates.
     // These change how peers interpret the same exchange, so cross-version pairing is rejected.
-    public const int NetworkProtocolVersion = 19;
+    public const int NetworkProtocolVersion = 24;
 }

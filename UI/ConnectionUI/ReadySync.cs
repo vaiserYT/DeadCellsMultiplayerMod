@@ -48,6 +48,9 @@ namespace DeadCellsMultiplayerMod
 
         internal static void PrepareLobbyForNewNetworkSession(bool clearRemoteCoopState = false)
         {
+            // A saved world received from a previous host belongs to that connection.
+            ResetContinueWorldTransfer();
+
             lock (Sync)
             {
                 ResetLobbyLaunchStateLocked();
@@ -93,6 +96,9 @@ namespace DeadCellsMultiplayerMod
 
             try
             {
+                // The DLC set goes first on the same ordered channel, so the host knows it before
+                // this player can count as ready for a launch.
+                DeadCellsMultiplayerMod.AdvancedCoop.DlcMaskSync.SendOwnMaskNow(net);
                 net.SendReady(ready);
             }
             catch (Exception ex)

@@ -66,7 +66,8 @@ namespace DeadCellsMultiplayerMod.KingHead
         {
         }
 
-        public override void init(Level parent, dc.h2d.Object fromUI, Ref<bool> fromUI1)
+        // DCCM 35.16 proxies expose the overridable overload with `ref bool` (it was Ref<bool> before).
+        public override void init(Level parent, dc.h2d.Object fromUI, ref bool fromUI1)
         {
             if (me == null)
                 me = ModEntry.me ?? ModCore.Modules.Game.Instance?.HeroInstance;
@@ -98,7 +99,7 @@ namespace DeadCellsMultiplayerMod.KingHead
                     headContainer = null;
                     headParticleContainer = new dc.h2d.Object(fromUI);
                 }
-                InitBaseHead(parent, headParticleContainer, fromUI1);
+                InitBaseHead(parent, headParticleContainer, ref fromUI1);
                 TintBaseHeadEye(isBaseFlameDefault);
                 RebuildHeadParticles(headParticleContainer, headMaterial);
                 this.heroHasHead = true;
@@ -106,7 +107,7 @@ namespace DeadCellsMultiplayerMod.KingHead
                 this.alwaysShowEye = true;
                 return;
             }
-            InitBaseHead(parent, fromUI, fromUI1);
+            InitBaseHead(parent, fromUI, ref fromUI1);
             TintBaseHeadEye(isBaseFlameDefault);
             this.heroHasHead = true;
             this.alwaysShowHead = true;
@@ -152,11 +153,11 @@ namespace DeadCellsMultiplayerMod.KingHead
             }
         }
 
-        private void InitBaseHead(Level parent, dc.h2d.Object attachParent, Ref<bool> fromUI1)
+        private void InitBaseHead(Level parent, dc.h2d.Object attachParent, ref bool fromUI1)
         {
             if (usesCustomRemoteHead)
             {
-                base.init(parent, attachParent, fromUI1);
+                base.init(parent, attachParent, ref fromUI1);
                 return;
             }
 
@@ -173,7 +174,7 @@ namespace DeadCellsMultiplayerMod.KingHead
                     user.heroHeadSkin = null!;
                 }
 
-                base.init(parent, attachParent, fromUI1);
+                base.init(parent, attachParent, ref fromUI1);
             }
             finally
             {

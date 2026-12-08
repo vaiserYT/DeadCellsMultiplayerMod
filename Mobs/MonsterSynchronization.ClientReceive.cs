@@ -709,6 +709,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     return;
                 }
 
+                ApplyHostEliteMarker(mob, safePayload);
                 ApplyExplicitAffectPayload(mob, safePayload);
                 BossStateSync.ApplyBossStateFromPayload(mob, safePayload);
             });

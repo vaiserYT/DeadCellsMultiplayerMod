@@ -441,7 +441,73 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // Phase 2: stamp the stable boss identity (host-only; 0 for non-bosses) so the client can
             // rebind this boss across native phase/proxy rebuilds by identity instead of proximity.
             var bossEntityId = GetOrAssignHostBossEntityId(mob);
-            return BossStateSync.AppendBossState(presencePayload, mob, bossEntityId);
+            return AppendEliteMarker(BossStateSync.AppendBossState(presencePayload, mob, bossEntityId), mob);
+        }
+
+        /// <summary>
+        /// State token telling the client this enemy is an elite. Non-numeric, so the affect parser
+        /// (which only reads integer ids) ignores it.
+        /// </summary>
+        private const string EliteStateMarker = "el:1";
+
+        /// <summary>
+        /// Elite status never crossed the wire: it only matched when both games happened to promote
+        /// the same mob. An elite the host creates at runtime (an elite shrine, a wandering-elite
+        /// roll, a Pokebomb conversion) arrived on the client as an ordinary enemy of that type -
+        /// no aura, no elite skills to replay, the wrong health bar.
+        /// </summary>
+        private static string AppendEliteMarker(string payload, Mob mob)
+        {
+            var isElite = false;
+            try { isElite = mob.elite; } catch { }
+            if (!isElite)
+                return payload ?? string.Empty;
+
+            return string.IsNullOrEmpty(payload) ? EliteStateMarker : payload + "." + EliteStateMarker;
+        }
+
+        private static bool HasEliteMarker(string? payload)
+        {
+            if (string.IsNullOrEmpty(payload))
+                return false;
+
+            var index = payload.IndexOf(EliteStateMarker, StringComparison.Ordinal);
+            while (index >= 0)
+            {
+                var end = index + EliteStateMarker.Length;
+                var startsToken = index == 0 || payload[index - 1] == '.';
+                var endsToken = end == payload.Length || payload[end] == '.';
+                if (startsToken && endsToken)
+                    return true;
+
+                index = payload.IndexOf(EliteStateMarker, end, StringComparison.Ordinal);
+            }
+
+            return false;
+        }
+
+        /// <summary>Client: promote the local replica when the host says this enemy is an elite.</summary>
+        private static void ApplyHostEliteMarker(Mob mob, string? payload)
+        {
+            if (mob == null || !HasEliteMarker(payload))
+                return;
+
+            try
+            {
+                if (mob.destroyed || mob.elite)
+                    return;
+
+                // Same call vanilla makes when it promotes a mob; life is overwritten by the host's
+                // next state, and the replica's brain stays locked so it cannot act on its own.
+                mob.setElite(false);
+                Log.Information(
+                    "[MobSync] promoted client replica to elite type={Type}",
+                    BuildMobStateTypeSignature(mob));
+            }
+            catch (Exception ex)
+            {
+                DeadCellsMultiplayerMod.Tools.HookGuard.Report("MobSync.ApplyHostEliteMarker", ex);
+            }
         }
 
         private static bool IsApproximatelyEqual(double a, double b, double epsilon)
@@ -527,11 +593,18 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             orig(self, pow);
 
-            if (!IsHost(net) || !IsPreservablePlayerCombatTargetForMob(self, pow))
-                return;
+            try
+            {
+                if (!IsHost(net) || !IsPreservablePlayerCombatTargetForMob(self, pow))
+                    return;
 
-            if (ShouldSendHostContactPacket(self, pow))
-                TrySendHostMobAttack(self, ContactAttackPacketSkillId, false, null, pow);
+                if (ShouldSendHostContactPacket(self, pow))
+                    TrySendHostMobAttack(self, ContactAttackPacketSkillId, false, null, pow);
+            }
+            catch (Exception ex)
+            {
+                DeadCellsMultiplayerMod.Tools.HookGuard.Report("Mob.contactAttack", ex);
+            }
         }
 
         private void Hook_Mob_onTouch(Hook_Mob.orig_onTouch orig, Mob self, Entity atk)
@@ -542,45 +615,77 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             orig(self, atk);
 
-            if (!IsHost(net) || !IsSyncMob(self) || !IsPreservablePlayerCombatTargetForMob(self, atk))
-                return;
+            try
+            {
+                if (!IsHost(net) || !IsSyncMob(self) || !IsPreservablePlayerCombatTargetForMob(self, atk))
+                    return;
 
-            EnsureMobTracked(self);
-            if (ShouldSendHostContactPacket(self, atk))
-                TrySendHostMobAttack(self, ContactAttackPacketSkillId, false, null, atk);
+                EnsureMobTracked(self);
+                if (ShouldSendHostContactPacket(self, atk))
+                    TrySendHostMobAttack(self, ContactAttackPacketSkillId, false, null, atk);
+            }
+            catch (Exception ex)
+            {
+                DeadCellsMultiplayerMod.Tools.HookGuard.Report("Mob.onTouch", ex);
+            }
+        }
+
+        /// <summary>
+        /// Shared entry for the enemy-skill hooks: resolves the owning mob and whether a client
+        /// must refuse the skill. Contained, because these hooks fire from inside every enemy and
+        /// boss attack and a throw here would unwind into the skill that is executing.
+        /// </summary>
+        private static bool ShouldBlockSkillHook(Entity? owner, string site, out NetNode? net, out Mob? ownerMob)
+        {
+            net = null;
+            ownerMob = null;
+            try
+            {
+                net = LobbySession.NetRef;
+                ownerMob = owner as Mob;
+                return ShouldBlockAutonomousClientBossSkill(net, ownerMob);
+            }
+            catch (Exception ex)
+            {
+                DeadCellsMultiplayerMod.Tools.HookGuard.Report(site + ".before", ex);
+                return false;
+            }
         }
 
         private void Hook_OldMobSkill_execute(Hook_OldMobSkill.orig_execute orig, OldMobSkill self, double? a)
         {
-            var net = LobbySession.NetRef;
-            var ownerMob = self?.owner as Mob;
-            if (ShouldBlockAutonomousClientBossSkill(net, ownerMob))
+            if (ShouldBlockSkillHook(self?.owner, "OldMobSkill.execute", out var net, out var ownerMob))
                 return;
 
             orig(self, a);
 
-            var skillId = self?.id?.ToString() ?? string.Empty;
-
-            if (ownerMob == null || string.IsNullOrWhiteSpace(skillId))
-                return;
-
-            if (IsClient(net))
+            try
             {
-                RegisterClientQueuedOldSkillMarker(ownerMob, skillId);
-                return;
+                var skillId = self?.id?.ToString() ?? string.Empty;
+
+                if (ownerMob == null || string.IsNullOrWhiteSpace(skillId))
+                    return;
+
+                if (IsClient(net))
+                {
+                    RegisterClientQueuedOldSkillMarker(ownerMob, skillId);
+                    return;
+                }
+
+                if (!IsHost(net))
+                    return;
+
+                TrySendHostMobAttack(ownerMob, OldSkillChargeCompletePacketPrefix + skillId, false, null);
             }
-
-            if (!IsHost(net))
-                return;
-
-            TrySendHostMobAttack(ownerMob, OldSkillChargeCompletePacketPrefix + skillId, false, null);
+            catch (Exception ex)
+            {
+                DeadCellsMultiplayerMod.Tools.HookGuard.Report("OldMobSkill.execute.after", ex);
+            }
         }
 
         private bool Hook_OldSkill_prepare(Hook_OldSkill.orig_prepare orig, OldSkill self, int? data)
         {
-            var net = LobbySession.NetRef;
-            var ownerMob = self?.owner as Mob;
-            if (ShouldBlockAutonomousClientBossSkill(net, ownerMob))
+            if (ShouldBlockSkillHook(self?.owner, "OldSkill.prepare", out var net, out var ownerMob))
                 return false;
 
             var prepared = false;
@@ -596,53 +701,64 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (!prepared || self is OldMobSkill)
                 return prepared;
 
-            if (!IsHost(net))
-                return true;
+            try
+            {
+                if (!IsHost(net))
+                    return true;
 
-            var skillId = self?.id?.ToString() ?? string.Empty;
-            if (ownerMob == null || string.IsNullOrWhiteSpace(skillId))
-                return true;
+                var skillId = self?.id?.ToString() ?? string.Empty;
+                if (ownerMob == null || string.IsNullOrWhiteSpace(skillId))
+                    return true;
 
-            Entity? explicitTarget = null;
-            try { explicitTarget = ownerMob.aTarget; } catch { }
-            TrySendHostMobAttack(ownerMob, OldSkillPreparePacketPrefix + skillId, false, data, explicitTarget);
+                Entity? explicitTarget = null;
+                try { explicitTarget = ownerMob.aTarget; } catch { }
+                TrySendHostMobAttack(ownerMob, OldSkillPreparePacketPrefix + skillId, false, data, explicitTarget);
+            }
+            catch (Exception ex)
+            {
+                DeadCellsMultiplayerMod.Tools.HookGuard.Report("OldSkill.prepare.after", ex);
+            }
+
             return true;
         }
 
         private void Hook_OldSkill_execute(Hook_OldSkill.orig_execute orig, OldSkill self, double? ratio)
         {
-            var net = LobbySession.NetRef;
-            var ownerMob = self?.owner as Mob;
-            if (ShouldBlockAutonomousClientBossSkill(net, ownerMob))
+            if (ShouldBlockSkillHook(self?.owner, "OldSkill.execute", out var net, out var ownerMob))
                 return;
 
             orig(self, ratio);
 
-            if (self is OldMobSkill)
-                return;
-
-            var skillId = self?.id?.ToString() ?? string.Empty;
-
-            if (ownerMob == null || string.IsNullOrWhiteSpace(skillId))
-                return;
-
-            if (IsClient(net))
+            try
             {
-                RegisterClientQueuedOldSkillMarker(ownerMob, skillId);
-                return;
+                if (self is OldMobSkill)
+                    return;
+
+                var skillId = self?.id?.ToString() ?? string.Empty;
+
+                if (ownerMob == null || string.IsNullOrWhiteSpace(skillId))
+                    return;
+
+                if (IsClient(net))
+                {
+                    RegisterClientQueuedOldSkillMarker(ownerMob, skillId);
+                    return;
+                }
+
+                if (!IsHost(net))
+                    return;
+
+                TrySendHostMobAttack(ownerMob, OldSkillExecutePacketPrefix + skillId, false, null);
             }
-
-            if (!IsHost(net))
-                return;
-
-            TrySendHostMobAttack(ownerMob, OldSkillExecutePacketPrefix + skillId, false, null);
+            catch (Exception ex)
+            {
+                DeadCellsMultiplayerMod.Tools.HookGuard.Report("OldSkill.execute.after", ex);
+            }
         }
 
         private bool Hook_OldMobSkill_prepareOnOwnerTarget(Hook_OldMobSkill.orig_prepareOnOwnerTarget orig, OldMobSkill self, bool? data, int? e)
         {
-            var net = LobbySession.NetRef;
-            var ownerMob = self?.owner as Mob;
-            if (ShouldBlockAutonomousClientBossSkill(net, ownerMob))
+            if (ShouldBlockSkillHook(self?.owner, "OldMobSkill.prepareOnOwnerTarget", out var net, out var ownerMob))
                 return false;
 
             var prepared = false;
@@ -658,39 +774,68 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (!prepared)
                 return false;
 
-            if (!IsHost(net))
-                return true;
+            try
+            {
+                if (!IsHost(net))
+                    return true;
 
-            var skillId = self?.id?.ToString() ?? string.Empty;
-            if (ownerMob == null || string.IsNullOrWhiteSpace(skillId))
-                return true;
+                var skillId = self?.id?.ToString() ?? string.Empty;
+                if (ownerMob == null || string.IsNullOrWhiteSpace(skillId))
+                    return true;
 
-            Entity? explicitTarget = null;
-            try { explicitTarget = ownerMob.aTarget; } catch { }
-            TrySendHostMobAttack(ownerMob, OldSkillPreparePacketPrefix + skillId, false, e, explicitTarget);
+                Entity? explicitTarget = null;
+                try { explicitTarget = ownerMob.aTarget; } catch { }
+                TrySendHostMobAttack(ownerMob, OldSkillPreparePacketPrefix + skillId, false, e, explicitTarget);
+            }
+            catch (Exception ex)
+            {
+                DeadCellsMultiplayerMod.Tools.HookGuard.Report("OldMobSkill.prepareOnOwnerTarget.after", ex);
+            }
+
             return true;
         }
 
         private void Hook_Mob_queueAttack(Hook_Mob.orig_queueAttack orig, Mob self, OldMobSkill a, bool requiresTargetInArea, int? data)
         {
-            var net = LobbySession.NetRef;
-            if (IsClient(net) && IsSyncMob(self) && !IsClientNetworkQueuedAttackAllowed(self))
+            NetNode? net = null;
+            var refuse = false;
+            try
+            {
+                net = LobbySession.NetRef;
+                refuse = IsClient(net) &&
+                         IsSyncMob(self) &&
+                         !IsClientNetworkQueuedAttackAllowed(self) &&
+                         !IsClientLocalAuthority(self);
+            }
+            catch (Exception ex)
+            {
+                DeadCellsMultiplayerMod.Tools.HookGuard.Report("Mob.queueAttack.before", ex);
+            }
+
+            if (refuse)
                 return;
 
             orig(self, a, requiresTargetInArea, data);
 
-            if (self == null || a == null)
-                return;
+            try
+            {
+                if (self == null || a == null)
+                    return;
 
-            if (!IsHost(net))
-                return;
+                if (!IsHost(net))
+                    return;
 
-            var skillId = a.id?.ToString() ?? string.Empty;
-            if (string.IsNullOrWhiteSpace(skillId))
-                return;
+                var skillId = a.id?.ToString() ?? string.Empty;
+                if (string.IsNullOrWhiteSpace(skillId))
+                    return;
 
-            EnsureMobTracked(self);
-            TrySendHostMobAttack(self, skillId, requiresTargetInArea, data);
+                EnsureMobTracked(self);
+                TrySendHostMobAttack(self, skillId, requiresTargetInArea, data);
+            }
+            catch (Exception ex)
+            {
+                DeadCellsMultiplayerMod.Tools.HookGuard.Report("Mob.queueAttack.after", ex);
+            }
         }
 
         private static bool IsClientNetworkQueuedAttackAllowed(Mob? mob)
@@ -769,20 +914,25 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         private void Hook_MobSkill_execute(Hook_MobSkill.orig_execute orig, MobSkill self, double? ratio)
         {
-            var net = LobbySession.NetRef;
-            var ownerMob = self?.owner as Mob;
-            if (ShouldBlockAutonomousClientBossSkill(net, ownerMob))
+            if (ShouldBlockSkillHook(self?.owner, "MobSkill.execute", out var net, out var ownerMob))
                 return;
 
             orig(self, ratio);
 
-            if (!IsHost(net))
-                return;
+            try
+            {
+                if (!IsHost(net))
+                    return;
 
-            var skillId = self?.id?.ToString() ?? string.Empty;
-            
-            if (ownerMob != null && !string.IsNullOrWhiteSpace(skillId))
-                TrySendHostMobAttack(ownerMob, NewSkillExecutePacketPrefix + skillId, false, null);
+                var skillId = self?.id?.ToString() ?? string.Empty;
+
+                if (ownerMob != null && !string.IsNullOrWhiteSpace(skillId))
+                    TrySendHostMobAttack(ownerMob, NewSkillExecutePacketPrefix + skillId, false, null);
+            }
+            catch (Exception ex)
+            {
+                DeadCellsMultiplayerMod.Tools.HookGuard.Report("MobSkill.execute.after", ex);
+            }
         }
 
     }

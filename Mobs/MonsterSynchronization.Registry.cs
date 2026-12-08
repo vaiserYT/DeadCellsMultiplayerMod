@@ -122,14 +122,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     s_lastHostMobRegistrySendFrame = -99999.0;
                 }
 
-                if (s_hostMobRegistryResendsRemaining <= 0)
-                    return;
-
-                if (frame - s_lastHostMobRegistrySendFrame < HostAuthoritativeBootstrapResyncIntervalFrames)
+                var interval = s_hostMobRegistryResendsRemaining > 0
+                    ? HostAuthoritativeBootstrapResyncIntervalFrames
+                    : HostMobRegistryHeartbeatIntervalFrames;
+                if (frame - s_lastHostMobRegistrySendFrame < interval)
                     return;
 
                 s_lastHostMobRegistrySendFrame = frame;
-                s_hostMobRegistryResendsRemaining--;
+                if (s_hostMobRegistryResendsRemaining > 0)
+                    s_hostMobRegistryResendsRemaining--;
                 BuildHostMobRegistryEntriesLocked(identityToken, s_mobRegistryScratch);
             }
 
@@ -153,6 +154,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 double y;
                 try
                 {
+                    if (mob.destroyed || mob.life <= 0)
+                        continue;
                     x = GetWorldX(mob);
                     y = GetWorldY(mob);
                 }
@@ -180,9 +183,12 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     for (var i = 0; i < entries.Count; i++)
                     {
                         var entry = entries[i];
-                        if (entry.NetId <= 0)
+                        if (entry.NetId <= 0 || !double.IsFinite(entry.X) || !double.IsFinite(entry.Y))
                             continue;
                         if (!ShouldAcceptPacketGenerationLocked(entry.Generation, ref rejectedCount, ref rejectedGeneration))
+                            continue;
+                        // A delayed registry must never resurrect an already completed host death.
+                        if (s_clientMobLifecycle.IsDead(entry.Generation, entry.NetId))
                             continue;
 
                         if (TryGetTrackedMobBySyncIdLocked(entry.NetId, out var already) &&
@@ -378,18 +384,129 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return false;
             }
 
-            if (candidateCount > 1 &&
-                secondBestDistanceSq < double.MaxValue &&
-                secondBestCellExact == bestCellExact)
-            {
-                var gap = Math.Sqrt(secondBestDistanceSq) - Math.Sqrt(bestDistanceSq);
-                if (!IsBossRelatedEntity(type) && gap < ClientStateRebindMinimumGapPx)
-                    return false;
-            }
-
+            // Two unbound candidates of the same type at nearly the same distance used to be
+            // refused as "ambiguous". But a refusal does not leave the enemy unsynchronized - the
+            // caller then builds a brand-new replica for this NetId, and the local mobs that were
+            // refused stay unbound forever. An unbound client mob has its AI locked and its death
+            // suppressed, so every refusal produced a frozen, unkillable duplicate standing inside
+            // the real enemy. Same-type mobs that close together are interchangeable (packs spawn
+            // exactly like this), so the nearest one is always a correct binding: each NetId takes
+            // one candidate out of the pool and the authoritative stream places it from there.
             TryRebindTrackedMobSyncIdLocked(best, netId);
             bound = best;
             return true;
+        }
+
+        /// <summary>
+        /// Client: make a mob that the local game spawned after level build available for binding.
+        /// </summary>
+        /// <remarks>
+        /// Only mobs present when the level was built were ever entered into the tracked list on a
+        /// client. Anything the local game created afterwards - an elite summoned by a shrine, a
+        /// minion from a replayed summon skill, zombies rising from graves - was invisible to the
+        /// binder, so when the host registered its own copy the client built a second replica and
+        /// kept the local one as an unbound, frozen, immortal duplicate. Entering it as an unbound
+        /// candidate lets MOBREG or the next full state bind the mob that already exists.
+        /// </remarks>
+        private static void TrackUnboundClientMobLocked(Mob mob)
+        {
+            if (mob == null || FindTrackedMobIndexLocked(mob) >= 0 || MobToId.ContainsKey(mob))
+                return;
+
+            trackedMobs.Add(mob);
+            trackedMobIndices[mob] = trackedMobs.Count - 1;
+            s_trackedMobValidationPending = true;
+
+            TryAdoptSyntheticReplicaIdentityLocked(mob);
+        }
+
+        /// <summary>Non-zero while this client is itself constructing a stand-in replica.</summary>
+        private static int s_clientCreatingReplicaDepth;
+
+        /// <summary>Stand-ins this client built for a host enemy it had no local copy of, with their creation time.</summary>
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Mob, System.Runtime.CompilerServices.StrongBox<long>> s_clientSyntheticReplicaCreatedTicks = new();
+
+        private const double ClientSyntheticTwinWindowSeconds = 3.0;
+        private const double ClientSyntheticTwinMaxDistancePx = 24.0 * 6.0;
+
+        /// <summary>
+        /// Resolves the ordering race between the host's registration and the local game's own spawn.
+        /// </summary>
+        /// <remarks>
+        /// When the host spawns an enemy at runtime, two things reach the client in no fixed order:
+        /// the host's registration, and the client's own game producing the same enemy (a replayed
+        /// summon, a shrine, a spawner). If the local spawn comes first the registration simply binds
+        /// it. If the registration comes first the client has already built a stand-in, and the real
+        /// local enemy that appears a moment later would be left over - unbound, frozen and standing
+        /// in the same spot. In that case the genuine game-spawned enemy takes over the host identity
+        /// and the freshly built stand-in is retired, so one enemy remains either way.
+        /// </remarks>
+        private static void TryAdoptSyntheticReplicaIdentityLocked(Mob newcomer)
+        {
+            if (newcomer == null || System.Threading.Volatile.Read(ref s_clientCreatingReplicaDepth) > 0)
+                return;
+
+            string type;
+            double x;
+            double y;
+            try
+            {
+                type = BuildMobStateTypeSignature(newcomer);
+                x = GetWorldX(newcomer);
+                y = GetWorldY(newcomer);
+            }
+            catch
+            {
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(type))
+                return;
+
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            Mob? standIn = null;
+            var standInSyncId = -1;
+            var bestDistanceSq = ClientSyntheticTwinMaxDistancePx * ClientSyntheticTwinMaxDistancePx;
+            foreach (var pair in MobToId)
+            {
+                var candidate = pair.Key;
+                if (candidate == null || ReferenceEquals(candidate, newcomer) || pair.Value <= 0)
+                    continue;
+                if (!s_clientSyntheticReplicaCreatedTicks.TryGetValue(candidate, out var created))
+                    continue;
+                if (System.Diagnostics.Stopwatch.GetElapsedTime(created.Value, now).TotalSeconds > ClientSyntheticTwinWindowSeconds)
+                    continue;
+
+                try
+                {
+                    if (candidate.destroyed || !DoesMobMatchStateType(candidate, type))
+                        continue;
+
+                    var dx = GetWorldX(candidate) - x;
+                    var dy = GetWorldY(candidate) - y;
+                    var distanceSq = dx * dx + dy * dy;
+                    if (distanceSq > bestDistanceSq)
+                        continue;
+
+                    bestDistanceSq = distanceSq;
+                    standIn = candidate;
+                    standInSyncId = pair.Value;
+                }
+                catch
+                {
+                }
+            }
+
+            if (standIn == null || standInSyncId <= 0)
+                return;
+
+            TryRebindTrackedMobSyncIdLocked(newcomer, standInSyncId);
+            s_clientSyntheticReplicaCreatedTicks.Remove(standIn);
+            MobSyncTrace.LogBindSyncId("native_spawn_replaces_stand_in", standInSyncId, type, x, y);
+
+            // destroy() only flags the entity for the level's own cleanup pass; it runs no death
+            // logic, so the stand-in leaves without loot, effects or a kill credit.
+            try { standIn.destroy(); } catch { }
         }
     }
 }

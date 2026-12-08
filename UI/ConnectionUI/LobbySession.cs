@@ -70,6 +70,11 @@ namespace DeadCellsMultiplayerMod
 
         public static void MarkInRun()
         {
+            // The hero exists, so whatever the loader had to read has been read. This is the one
+            // signal every kind of launch reaches; the session-phase machine does not run its
+            // loading phases for a Continue.
+            EndClientHostWorldLoad("hero ready");
+
             int consumeSequence = 0;
             lock (Sync)
             {
@@ -158,6 +163,13 @@ namespace DeadCellsMultiplayerMod
         public static int ForceGenerateServerSeed(string reason)
         {
             var seed = Random.Shared.Next(1, MaxSeed + 1);
+            // Test harness only: replay a known run seed (e.g. one whose first level re-rolls).
+            if (DeadCellsMultiplayerMod.Tools.TestHarness.Enabled &&
+                int.TryParse(Environment.GetEnvironmentVariable("DCCM_TEST_RUN_SEED"), out var forced) &&
+                forced > 0 && forced <= MaxSeed)
+            {
+                seed = forced;
+            }
             lock (Sync)
             {
                 _serverSeed = seed;
@@ -572,6 +584,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static void ShowMultiplayerMenu(TitleScreen screen)
         {
+            try { SeedBetaSavesFromStableOnce(); } catch { }
             _steamFriendJoinPageActive = false;
             var prevSuppress = _suppressAutoButton;
             _suppressAutoButton = true;
@@ -581,7 +594,7 @@ namespace DeadCellsMultiplayerMod
                 SetIsMainMenu(screen, false);
                 screen.clearMenu();
                 UiBegin();
-                UiInfo(Localize("Co-op multiplayer"), 0xF7FC65);
+                UiInfo(BuildInfo.Channel == "beta" ? Localize("Co-op multiplayer") + " - BETA " + BuildInfo.Version : Localize("Co-op multiplayer"), 0xF7FC65);
                 UiInfo(Localize("Host a session or join a friend over LAN or Steam."), 0x9098A8);
                 UiButton(
                     GetText.Instance.GetString("Host game"),

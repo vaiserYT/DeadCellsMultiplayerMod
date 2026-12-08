@@ -145,6 +145,7 @@ public sealed partial class NetNode
     private async Task EnforceTcpHandshakeTimeoutAsync(
         ClientConnection connection,
         CancellationTokenSource receiveCancellation,
+        Task readTask,
         CancellationToken cancellationToken)
     {
         if (connection == null || _role != NetRole.Host)
@@ -153,6 +154,19 @@ public sealed partial class NetNode
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
         while (!cancellationToken.IsCancellationRequested && !connection.HandshakeComplete)
         {
+            // A peer that hung up without ever saying HELLO (an internet port scanner, which
+            // every forwarded port receives) is gone now: release it at once. Waiting out the
+            // timeout kept a dead socket in the broadcast list, and every packet sent to it
+            // failed and logged (thousands of warnings per probe, enough to hitch the game).
+            if (readTask.IsCompleted)
+            {
+                _log.Information(
+                    "[NetNode] TCP peer {RemoteEndPoint} disconnected before the co-op handshake",
+                    connection.RemoteEndPoint);
+                try { receiveCancellation.Cancel(); } catch { }
+                return;
+            }
+
             if (System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds >= HandshakeTimeoutSeconds)
             {
                 _log.Warning(

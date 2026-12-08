@@ -65,6 +65,7 @@ public sealed class CoopAdvancedHardening :
 
     void IOnFrameUpdate.OnFrameUpdate(double dt)
     {
+        DlcMaskSync.Tick();
         var net = LobbySession.NetRef;
         if (net == null || !net.IsAlive)
         {
@@ -83,8 +84,12 @@ public sealed class CoopAdvancedHardening :
         if (_nextProgressSyncTicks == 0 || now >= _nextProgressSyncTicks)
         {
             _nextProgressSyncTicks = now + SecondsToTicks(ProgressSyncSeconds);
+            // Before anything is compared or reported: unlocks recorded in an earlier session are
+            // part of this save, not something gained now.
+            RestoreUnlockRecord(net);
             SendPermanentProgress(net);
             ApplyPendingPermanentProgress();
+            ReportClientProgressGains(net);
         }
 
         if (_nextHudStatusTicks == 0 || now >= _nextHudStatusTicks)
@@ -164,6 +169,240 @@ public sealed class CoopAdvancedHardening :
         {
             _log?.Warning("[CoopAdvanced] Progress sync send failed: {Message}", ex.Message);
         }
+    }
+
+    // Client-side record of which permanent unlocks are already accounted for in this session:
+    // what the save held when the session started, plus everything the host has pushed since.
+    // Main-thread only (frame update and the host-progress apply both run there).
+    private static readonly HashSet<string> ClientKnownProgress = new(StringComparer.OrdinalIgnoreCase);
+    private static User? _clientProgressUser;
+    private static NetNode? _clientProgressNet;
+    private const int MaxProgressGainsPerReport = 16;
+
+    /// <summary>
+    /// Client: tell the host about permanent unlocks earned during this session.
+    /// </summary>
+    /// <remarks>
+    /// Progression only ever flowed host to client, so a rune picked up by the joining player
+    /// existed in that player's game alone - the host never received it, could not use the paths
+    /// it opens, and it never reached the host's save. Only GAINS are reported: the unlocks this
+    /// player's own save already had when the session began are the baseline and are never sent,
+    /// so joining with a more advanced save still does not rewrite the host's progression.
+    /// </remarks>
+    private static void ReportClientProgressGains(NetNode net)
+    {
+        if (net == null || net.IsHost || net.id <= 0)
+            return;
+
+        try
+        {
+            // Wait for a live hero: before that the save may still be loading, and a half-loaded
+            // list would make everything that arrives afterwards look like a gain.
+            var user = GetUser();
+            if (user == null || ModEntry.me == null)
+                return;
+
+            var ids = GetLocalPermanentProgressIds();
+            if (!ReferenceEquals(_clientProgressUser, user) || !ReferenceEquals(_clientProgressNet, net))
+            {
+                _clientProgressUser = user;
+                _clientProgressNet = net;
+                ClientKnownProgress.Clear();
+                for (var i = 0; i < ids.Count; i++)
+                    ClientKnownProgress.Add(ids[i]);
+                return;
+            }
+
+            List<string>? gained = null;
+            for (var i = 0; i < ids.Count; i++)
+            {
+                if (ClientKnownProgress.Contains(ids[i]))
+                    continue;
+
+                // Anything past the per-report cap stays unknown and goes out on the next tick.
+                gained ??= new List<string>();
+                if (gained.Count >= MaxProgressGainsPerReport)
+                    break;
+
+                ClientKnownProgress.Add(ids[i]);
+                gained.Add(ids[i]);
+            }
+
+            if (gained == null)
+                return;
+
+            net.SendRuneGain(string.Join(",", gained));
+            WriteUnlockRecord(gained);
+            _log?.Information("[CoopAdvanced] Reported {Count} unlock(s) earned this session to the host", gained.Count);
+        }
+        catch (Exception ex)
+        {
+            _log?.Warning("[CoopAdvanced] Reporting session unlocks failed: {Message}", ex.Message);
+        }
+    }
+
+    // ---- Unlock record -------------------------------------------------------------------------
+    //
+    // A joining player's game never writes its save while connected (the world it holds is a
+    // reconstruction of the host's and is not safe to persist). So every unlock that player
+    // earned or was handed in co-op lived only in memory: closing the game, crashing, or losing
+    // the connection before a clean exit threw it away - which with a rune means losing the route
+    // it opens. The ids are therefore also written to a small file next to the multiplayer slot,
+    // immediately, and put back into the save's unlock list the next time that slot is played.
+    // The record only ever adds unlocks, so restoring it twice or after the save caught up is
+    // harmless, and it is deleted with the slot.
+
+    private static User? _unlockRecordRestoredUser;
+    private static readonly object UnlockRecordSync = new();
+
+    private static string GetUnlockRecordPath(int slot) =>
+        LobbySession.GetAbsoluteSavePath(
+            string.Create(
+                CultureInfo.InvariantCulture,
+                $"{LobbySession.MultiplayerSaveFolderName}/coop_unlocks_{slot}.json"));
+
+    private static HashSet<string> ReadUnlockRecord(int slot)
+    {
+        var record = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var path = GetUnlockRecordPath(slot);
+            if (!System.IO.File.Exists(path))
+                return record;
+
+            var stored = System.Text.Json.JsonSerializer.Deserialize<string[]>(System.IO.File.ReadAllText(path));
+            if (stored == null)
+                return record;
+
+            foreach (var raw in stored)
+            {
+                if (record.Count >= MaxPermanentProgressItems)
+                    break;
+
+                var id = SanitizePermanentItemId(raw ?? string.Empty);
+                if (id.Length > 0 && IsProgressPermanentItem(id))
+                    record.Add(id);
+            }
+        }
+        catch (Exception ex)
+        {
+            _log?.Warning("[CoopAdvanced] Unlock record for slot {Slot} could not be read: {Message}", slot, ex.Message);
+        }
+
+        return record;
+    }
+
+    private static void WriteUnlockRecord(IEnumerable<string> ids)
+    {
+        try
+        {
+            if (ids == null || !LobbySession.ShouldUseMultiplayerSaveStore())
+                return;
+
+            var slot = LobbySession.ResolveSaveSlotNumber(null);
+            lock (UnlockRecordSync)
+            {
+                var record = ReadUnlockRecord(slot);
+                var changed = false;
+                foreach (var raw in ids)
+                {
+                    var id = SanitizePermanentItemId(raw ?? string.Empty);
+                    if (id.Length == 0 || !IsProgressPermanentItem(id))
+                        continue;
+                    changed |= record.Add(id);
+                }
+
+                if (!changed)
+                    return;
+
+                LobbySession.EnsureMultiplayerSaveFolderExists();
+                var path = GetUnlockRecordPath(slot);
+                var temp = path + ".tmp";
+                System.IO.File.WriteAllText(
+                    temp,
+                    System.Text.Json.JsonSerializer.Serialize(record.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray()));
+                System.IO.File.Move(temp, path, overwrite: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            _log?.Warning("[CoopAdvanced] Unlock record could not be written: {Message}", ex.Message);
+        }
+    }
+
+    internal static void DeleteUnlockRecord(int slot)
+    {
+        try
+        {
+            lock (UnlockRecordSync)
+            {
+                var path = GetUnlockRecordPath(slot);
+                if (System.IO.File.Exists(path))
+                    System.IO.File.Delete(path);
+            }
+        }
+        catch (Exception ex)
+        {
+            _log?.Warning("[CoopAdvanced] Unlock record for slot {Slot} could not be deleted: {Message}", slot, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Puts recorded unlocks back into the save being played, once per loaded save. Runs for the
+    /// host role too: a player who earned a rune as a guest and hosts next time still has it only
+    /// in the record until that first hosted session saves.
+    /// </summary>
+    private static void RestoreUnlockRecord(NetNode net)
+    {
+        try
+        {
+            if (net == null || !LobbySession.ShouldUseMultiplayerSaveStore())
+                return;
+
+            // Same readiness rule as the gain baseline: a live hero means the save has loaded.
+            var user = GetUser();
+            if (user == null || ModEntry.me == null || ReferenceEquals(_unlockRecordRestoredUser, user))
+                return;
+
+            _unlockRecordRestoredUser = user;
+            HashSet<string> record;
+            lock (UnlockRecordSync)
+                record = ReadUnlockRecord(LobbySession.ResolveSaveSlotNumber(null));
+            if (record.Count == 0)
+                return;
+
+            var meta = user.itemMeta ?? new ItemMetaManager(user);
+            meta.itemProgress ??= (ArrayObj)ArrayUtils.CreateDyn().array;
+            meta.permanentItems ??= (ArrayObj)ArrayUtils.CreateDyn().array;
+            user.itemMeta = meta;
+
+            var restored = 0;
+            foreach (var id in record)
+            {
+                // Already part of this save as far as gain reporting is concerned.
+                ClientKnownProgress.Add(id);
+                var hx = id.AsHaxeString();
+                if (!meta.hasPermanentItem(hx) && meta.addPermanentItem(hx))
+                    restored++;
+            }
+
+            if (restored > 0)
+                _log?.Information("[CoopAdvanced] Restored {Count} unlock(s) recorded in earlier co-op sessions", restored);
+        }
+        catch (Exception ex)
+        {
+            // Retry on a later tick rather than marking a half-applied save as done.
+            _unlockRecordRestoredUser = null;
+            _log?.Warning("[CoopAdvanced] Restoring the unlock record failed: {Message}", ex.Message);
+        }
+    }
+
+    /// <summary>Host: adopt unlocks a client earned during the session.</summary>
+    public static void ReceiveRuneGain(string payload)
+    {
+        // Same validation, queue and main-thread apply as host progress arriving on a client; the
+        // host's next progress broadcast then carries the new unlock to every other player.
+        ReceiveRuneProgress(payload);
     }
 
     private static void PushConnectionHudStatus(NetNode net)
@@ -293,6 +532,9 @@ public sealed class CoopAdvancedHardening :
             {
                 if (string.IsNullOrWhiteSpace(id))
                     continue;
+                // Whatever the host hands this player is, by definition, not something this player
+                // earned - keep it out of the gains reported back to the host.
+                ClientKnownProgress.Add(id);
                 var hx = id.AsHaxeString();
                 if (meta.hasPermanentItem(hx))
                     continue;
@@ -302,6 +544,9 @@ public sealed class CoopAdvancedHardening :
 
             if (added > 0)
             {
+                if (LobbySession.NetRef is { IsAlive: true, IsHost: false })
+                    WriteUnlockRecord(pending);
+
                 var sig = string.Join(",", pending.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
                 if (!string.Equals(sig, _lastAppliedProgress, StringComparison.Ordinal))
                 {
@@ -379,6 +624,11 @@ public sealed class CoopAdvancedHardening :
             _lastSentProgress = string.Empty;
             _lastAppliedProgress = string.Empty;
         }
+
+        ClientKnownProgress.Clear();
+        _clientProgressUser = null;
+        _clientProgressNet = null;
+        _unlockRecordRestoredUser = null;
 
         _nextLobbyHeartbeatTicks = 0;
         _nextProgressSyncTicks = 0;

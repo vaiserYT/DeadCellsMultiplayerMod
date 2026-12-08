@@ -521,6 +521,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 ResetMobTrackingLocked("level_change_external");
             }
             try { LobbySession.NetRef?.ClearMobSyncQueues(); } catch { }
+            ResetClientHostPresence();
             MobSyncTrace.LogLevelReset("external", levelId, trackedBeforeReset);
         }
 
@@ -545,6 +546,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             Hook_Level.registerEntity += Hook_Level_registerEntity;
             Hook_Level.unregisterEntity += Hook_Level_unregisterEntity;
             Hook_Level.onDispose += Hook_Level_onDispose;
+            dc.pr.infection.Hook_MoreMobs.spawnMobAtPos += Hook_MoreMobs_spawnMobAtPos;
 
             Hook_Mob.setAttackTarget += Hook_Mob_setAttackTarget;
             Hook_Mob.setNemesisTarget += Hook_Mob_setNemesisTarget;
@@ -611,6 +613,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (net == null || !net.IsAlive)
                 return;
 
+            // A level restored from a save (co-op Continue) never registers its enemies by itself.
+            EnsureRegistryForLoadedLevel();
+
             if (IsHost(net))
             {
                 // These recovery routines already existed in the working-sync source but were
@@ -630,6 +635,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 // and able to acquire it. Anything it activates streams out on this same frame.
                 RunHostRemotePlayerActivationPass(net);
 
+                // Answers client "is this enemy still yours?" queries before the flush, so any
+                // refreshed state goes out this frame, and finishes deaths that never ran.
+                RunStrandedMobRecovery(net);
+
                 var flushStart = RuntimeHitchWatch.Start();
                 FlushHostDirtyMobQueue(net);
                 ScanHostBossPartDespawns(net);
@@ -647,9 +656,14 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             if (IsClient(net))
             {
+                // Decide who is driving this client's enemies before any of them update this frame.
+                UpdateClientHostPresence(net);
+
                 var consumeStart = RuntimeHitchWatch.Start();
                 RunClientIncomingFrameConsume(net);
                 FlushPendingClientAuthoritativeDeaths();
+                RunStrandedMobRecovery(net);
+                FlushClientLocalAuthorityPositions(net);
                 var consumeMs = RuntimeHitchWatch.GetElapsedMilliseconds(consumeStart);
                 if (consumeMs >= RuntimeHitchWatch.MobSyncConsumeSlowThresholdMs)
                     RuntimeHitchWatch.LogSlow(modEntry.Logger, "MobsSynchronization.ClientConsume", consumeMs, BuildRuntimeQueueDetails());
@@ -986,6 +1000,41 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         private static void Hook_Level_entitiesPostCreate(Hook_Level.orig_entitiesPostCreate orig, Level self)
         {
+            try
+            {
+                TraceEntitiesPostCreateEntered(self);
+            }
+            catch (Exception ex)
+            {
+                HookGuard.Report("Level.entitiesPostCreate.before", ex);
+            }
+
+            orig(self);
+
+            try
+            {
+                if (TryIgnoreCommittedIdentityEntitiesPostCreate(self))
+                    return;
+
+                // Level disposal already clears the previous level's queues, and every mob packet
+                // is fenced by the committed level-generation token. Clearing here used to discard
+                // the first valid bootstrap chunks that arrived while a client was finishing level
+                // load.
+                RebuildMobArray(self);
+
+                // Native entitiesPostCreate rewrites mob HP (difficulty, affixes, etc.) which
+                // overwrites the multiplier we applied in registerEntity. Re-apply it now that the
+                // mob is fully set up.
+                ApplyHpMultiplierToTrackedMobs();
+            }
+            catch (Exception ex)
+            {
+                HookGuard.Report("Level.entitiesPostCreate.after", ex);
+            }
+        }
+
+        private static void TraceEntitiesPostCreateEntered(Level self)
+        {
             var levelId = GetLevelTraceIdSafe(self);
             var levelKey = GetLevelRuntimeKey(self);
             var entityCount = GetEntityCountSafe(self);
@@ -1022,26 +1071,24 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     currentIdentityToken,
                     lastResetReason);
             }
-
-            orig(self);
-
-            if (TryIgnoreCommittedIdentityEntitiesPostCreate(self))
-                return;
-
-            // Level disposal already clears the previous level's queues, and every mob packet is
-            // fenced by the committed level-generation token. Clearing here used to discard the
-            // first valid bootstrap chunks that arrived while a client was finishing level load.
-            RebuildMobArray(self);
-
-            // Native entitiesPostCreate rewrites mob HP (difficulty, affixes, etc.) which overwrites
-            // the multiplier we applied in registerEntity.  Re-apply it now that the mob is fully set up.
-            ApplyHpMultiplierToTrackedMobs();
         }
 
         private static void Hook_Level_registerEntity(Hook_Level.orig_registerEntity orig, Level self, Entity clid)
         {
             orig(self, clid);
 
+            try
+            {
+                TrackRegisteredEntity(self, clid);
+            }
+            catch (Exception ex)
+            {
+                HookGuard.Report("Level.registerEntity", ex);
+            }
+        }
+
+        private static void TrackRegisteredEntity(Level self, Entity clid)
+        {
             // Do not write an empty groupName into every vanilla entity. The current game build
             // can legitimately register sprites before their animation group is assigned. Only
             // validate the multiplayer-created KingSkin, and repair it through the animation API.
@@ -1074,7 +1121,13 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         return;
 
                     if (!TryGetMobSyncId(mob, out registerSyncId))
+                    {
+                        // A client never mints ids, but the mob must still be findable when the
+                        // host registers its copy - otherwise that registration builds a duplicate.
+                        if (IsClient(LobbySession.NetRef))
+                            TrackUnboundClientMobLocked(mob);
                         return;
+                    }
 
                     registerLocalIndex = AddTrackedMobLocked(mob);
                     shouldQueueInitialSync = registerLocalIndex >= 0;
@@ -1104,27 +1157,34 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         private static void Hook_Level_unregisterEntity(Hook_Level.orig_unregisterEntity orig, Level self, Entity clid)
         {
-            var mob = clid as Mob;
-            if (mob != null)
+            try
             {
-                lock (Sync)
+                if (clid is Mob mob)
                 {
-                    if (ShouldRetainMobSyncIdOnTemporaryUnregisterLocked(self, mob))
+                    lock (Sync)
                     {
-                        if (MobToId.TryGetValue(mob, out var retainedSyncId))
-                            LogFocusSyncLifecycleLocked(retainedSyncId, "UNREGISTER_RETAINED", "temporary_unregister");
-                        DetachTrackedMobForTemporaryUnregisterLocked(mob);
-                    }
-                    else
-                    {
-                        // The full removal path wipes MobToId/IdToMob. Capture the sync id and, when
-                        // the removal is NOT a host-confirmed death, remember it as a dormant
-                        // client tombstone so a later host state/hit can still recreate the replica.
-                        if (!MobToId.ContainsKey(mob))
-                            LogFocusUnregisterWithoutMappingLocked(mob);
-                        RemoveTrackedMobLocked(mob, "unregister_entity");
+                        if (ShouldRetainMobSyncIdOnTemporaryUnregisterLocked(self, mob))
+                        {
+                            if (MobToId.TryGetValue(mob, out var retainedSyncId))
+                                LogFocusSyncLifecycleLocked(retainedSyncId, "UNREGISTER_RETAINED", "temporary_unregister");
+                            DetachTrackedMobForTemporaryUnregisterLocked(mob);
+                        }
+                        else
+                        {
+                            // The full removal path wipes MobToId/IdToMob. Capture the sync id and,
+                            // when the removal is NOT a host-confirmed death, remember it as a
+                            // dormant client tombstone so a later host state/hit can still recreate
+                            // the replica.
+                            if (!MobToId.ContainsKey(mob))
+                                LogFocusUnregisterWithoutMappingLocked(mob);
+                            RemoveTrackedMobLocked(mob, "unregister_entity");
+                        }
                     }
                 }
+            }
+            catch (Exception ex)
+            {
+                HookGuard.Report("Level.unregisterEntity", ex);
             }
 
             orig(self, clid);
@@ -1132,110 +1192,173 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         private static void Hook_Level_onDispose(Hook_Level.orig_onDispose orig, Level self)
         {
-            var trackedBeforeReset = 0;
-            var levelId = string.Empty;
-            lock (Sync)
+            // Only the level the registry was built for may tear the registry down. Disposing any
+            // other level (a finished sub-level, a stale level object released late) used to wipe
+            // the live level's tracking as well, and nothing rebuilds it until the next level load
+            // - every enemy silently stopped synchronizing for the rest of the biome.
+            var ownsRegistry = true;
+            try
             {
-                trackedBeforeReset = trackedMobs.Count;
-                levelId = GetLevelTraceIdSafe(self);
-                ResetMobTrackingLocked("level_dispose_before_orig");
+                var trackedBeforeReset = 0;
+                var levelId = string.Empty;
+                lock (Sync)
+                {
+                    ownsRegistry = currentLevel == null ||
+                                   ReferenceEquals(currentLevel, self) ||
+                                   DoesLevelMatchCurrentIdentityLocked(self);
+                    if (ownsRegistry)
+                    {
+                        trackedBeforeReset = trackedMobs.Count;
+                        levelId = GetLevelTraceIdSafe(self);
+                        ResetMobTrackingLocked("level_dispose_before_orig");
+                    }
+                }
+
+                if (ownsRegistry)
+                {
+                    try { LobbySession.NetRef?.ClearMobSyncQueues(); } catch { }
+                    MobSyncTrace.LogLevelReset("dispose", levelId, trackedBeforeReset);
+                }
+
+                // Homunculus.dispose writes hero.controller.manualLock with no null check. Heal and
+                // pre-dispose Homunculi before the native Level.onDispose → runEntitiesGC path.
+                try { ModEntry.PrepareLevelProcessTeardown(self, "level_dispose_before"); } catch { }
             }
-            try { LobbySession.NetRef?.ClearMobSyncQueues(); } catch { }
-            MobSyncTrace.LogLevelReset("dispose", levelId, trackedBeforeReset);
-            // Homunculus.dispose writes hero.controller.manualLock with no null check. Heal and
-            // pre-dispose Homunculi before the native Level.onDispose → runEntitiesGC path.
-            try { ModEntry.PrepareLevelProcessTeardown(self, "level_dispose_before"); } catch { }
+            catch (Exception ex)
+            {
+                HookGuard.Report("Level.onDispose.before", ex);
+            }
 
             orig(self);
 
-            lock (Sync)
-            {
-                ResetMobTrackingLocked("level_dispose_after_orig");
-            }
-        }
+            if (!ownsRegistry)
+                return;
 
-        private void Hook_Mob_preUpdate(Hook_Mob.orig_preUpdate orig, Mob self)
-        {
-            var net = LobbySession.NetRef;
-            var isHost = IsHost(net);
-            var isClient = IsClient(net);
-            
-            if (!isHost && !isClient)
+            try
             {
                 lock (Sync)
                 {
-                    if (trackedMobs.Count > 0 || currentLevel != null)
-                        ResetMobTrackingLocked("pre_update_net_unavailable");
+                    ResetMobTrackingLocked("level_dispose_after_orig");
                 }
-                orig(self);
-                return;
             }
+            catch (Exception ex)
+            {
+                HookGuard.Report("Level.onDispose.after", ex);
+            }
+        }
 
-            var isSyncMob = IsSyncMob(self);
-            if (isSyncMob)
-                EnsureMobTracked(self);
+        // These three hooks run for every enemy on every frame, straight from the game's update
+        // loop. The co-op work around the vanilla call is contained so that an enemy type the sync
+        // code does not handle (a boss part with no sprite, a mob mid-dispose, a DLC variant with a
+        // missing field) costs that one mob a frame of synchronization instead of closing the game.
+        // The vanilla call itself stays outside the guard: its exceptions are the game's own.
+        private void Hook_Mob_preUpdate(Hook_Mob.orig_preUpdate orig, Mob self)
+        {
+            var isHost = false;
+            var isSyncMob = false;
+            try
+            {
+                var net = LobbySession.NetRef;
+                isHost = IsHost(net);
+                var isClient = IsClient(net);
 
-            if (isClient && isSyncMob)
-                UpdateClientMobAiAuthority(self);
+                if (!isHost && !isClient)
+                {
+                    lock (Sync)
+                    {
+                        if (trackedMobs.Count > 0 || currentLevel != null)
+                            ResetMobTrackingLocked("pre_update_net_unavailable");
+                    }
+                }
+                else
+                {
+                    isSyncMob = IsSyncMob(self);
+                    if (isSyncMob)
+                        EnsureMobTracked(self);
 
-            if (isHost && isSyncMob)
-                TryMaintainHostBossSurvivorTarget(self);
+                    if (isClient && isSyncMob)
+                        UpdateClientMobAiAuthority(self);
 
-            if (isHost && isSyncMob)
-                TryApplyHostClientVisibilityInterest(self);
+                    if (isHost && isSyncMob)
+                        TryMaintainHostBossSurvivorTarget(self);
+
+                    if (isHost && isSyncMob)
+                        TryApplyHostClientVisibilityInterest(self);
+                }
+            }
+            catch (Exception ex)
+            {
+                HookGuard.Report("Mob.preUpdate.before", ex);
+            }
 
             orig(self);
 
             // Vanilla gets the first chance to update its behavior tree. Only afterward fill a
             // genuinely missing immediate target; never unlock/wake/rewrite elite state here.
             if (isHost && isSyncMob)
-                TryAssignHostAttackTarget(self);
-
+            {
+                try
+                {
+                    TryAssignHostAttackTarget(self);
+                }
+                catch (Exception ex)
+                {
+                    HookGuard.Report("Mob.preUpdate.after", ex);
+                }
+            }
         }
 
         private void Hook_Mob_fixedupdate(Hook_Mob.orig_fixedUpdate orig, Mob self)
         {
-            var net = LobbySession.NetRef;
-            if (IsClient(net) && IsSyncMob(self))
-            {
-                orig(self);
-                ApplyInterpolatedState(self);
-                return;
-            }
-
             orig(self);
+
+            try
+            {
+                if (IsClient(LobbySession.NetRef) && IsSyncMob(self))
+                    ApplyInterpolatedState(self);
+            }
+            catch (Exception ex)
+            {
+                HookGuard.Report("Mob.fixedUpdate", ex);
+            }
         }
 
         private void Hook_Mob_postUpdate(Hook_Mob.orig_postUpdate orig, Mob self)
         {
-            var net = LobbySession.NetRef;
-            var isHost = IsHost(net);
-            
-            if (!isHost)
-            {
-                orig(self);
-                if (IsClient(net) && IsSyncMob(self))
-                {
-                    if (TryRunPendingCulledMobDeath(self))
-                        return;
+            orig(self);
 
-                    ObserveClientMobForDirtyQueue(self);
-                    ApplyClientAnimationStateBeforeUpdate(self);
-                    if (IsClientNetworkAttackActive(self))
-                        TryRepairClientMobAttackTarget(self);
+            try
+            {
+                var net = LobbySession.NetRef;
+                if (IsHost(net))
+                {
+                    // The host is the authoritative vanilla simulation. Observe what vanilla
+                    // produced, but never unlock/wake/move the mob merely because a network
+                    // watchdog thinks it is stationary. That kind of recovery can corrupt
+                    // legitimate elite/teleport/skill phases and makes enemy behavior depend on
+                    // synchronization timing.
+                    if (IsSyncMob(self))
+                        ObserveHostMobForDirtyQueue(self);
+                    return;
                 }
 
-                return;
-            }
+                if (!IsClient(net) || !IsSyncMob(self))
+                    return;
 
-            orig(self);
-            if (IsSyncMob(self))
+                if (TryRunPendingCulledMobDeath(self))
+                    return;
+
+                ObserveClientMobForDirtyQueue(self);
+                if (IsClientLocalAuthority(self))
+                    return;
+
+                ApplyClientAnimationStateBeforeUpdate(self);
+                if (IsClientNetworkAttackActive(self))
+                    TryRepairClientMobAttackTarget(self);
+            }
+            catch (Exception ex)
             {
-                // The host is the authoritative vanilla simulation. Observe what vanilla produced,
-                // but never unlock/wake/move the mob merely because a network watchdog thinks it is
-                // stationary. That kind of recovery can corrupt legitimate elite/teleport/skill
-                // phases and makes enemy behavior depend on synchronization timing.
-                ObserveHostMobForDirtyQueue(self);
+                HookGuard.Report("Mob.postUpdate", ex);
             }
         }
 

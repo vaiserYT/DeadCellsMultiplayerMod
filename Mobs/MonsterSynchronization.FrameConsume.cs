@@ -15,6 +15,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             ConsumeIncomingMobDraws(net);
             ConsumeIncomingMobDies(net);
             ConsumeIncomingMobHits(net);
+            ConsumeIncomingClientMobPositions(net);
         }
 
         private static void RunClientIncomingFrameConsume(NetNode net)

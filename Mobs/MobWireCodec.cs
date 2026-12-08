@@ -42,9 +42,9 @@ internal static class MobWireCodec
                 var m = moves[i];
                 AppendInvariant(sb, m.Index);
                 sb.Append(',');
-                AppendInvariant(sb, m.X);
+                AppendCompact(sb, m.X, MovePositionFormat);
                 sb.Append(',');
-                AppendInvariant(sb, m.Y);
+                AppendCompact(sb, m.Y, MovePositionFormat);
                 sb.Append(',');
                 AppendInvariant(sb, m.Dir);
                 sb.Append(',');
@@ -52,15 +52,71 @@ internal static class MobWireCodec
                 sb.Append(',');
                 sb.Append(m.AnimPayload ?? string.Empty);
                 sb.Append(',');
-                AppendInvariant(sb, m.Time);
+                AppendCompact(sb, m.Time, MoveTimeFormat);
                 sb.Append(',');
-                AppendInvariant(sb, m.Dx);
+                AppendCompact(sb, m.Dx, MoveVelocityFormat);
                 sb.Append(',');
-                AppendInvariant(sb, m.Dy);
+                AppendCompact(sb, m.Dy, MoveVelocityFormat);
             }
         }
         sb.Append('\n');
         return sb.ToString();
+    }
+
+    // The movement stream is the only mob traffic sent as single unreliable datagrams, so its
+    // size decides how many mobs fit in one packet. Round-trip doubles ("1234.5678901234567")
+    // spent ~18 bytes per field on precision no renderer can show; hundredths of a pixel and
+    // thousandths of a frame are plenty and cut an entry to roughly a third.
+    private const string MovePositionFormat = "0.##";
+    private const string MoveTimeFormat = "0.###";
+    private const string MoveVelocityFormat = "0.####";
+
+    /// <summary>Wire size of one MOBMOVE entry exactly as <see cref="BuildMobMovesLine"/> writes it.</summary>
+    public static int MeasureMobMoveEntryBytes(NetNode.MobMoveSnapshot m, bool needsSeparator)
+    {
+        return (needsSeparator ? 1 : 0) +
+               MeasureInvariant(m.Index) + 1 +
+               MeasureCompact(m.X, MovePositionFormat) + 1 +
+               MeasureCompact(m.Y, MovePositionFormat) + 1 +
+               MeasureInvariant(m.Dir) + 1 +
+               MeasureInvariant(m.Generation) + 1 +
+               (string.IsNullOrEmpty(m.AnimPayload) ? 0 : Encoding.UTF8.GetByteCount(m.AnimPayload)) + 1 +
+               MeasureCompact(m.Time, MoveTimeFormat) + 1 +
+               MeasureCompact(m.Dx, MoveVelocityFormat) + 1 +
+               MeasureCompact(m.Dy, MoveVelocityFormat);
+    }
+
+    private static int MeasureInvariant(int value)
+    {
+        Span<char> buffer = stackalloc char[16];
+        return value.TryFormat(buffer, out var written, provider: CultureInfo.InvariantCulture) ? written : 11;
+    }
+
+    private static int MeasureCompact(double value, string format)
+    {
+        if (!double.IsFinite(value))
+            return 1;
+
+        Span<char> buffer = stackalloc char[32];
+        return value.TryFormat(buffer, out var written, format, CultureInfo.InvariantCulture) ? written : 24;
+    }
+
+    private static void AppendCompact(StringBuilder sb, double value, string format)
+    {
+        if (!double.IsFinite(value))
+        {
+            sb.Append('0');
+            return;
+        }
+
+        Span<char> buffer = stackalloc char[32];
+        if (value.TryFormat(buffer, out var written, format, CultureInfo.InvariantCulture))
+        {
+            sb.Append(buffer[..written]);
+            return;
+        }
+
+        sb.Append(value.ToString(format, CultureInfo.InvariantCulture));
     }
 
     public static string BuildMobAttackLine(NetNode.MobAttack attack)

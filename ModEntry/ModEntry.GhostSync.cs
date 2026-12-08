@@ -335,6 +335,19 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
+        /// <summary>
+        /// The level context this player last announced to its peers: main level id plus the branch
+        /// token (0 for the main level, otherwise one per sub-room). Refreshed every hero update, so
+        /// it is a cheap way for other systems to compare "where am I" with what a peer reported.
+        /// </summary>
+        internal static bool TryGetLocalLevelContext(out string levelId, out int branchToken)
+        {
+            var instance = Instance;
+            levelId = instance?._localLastDoorMarkerLevelId ?? string.Empty;
+            branchToken = instance?._localLastDoorMarkerToken ?? int.MinValue;
+            return instance != null && branchToken >= 0 && levelId.Length > 0;
+        }
+
         private void RegisterLocalDoorMarker(string? levelId, int markerToken)
         {
             if (markerToken < 0)
@@ -566,8 +579,19 @@ namespace DeadCellsMultiplayerMod
                         MarkGhostHeadDirty(index, immediate: true);
                     }
 
-                    var drawX = remote.X;
-                    var drawY = remote.Y - 0.2d;
+                    // Draw from the jitter buffer, not the newest packet: packets arrive in bursts
+                    // and late, and placing the teammate on each one as it lands made them freeze
+                    // and jump. This runs every frame, so the playback is per-frame smooth.
+                    var baseX = remote.X;
+                    var baseY = remote.Y;
+                    if (net.TryGetSmoothedRemotePosition(remote.Id, out var smoothX, out var smoothY))
+                    {
+                        baseX = smoothX;
+                        baseY = smoothY;
+                    }
+
+                    var drawX = baseX;
+                    var drawY = baseY - 0.2d;
                     var useDownedOffset = false;
                     var headDirty = !hadClientBefore;
                     if (_remoteDowned.TryGetValue(remote.Id, out var downed))
@@ -952,7 +976,7 @@ namespace DeadCellsMultiplayerMod
                     (HaxeProxyBase)(object)process,
                     controller,
                     "controller",
-                    ref _cachedProcessControllerField);
+                    ref _cachedProcessControllerField, ref DeadCellsMultiplayerMod.Tools.HaxeFieldValueCache.Fresh());
                 return true;
             }
             catch
@@ -973,7 +997,7 @@ namespace DeadCellsMultiplayerMod
                 var raw = HaxeProxyHelper.GetFieldById<object>(
                     (HaxeProxyBase)(object)process,
                     "destroyed",
-                    ref _cachedProcessDestroyedField);
+                    ref _cachedProcessDestroyedField, ref DeadCellsMultiplayerMod.Tools.HaxeFieldValueCache.Fresh());
                 if (raw is bool b)
                     return b;
                 if (raw is int i)
@@ -998,7 +1022,7 @@ namespace DeadCellsMultiplayerMod
                 var raw = HaxeProxyHelper.GetFieldById<object>(
                     (HaxeProxyBase)(object)process,
                     "controller",
-                    ref _cachedProcessControllerReadField);
+                    ref _cachedProcessControllerReadField, ref DeadCellsMultiplayerMod.Tools.HaxeFieldValueCache.Fresh());
                 return raw == null;
             }
             catch
@@ -1248,7 +1272,7 @@ namespace DeadCellsMultiplayerMod
                 var childrenObj = HaxeProxyHelper.GetFieldById<object>(
                     (HaxeProxyBase)(object)process,
                     "children",
-                    ref _cachedProcessChildrenField);
+                    ref _cachedProcessChildrenField, ref DeadCellsMultiplayerMod.Tools.HaxeFieldValueCache.Fresh());
                 if (childrenObj is not dc.hl.types.ArrayObj children)
                     return;
 
@@ -2008,6 +2032,19 @@ namespace DeadCellsMultiplayerMod
         internal void DisposeCoopGhostRuntimeForWorldTeardown(dc.pr.Game? disposingGame = null)
         {
             _ = disposingGame;
+
+            // Put the camera back on the (still alive) local hero and stop the spectate logic from
+            // touching it until the new world exists. Otherwise a downed player's camera could be
+            // left tracking a ghost disposed just below, or be re-aimed at the hero this teardown
+            // is destroying; the next frame then crashed in the game's main loop on a null access
+            // (seen when both players went down to a boss and the run restarted).
+            try
+            {
+                FreezeCameraSpectateForWorldTeardown();
+            }
+            catch
+            {
+            }
 
             try
             {

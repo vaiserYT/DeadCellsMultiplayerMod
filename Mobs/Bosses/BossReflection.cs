@@ -35,6 +35,48 @@ internal static class BossReflection
     }
 
     private static readonly ConditionalWeakTable<Type, MemberAccessorCache> MemberCaches = new();
+    private sealed record EnumVariantPlan(ConstructorInfo? Constructor);
+    private static readonly ConcurrentDictionary<(Type EnumType, int Index), EnumVariantPlan> EnumVariantPlans = new();
+
+    /// <summary>
+    /// Haxe enum tags are immutable. Replace the parent's enum value; never attempt to
+    /// mutate Index on an existing action (which is a getter-only generated property).
+    /// Only zero-argument variants are safe to reconstruct from an index-only packet.
+    /// </summary>
+    internal static bool TryWriteEnumIndex(object? target, string memberName, int index)
+    {
+        if (target == null || string.IsNullOrEmpty(memberName)) return false;
+        var accessor = ResolveAccessor(target.GetType(), memberName);
+        var enumType = accessor.Property is { CanWrite: true } property ? property.PropertyType :
+            accessor.Field is { IsInitOnly: false } field ? field.FieldType : null;
+        if (enumType == null) return false;
+        var current = TryReadMember(target, memberName);
+        if (TryReadInt(current, "Index") == index) return true;
+        var constructor = ResolveEnumVariantConstructor(enumType, index);
+        if (constructor == null) return false;
+        try { return TryWriteMember(target, memberName, constructor.Invoke(null)); }
+        catch { return false; }
+    }
+
+    /// <summary>Metadata-only resolution, also usable by API contract tests without a running VM.</summary>
+    internal static ConstructorInfo? ResolveEnumVariantConstructor(Type enumType, int index) =>
+        EnumVariantPlans.GetOrAdd((enumType, index), static key =>
+        {
+            try
+            {
+                var indexes = key.EnumType.GetNestedType("Indexes", BindingFlags.Public | BindingFlags.NonPublic);
+                if (indexes == null || !indexes.IsEnum) return new EnumVariantPlan(null);
+                var name = Enum.GetName(indexes, key.Index);
+                if (name == null) return new EnumVariantPlan(null);
+                var variant = key.EnumType.GetNestedType(name, BindingFlags.Public | BindingFlags.NonPublic);
+                if (variant == null || variant.IsAbstract || !key.EnumType.IsAssignableFrom(variant))
+                    return new EnumVariantPlan(null);
+                var constructor = variant.GetConstructor(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance,
+                    null, Type.EmptyTypes, null);
+                return new EnumVariantPlan(constructor);
+            }
+            catch { return new EnumVariantPlan(null); }
+        }).Constructor;
 
     internal static object? TryReadMember(object? target, string name)
     {

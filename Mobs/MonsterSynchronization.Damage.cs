@@ -47,19 +47,31 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         private void Hook_Mob_onDamage(Hook_Mob.orig_onDamage orig, Mob self, AttackData i)
         {
-            var preDamageLife = GetMobLifeOrFallback(self, 0);
+            // This hook wraps every hit on every enemy, from every weapon, skill, trap and DoT. The
+            // bookkeeping around the vanilla call is contained: an attack shape the sync code does
+            // not understand must cost one hit report, not the whole game.
+            var preDamageLife = 0;
             // Lethal damage runs onDie inside orig, which removes the mob from tracking before this hook resumes.
             // Cache ids before orig so hit|life still sends when the mob is already untracked/destroyed.
             var preSyncOk = false;
             var cachedMobSyncId = -1;
-            if (self != null && i != null && LobbySession.NetRef != null && IsSyncMob(self))
+            var attackIntentDamage = 0.0;
+            try
             {
-                preSyncOk = TryGetMobSyncId(self, out cachedMobSyncId);
-            }
+                preDamageLife = GetMobLifeOrFallback(self, 0);
+                if (self != null && i != null && LobbySession.NetRef != null && IsSyncMob(self))
+                {
+                    preSyncOk = TryGetMobSyncId(self, out cachedMobSyncId);
+                }
 
-            // Read the attack's construction input before vanilla resolves the hit: resolution
-            // rewrites the per-target damage fields, and AttackData instances are recycled.
-            var attackIntentDamage = ReadAttackIntentDamage(i);
+                // Read the attack's construction input before vanilla resolves the hit: resolution
+                // rewrites the per-target damage fields, and AttackData instances are recycled.
+                attackIntentDamage = ReadAttackIntentDamage(i);
+            }
+            catch (Exception ex)
+            {
+                HookGuard.Report("Mob.onDamage.before", ex);
+            }
 
             orig(self, i);
 
@@ -173,11 +185,22 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     }
                 }
             }
+            catch (Exception ex)
+            {
+                HookGuard.Report("Mob.onDamage.after", ex);
+            }
             finally
             {
-                TryRecoverClientSyncMobLifeAfterLocalDamage(self, preDamageLife);
-                TryRecoverSuppressedClientMobDie(self, preDamageLife);
-                TryRecoverSuppressedClientBossDie(self, preDamageLife);
+                try
+                {
+                    TryRecoverClientSyncMobLifeAfterLocalDamage(self, preDamageLife);
+                    TryRecoverSuppressedClientMobDie(self, preDamageLife);
+                    TryRecoverSuppressedClientBossDie(self, preDamageLife);
+                }
+                catch (Exception ex)
+                {
+                    HookGuard.Report("Mob.onDamage.recover", ex);
+                }
             }
         }
 

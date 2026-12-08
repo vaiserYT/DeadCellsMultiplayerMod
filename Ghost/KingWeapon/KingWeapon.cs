@@ -196,7 +196,7 @@ namespace DeadCellsMultiplayerMod.Ghost
             object? raw;
             try
             {
-                raw = HaxeProxyHelper.GetFieldById<object>((HaxeProxyBase)(object)a, "animSpd", ref _cachedAnimSpd);
+                raw = HaxeProxyHelper.GetFieldById<object>((HaxeProxyBase)(object)a, "animSpd", ref _cachedAnimSpd, ref DeadCellsMultiplayerMod.Tools.HaxeFieldValueCache.Fresh());
             }
             catch
             {
@@ -215,7 +215,7 @@ namespace DeadCellsMultiplayerMod.Ghost
             if(a == null) return null;
             try
             {
-                var raw = HaxeProxyHelper.GetFieldById<object>((HaxeProxyBase)(object)a, "animId", ref _cachedAnimId);
+                var raw = HaxeProxyHelper.GetFieldById<object>((HaxeProxyBase)(object)a, "animId", ref _cachedAnimId, ref DeadCellsMultiplayerMod.Tools.HaxeFieldValueCache.Fresh());
                 if(raw == null) return null;
                 if(raw is dc.String hs) return hs;
                 if(raw is string s) return s.AsHaxeString();
@@ -232,7 +232,7 @@ namespace DeadCellsMultiplayerMod.Ghost
             if(a == null) return null;
             try
             {
-                var raw = HaxeProxyHelper.GetFieldById<object>((HaxeProxyBase)(object)a, "fxId", ref _cachedFxId);
+                var raw = HaxeProxyHelper.GetFieldById<object>((HaxeProxyBase)(object)a, "fxId", ref _cachedFxId, ref DeadCellsMultiplayerMod.Tools.HaxeFieldValueCache.Fresh());
                 if(raw == null) return null;
                 if(raw is dc.String hs) return hs;
                 if(raw is string s) return s.AsHaxeString();
@@ -249,11 +249,11 @@ namespace DeadCellsMultiplayerMod.Ghost
             if(a == null) return null;
             try
             {
-                var rawProps = HaxeProxyHelper.GetFieldById<object>((HaxeProxyBase)(object)a, "props", ref _cachedProps);
+                var rawProps = HaxeProxyHelper.GetFieldById<object>((HaxeProxyBase)(object)a, "props", ref _cachedProps, ref DeadCellsMultiplayerMod.Tools.HaxeFieldValueCache.Fresh());
                 if(rawProps == null) return null;
                 var propsBase = rawProps as HaxeProxyBase;
                 if(propsBase == null) return null;
-                var raw = HaxeProxyHelper.GetFieldById<object>(propsBase, "altAnim", ref _cachedAltAnim);
+                var raw = HaxeProxyHelper.GetFieldById<object>(propsBase, "altAnim", ref _cachedAltAnim, ref DeadCellsMultiplayerMod.Tools.HaxeFieldValueCache.Fresh());
                 if(raw == null) return null;
                 if(raw is dc.String hs) return hs;
                 if(raw is string s) return s.AsHaxeString();

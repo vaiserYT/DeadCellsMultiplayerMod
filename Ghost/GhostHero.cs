@@ -206,6 +206,8 @@ namespace DeadCellsMultiplayerMod
             if (level == null)
                 return 0;
 
+            ClearSavedReferencesToGhostKings(level);
+
             var ghosts = new HashSet<GhostKing>();
             CollectGhostKings(level.entities, ghosts);
             CollectGhostKings(level.qTreeEntities, ghosts);
@@ -218,18 +220,144 @@ namespace DeadCellsMultiplayerMod
             return ghosts.Count;
         }
 
+        /// <summary>
+        /// Drops what still points at a remote player's avatar from objects that ARE saved.
+        /// </summary>
+        /// <remarks>
+        /// Taking the avatar out of the level's entity lists does not keep it out of a save. The
+        /// save follows references, and an enemy chasing the remote player holds one in its target
+        /// fields. A live two-instance session showed exactly that: the log reported the avatar
+        /// purged, and the save written in the same second still contained it - which is how
+        /// saves came to carry this mod's types at all. Enemies re-acquire their target on the
+        /// next update, so nothing is lost by clearing it for the instant the save is taken.
+        /// </remarks>
+        public static int ClearSavedReferencesToGhostKings(Level? level)
+        {
+            if (level == null)
+                return 0;
+
+            var cleared = 0;
+            try
+            {
+                cleared += ClearGhostKingReferences(level.entities);
+                cleared += ClearGhostKingReferences(level.savedEntities);
+            }
+            catch (Exception ex)
+            {
+                DeadCellsMultiplayerMod.Tools.HookGuard.Report("GhostHero.ClearSavedReferencesToGhostKings", ex);
+            }
+
+            if (cleared > 0)
+            {
+                Log.Information(
+                    "[NetMod] Cleared {Count} reference(s) to remote player avatars from saved entities",
+                    cleared);
+            }
+
+            return cleared;
+        }
+
+        private static int ClearGhostKingReferences(ArrayObj? entries)
+        {
+            if (entries == null)
+                return 0;
+
+            var cleared = 0;
+            for (var i = 0; i < entries.length; i++)
+            {
+                switch (entries.getDyn(i))
+                {
+                    case Mob mob:
+                        try
+                        {
+                            if (mob.aTarget is GhostKing)
+                            {
+                                mob.setAttackTarget(null);
+                                cleared++;
+                            }
+                        }
+                        catch { }
+
+                        try
+                        {
+                            if (mob.nemesisTarget is GhostKing)
+                            {
+                                mob.setNemesisTarget(null);
+                                cleared++;
+                            }
+                        }
+                        catch { }
+
+                        try
+                        {
+                            if (mob.revealer is GhostKing)
+                            {
+                                mob.revealer = null;
+                                cleared++;
+                            }
+                        }
+                        catch { }
+                        break;
+
+                    case Hero hero:
+                        try
+                        {
+                            if (hero.focused is GhostKing)
+                            {
+                                hero.focused = null;
+                                cleared++;
+                            }
+                        }
+                        catch { }
+                        break;
+                }
+            }
+
+            return cleared;
+        }
+
         public static int PurgeGhostKingsFromCurrentGame()
         {
             try
             {
-                Level? level = null;
-                try { level = ModEntry.me?._level; } catch { }
-                if (level == null)
+                // Every level that is loaded, not just the one the local hero stands in. A save
+                // writes all of them, and the other player's avatar lives wherever THAT player is:
+                // with the host inside a side room and the other player still out in the main
+                // level, looking only at the host's room left the avatar - and the enemies holding
+                // it as their target - in the save. Observed in a live session.
+                var levels = new HashSet<Level>(ReferenceEqualityComparer.Instance);
+
+                void AddWithParents(Level? level)
                 {
-                    try { level = ModEntry.Instance?.game?.curLevel; } catch { }
+                    for (var depth = 0; level != null && depth < 8 && levels.Add(level); depth++)
+                    {
+                        try { level = level.from; }
+                        catch { level = null; }
+                    }
                 }
 
-                return PurgeGhostKingsFromLevel(level);
+                try { AddWithParents(ModEntry.me?._level); } catch { }
+
+                dc.pr.Game? game = null;
+                try { game = ModEntry.Instance?.game ?? dc.pr.Game.Class.ME; } catch { }
+                try { AddWithParents(game?.curLevel); } catch { }
+                try
+                {
+                    var subLevels = game?.subLevels;
+                    if (subLevels != null)
+                    {
+                        for (var i = 0; i < subLevels.length; i++)
+                            AddWithParents(subLevels.getDyn(i) as Level);
+                    }
+                }
+                catch
+                {
+                }
+
+                var purged = 0;
+                foreach (var level in levels)
+                    purged += PurgeGhostKingsFromLevel(level);
+                return purged;
             }
             catch
             {

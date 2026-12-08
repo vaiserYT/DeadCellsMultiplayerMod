@@ -263,7 +263,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (mob == null || !IsSyncMob(mob))
                 return;
             if (!TryGetMobSyncId(mob, out var syncId) || syncId <= 0)
+            {
+                // Start the "no host counterpart" clock from when the mob is first seen unbound,
+                // not from the first lethal hit, so the grace window has usually elapsed already
+                // by the time a player is actually fighting it.
+                var unboundSince = s_clientUnboundSinceTicks.GetOrCreateValue(mob);
+                if (unboundSince.Value == 0)
+                    unboundSince.Value = System.Diagnostics.Stopwatch.GetTimestamp();
                 return;
+            }
 
             bool isOutOfGame;
             bool isOnScreen;
@@ -495,7 +503,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 }
 
                 var moveEntryBytes = EstimateMobMoveWireBytes(moveSnapshot, s_moveSnapshotsScratch.Count);
-                if (s_moveSnapshotsScratch.Count > 0 && moveBytes + moveEntryBytes > MobWirePacketByteBudget)
+                if (s_moveSnapshotsScratch.Count > 0 && moveBytes + moveEntryBytes > MobMoveWirePacketByteBudget)
                 {
                     TrySendHostMovesBatchAsync(net, s_moveSnapshotsScratch);
                     s_moveSnapshotsScratch.Clear();
@@ -656,6 +664,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 {
                     s_lastHostAuthoritativeFullResyncToken = identityToken;
                     s_lastHostAuthoritativeFullResyncFrame = -99999.0;
+                    s_hostCatchUpResyncCursor = 0;
                     s_hostAuthoritativeBootstrapResyncsRemaining = trackedMobs.Count > 0
                         ? HostAuthoritativeBootstrapResyncCount
                         : 0;
@@ -724,11 +733,32 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             var stateBytes = GetWireLineBaseBytes("MOBSTATE|");
             var sent = 0;
 
-            for (var i = 0; i < s_batchMobsScratch.Count; i++)
+            // The catch-up pass is budgeted, and it used to restart at index 0 every time. On any
+            // level with more tracked mobs than the budget, everything past the first 48 was never
+            // refreshed at all, so a far-away enemy whose one-off packets were missed stayed wrong
+            // for the rest of the level. Resume where the previous pass stopped instead.
+            var count = s_batchMobsScratch.Count;
+            var start = 0;
+            if (includeAll)
             {
+                start = s_hostCatchUpResyncCursor;
+                if (start < 0 || start >= count)
+                    start = 0;
+            }
+
+            var nextCursor = 0;
+            for (var step = 0; step < count; step++)
+            {
+                var i = (start + step) % count;
                 var mob = s_batchMobsScratch[i];
                 if (mob == null)
                     continue;
+
+                if (includeAll && sent >= HostPriorityResyncCatchUpBudgetPerFlush)
+                {
+                    nextCursor = i;
+                    break;
+                }
 
                 var isBoss = BossSyncHelpers.IsBossMob(mob);
                 if (preferBoss && !isBoss)
@@ -771,14 +801,14 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     stateBytes = GetWireLineBaseBytes("MOBSTATE|");
                 }
 
-                if (includeAll && sent >= HostPriorityResyncCatchUpBudgetPerFlush)
-                    break;
-
                 RecordHostMobSendFrame(syncId);
                 s_batchSnapshotsScratch.Add(stateSnapshot);
                 stateBytes += entryBytes;
                 sent++;
             }
+
+            if (includeAll)
+                s_hostCatchUpResyncCursor = nextCursor;
 
             if (s_batchSnapshotsScratch.Count > 0)
             {
@@ -786,6 +816,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 s_batchSnapshotsScratch.Clear();
             }
         }
+
+        // Main-thread only (host frame flush).
+        private static int s_hostCatchUpResyncCursor;
 
         private static void FlushClientDirtyMobQueue(NetNode net)
         {
@@ -1042,13 +1075,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         private static int EstimateMobMoveWireBytes(NetNode.MobMoveSnapshot snapshot, int currentCount)
         {
-            return (currentCount > 0 ? 1 : 0) +
-                   GetInvariantWireLength(snapshot.Index) + 1 +
-                   GetInvariantWireLength(snapshot.X) + 1 +
-                   GetInvariantWireLength(snapshot.Y) + 1 +
-                   GetInvariantWireLength(snapshot.Dir) + 1 +
-                   GetInvariantWireLength(snapshot.Generation) + 1 +
-                   GetUtf8WireLength(snapshot.AnimPayload);
+            // Must match the encoder exactly: this figure is what keeps a MOBMOVE line inside one
+            // unreliable datagram. The old estimate left out time/dx/dy entirely, so real lines
+            // ran well past the budget they were supposedly held to.
+            return MobWireCodec.MeasureMobMoveEntryBytes(snapshot, currentCount > 0);
         }
 
         private static int EstimateMobDrawWireBytes(NetNode.MobDraw draw, int currentCount)

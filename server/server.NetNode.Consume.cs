@@ -75,6 +75,66 @@ public sealed partial class NetNode
         }
     }
 
+    /// <summary>
+    /// Latest level context a remote player reported: its main level id and the branch token that
+    /// distinguishes the main level (0) from each sub-room. False until that player has sent one.
+    /// </summary>
+    public bool TryGetRemoteRoom(int userId, out string? levelId, out int branchToken)
+    {
+        lock (_sync)
+        {
+            if (userId > 0 &&
+                _remotes.TryGetValue(userId, out var state) &&
+                state.HasRemote &&
+                state.HasRoom &&
+                state.RoomId.HasValue &&
+                !string.IsNullOrWhiteSpace(state.RoomLevelId))
+            {
+                levelId = state.RoomLevelId;
+                branchToken = state.RoomId.Value;
+                return true;
+            }
+        }
+
+        levelId = null;
+        branchToken = -1;
+        return false;
+    }
+
+    /// <summary>
+    /// Where to draw a remote player this frame: its positions played back through the jitter
+    /// buffer (<see cref="DeadCellsMultiplayerMod.Network.RemoteMotionSmoother"/>) rather than the
+    /// newest packet, which arrives unevenly.
+    /// </summary>
+    public bool TryGetSmoothedRemotePosition(int remoteId, out double x, out double y)
+    {
+        lock (_sync)
+        {
+            if (_remotes.TryGetValue(remoteId, out var state) && state.HasPosition)
+                return state.Motion.TryGet(LocalClockMs(), out x, out y);
+        }
+
+        x = 0;
+        y = 0;
+        return false;
+    }
+
+    /// <summary>Test harness: the jitter buffer's current delay and fill for each remote.</summary>
+    public string DescribeRemoteMotion()
+    {
+        lock (_sync)
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (var state in _remotes.Values)
+            {
+                sb.Append("remote").Append(state.Id)
+                  .Append(" delayMs=").Append(state.Motion.DelayMs.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture))
+                  .Append(" buffered=").Append(state.Motion.Count).Append(' ');
+            }
+            return sb.Length == 0 ? "no remotes" : sb.ToString().TrimEnd();
+        }
+    }
+
     public bool TryConsumeRemoteSnapshot(out List<RemoteSnapshot> snapshot)
     {
         lock (_sync)
@@ -280,6 +340,9 @@ public sealed partial class NetNode
 
     public bool TryConsumeInterTeleportEvents(out List<InterTeleportEvent> events)
         => TryConsumePending(_pendingInterTeleportEvents, out events);
+
+    public bool TryConsumeInterFixtureEvents(out List<InterFixtureEvent> events)
+        => TryConsumePending(_pendingInterFixtureEvents, out events);
 
     public bool TryConsumeInterBreakableGroundEvents(out List<InterBreakableGroundEvent> events)
         => TryConsumePending(_pendingInterBreakableGroundEvents, out events);

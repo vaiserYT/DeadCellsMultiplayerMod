@@ -21,15 +21,43 @@ public partial class ModEntry
         if(_inventorySyncGuard)
             return orig(self, i);
 
-        if(me != null && ReferenceEquals(self, me.inventory))
-            inventItem = i;
+        try
+        {
+            if(me != null && ReferenceEquals(self, me.inventory))
+                inventItem = i;
+        }
+        catch
+        {
+        }
 
         var result = orig(self, i);
 
-        if(_netRole != NetRole.None && IsLocalInventory(self))
-            SendEquippedWeapons(self);
+        if(_netRole != NetRole.None)
+            SendEquippedWeaponsSafely(self);
 
         return result;
+    }
+
+    /// <summary>
+    /// Tells the teammate what is equipped after a vanilla inventory change.
+    /// </summary>
+    /// <remarks>
+    /// These hooks sit inside Inventory.add/equip/swapWeapons/replace, i.e. inside the game's own
+    /// pick-up and equip code. Reading an unusual item for the network (one with no weapon kind,
+    /// a DLC item whose fields differ) could throw from here straight back into that vanilla call
+    /// and close the game the moment a particular weapon was picked up or swapped in.
+    /// </remarks>
+    private void SendEquippedWeaponsSafely(Inventory self)
+    {
+        try
+        {
+            if(IsLocalInventory(self))
+                SendEquippedWeapons(self);
+        }
+        catch(Exception ex)
+        {
+            DeadCellsMultiplayerMod.Tools.HookGuard.Report("Inventory.SendEquippedWeapons", ex);
+        }
     }
 
     internal bool NotifyInventoryEquipFromKingWeaponHooks(Hook_Inventory.orig_equip orig, Inventory self, InventItem i)
@@ -37,9 +65,7 @@ public partial class ModEntry
         var result = orig(self, i);
         if(_inventorySyncGuard)
             return result;
-        if(!IsLocalInventory(self))
-            return result;
-        SendEquippedWeapons(self);
+        SendEquippedWeaponsSafely(self);
         return result;
     }
 
@@ -48,9 +74,7 @@ public partial class ModEntry
         orig(self);
         if(_inventorySyncGuard)
             return;
-        if(!IsLocalInventory(self))
-            return;
-        SendEquippedWeapons(self);
+        SendEquippedWeaponsSafely(self);
     }
 
     internal void NotifyInventoryReplaceFromKingWeaponHooks(Hook_Inventory.orig_replace orig, Inventory self, InventItem by, InventItem oldPos)
@@ -58,9 +82,7 @@ public partial class ModEntry
         orig(self, by, oldPos);
         if(_inventorySyncGuard)
             return;
-        if(!IsLocalInventory(self))
-            return;
-        SendEquippedWeapons(self);
+        SendEquippedWeaponsSafely(self);
     }
 
     internal void NotifyLocalWeaponPrepareFromKingWeaponHooks(Weapon self)

@@ -42,6 +42,20 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
             public int LastBonusLife { get; set; } = int.MinValue;
             public int LastRecover { get; set; } = int.MinValue;
 
+            // Game-art plate (null when the UI atlas could not be used; the drawn chip is used then).
+            public Bitmap? ArtFill { get; set; }
+            public Bitmap? ArtCap { get; set; }
+            public Bitmap? ArtTrail { get; set; }
+            public Bitmap? ArtPortrait { get; set; }
+            public Bitmap? ArtSkull { get; set; }
+            public bool UsesArt => ArtFill != null;
+            public bool Downed { get; set; }
+            public int UserId { get; set; }
+            public double FillRatio { get; set; } = 1.0;
+            public double TrailRatio { get; set; } = 1.0;
+            public long TrailHoldUntilTicks { get; set; }
+            public long LastAnimTicks { get; set; }
+
             public LifeSlot(int slotIndex, dc.ui.hud.LifeBar lifeBar, FlowBox container, dc.h2d.Object labelBox)
             {
                 SlotIndex = slotIndex;
@@ -250,7 +264,18 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
                     }
                     if (string.IsNullOrWhiteSpace(displayName))
                         displayName = "Guest";
+                    slot.UserId = remote.Id;
                     UpdateSlotLabel(slot, displayName);
+                    if (slot.UsesArt)
+                    {
+                        var downed = false;
+                        try { downed = ModEntry.IsRemotePlayerDowned(remote.Id); } catch { }
+                        if (downed != slot.Downed)
+                        {
+                            SetArtDowned(slot, downed);
+                            slot.LastStatus = null; // force the label to switch to/from DOWNED
+                        }
+                    }
                     UpdateLifeBar(slot, remote.Life, remote.MaxLife, remote.Lif, remote.BonusLife, remote.Recover);
                     _slotActive[slotIndex] = true;
                 }
@@ -261,6 +286,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
             }
 
             RemoveInactiveSlots();
+            AnimateArtPlates();
         }
 
 
@@ -282,6 +308,9 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
 
             var chip = new Graphics(panel);
             chip.visible = true;
+            var art = TryBuildArtPlate(panel);
+            if (art != null)
+                chip.visible = false;
 
             var displayName = ModEntry.GetClientLabel(slotIndex);
             if (string.IsNullOrWhiteSpace(displayName))
@@ -319,14 +348,304 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
 
             var slot = new LifeSlot(slotIndex, kinglifeui, owner, panel)
             {
-                ChipGraphics = chip,
+                ChipGraphics = art == null ? chip : null,
                 LabelText = nameText,
                 StatusText = statusText,
                 LastLabel = displayName,
-                LastStatus = "0%"
+                LastStatus = "0%",
+                ArtFill = art?.Fill,
+                ArtCap = art?.Cap,
+                ArtTrail = art?.Trail,
+                ArtPortrait = art?.Portrait,
+                ArtSkull = art?.Skull
             };
-            DrawPartyChip(slot, 0, 1, 0);
+            if (art == null)
+            {
+                DrawPartyChip(slot, 0, 1, 0);
+            }
+            else
+            {
+                nameText.customScale = 0.75;
+                nameText.onResize();
+                statusText.customScale = 0.6;
+                statusText.onResize();
+                PlaceName(slot, displayName);
+                PlaceStatus(slot, "0%");
+                SetArtFill(slot, 0.0);
+            }
             return slot;
+        }
+
+        // ------------------------------------------------------------------ game-art plate
+        //
+        // Built from the game's own UI atlas: the bronze name frame used by menus and the very
+        // pieces the player's own health bar is made of. Layout is in atlas pixels, drawn 2x.
+
+        private const double ArtScale = 2.0;
+
+        // Portrait medallion (left) and bar block (right), in atlas pixels.
+        private const int ArtFrameSize = 36;
+        private const int ArtBarX = 40, ArtBarY = 15, ArtBarW = 112, ArtBarH = 15;
+        private const int ArtFillX = ArtBarX + 2, ArtFillY = ArtBarY + 2, ArtFillW = ArtBarW - 4, ArtFillH = 11;
+
+        // Where the texts go in panel units (the art is drawn ArtScale times larger).
+        private const double ArtNameX = (ArtBarX + 1) * ArtScale;
+        private const double ArtNameY = -1.0;
+        private const double ArtStatusRegionX = ArtFillX * ArtScale;
+        private const double ArtStatusRegionW = ArtFillW * ArtScale;
+        private const double ArtStatusY = ArtFillY * ArtScale + 2.0;
+
+        private const double LowLifeRatio = 0.30;
+
+        /// <summary>False once the UI atlas failed to build a plate; the drawn plate is used then.</summary>
+        private static bool UiAtlasUsable = true;
+
+        private sealed class ArtPlate
+        {
+            public Bitmap Fill = null!;
+            public Bitmap Cap = null!;
+            public Bitmap Trail = null!;
+            public Bitmap Portrait = null!;
+            public Bitmap Skull = null!;
+        }
+
+        private static dc.h2d.Tile UiTile(string name)
+        {
+            var tile = dc.Assets.Class.ui.getTile(name.AsHaxeString(), Ref<int>.Null, Ref<double>.Null, Ref<double>.Null, null);
+            if (tile == null || tile.width <= 0 || tile.height <= 0)
+                throw new InvalidOperationException("UI tile missing: " + name);
+            return tile;
+        }
+
+        private static Bitmap Strip(string tileName, dc.h2d.Object parent, double x, double y, double w, double h)
+        {
+            var tile = UiTile(tileName);
+            var bmp = new Bitmap(tile, parent);
+            bmp.x = x;
+            bmp.y = y;
+            bmp.scaleX = w / tile.width;
+            bmp.scaleY = h / tile.height;
+            return bmp;
+        }
+
+        private static Bitmap Centered(string tileName, dc.h2d.Object parent, double cx, double cy)
+        {
+            var tile = UiTile(tileName);
+            var bmp = new Bitmap(tile, parent);
+            bmp.x = System.Math.Round(cx - tile.width / 2.0);
+            bmp.y = System.Math.Round(cy - tile.height / 2.0);
+            return bmp;
+        }
+
+        /// <summary>
+        /// The partner plate, made only of the game's own UI art: the Beheaded portrait in a
+        /// bronze frame, and the exact pieces the player's own health bar is built from.
+        /// </summary>
+        private static ArtPlate? TryBuildArtPlate(dc.h2d.Object panel)
+        {
+            dc.h2d.Object? root = null;
+            try
+            {
+                root = new dc.h2d.Object(panel);
+                root.scaleX = ArtScale;
+                root.scaleY = ArtScale;
+
+                // Medallion: bronze frame, then the portrait over its navy middle so only the
+                // bronze rim shows around it.
+                var frame = new ScaleGrid(UiTile("ui/frameBg"), 5, 5, root);
+                frame.width = ArtFrameSize;
+                frame.height = ArtFrameSize;
+                var portraitTop = Centered("ui/portrait", root, ArtFrameSize / 2.0, ArtFrameSize / 2.0);
+                var skullTop = Centered("ui/leaderboardDeath", root, ArtFrameSize / 2.0, ArtFrameSize / 2.0);
+                skullTop.visible = false;
+
+                // Bar block.
+                var barFrame = new ScaleGrid(UiTile("ui/lifeBg"), 3, 3, root);
+                barFrame.x = ArtBarX;
+                barFrame.y = ArtBarY;
+                barFrame.width = ArtBarW;
+                barFrame.height = ArtBarH;
+
+                Strip("ui/lifeEmpty", root, ArtFillX, ArtFillY, ArtFillW, ArtFillH);
+                var trail = Strip("ui/lifeDecay", root, ArtFillX, ArtFillY, ArtFillW, ArtFillH);
+                var fill = Strip("ui/lifeFull", root, ArtFillX, ArtFillY, ArtFillW, ArtFillH);
+                var cap = Strip("ui/lifeStartEnd", root, ArtFillX + ArtFillW - 1, ArtFillY, 1, ArtFillH);
+
+                for (var i = 1; i < 4; i++)
+                {
+                    var sep = new Bitmap(UiTile("ui/lifeSeparator"), root);
+                    sep.x = System.Math.Round(ArtFillX + ArtFillW * i / 4.0 - 1.0);
+                    sep.y = ArtFillY - 0.5;
+                }
+
+                var decoTile = UiTile("ui/lifeDeco");
+                var deco = new Bitmap(decoTile, root);
+                deco.x = ArtBarX + System.Math.Round((ArtBarW - decoTile.width) / 2.0);
+                deco.y = ArtBarY + ArtBarH - 1;
+
+                return new ArtPlate { Fill = fill, Cap = cap, Trail = trail, Portrait = portraitTop, Skull = skullTop };
+            }
+            catch (Exception ex)
+            {
+                UiAtlasUsable = false;
+                Log.Warning("[NetMod][PartyHUD] game-art plate unavailable, using the drawn one: {Message}", ex.Message);
+                try { root?.remove(); } catch { }
+                return null;
+            }
+        }
+
+        private static void PlaceName(LifeSlot slot, string label)
+        {
+            if (slot.LabelText == null)
+                return;
+            if (slot.UsesArt)
+            {
+                slot.LabelText.x = ArtNameX;
+                slot.LabelText.y = ArtNameY;
+            }
+            else
+            {
+                CenterText(slot.LabelText, label, 0.0, NamePlateW);
+            }
+        }
+
+        private static void PlaceStatus(LifeSlot slot, string status)
+        {
+            if (slot.StatusText == null)
+                return;
+            if (slot.UsesArt)
+            {
+                CenterText(slot.StatusText, status, ArtStatusRegionX, ArtStatusRegionW);
+                slot.StatusText.y = ArtStatusY;
+            }
+            else
+            {
+                CenterText(slot.StatusText, status, PartyBarX, PartyBarW);
+            }
+        }
+
+        private static void SetArtFill(LifeSlot slot, double ratio)
+        {
+            ratio = System.Math.Clamp(ratio, 0.0, 1.0);
+            var fill = slot.ArtFill;
+            var cap = slot.ArtCap;
+            if (fill == null || cap == null)
+                return;
+
+            var w = System.Math.Round(ArtFillW * ratio);
+            if (ratio > 0.0 && w < 1.0)
+                w = 1.0;
+            fill.visible = w > 0.0;
+            if (w > 0.0)
+                fill.scaleX = w / System.Math.Max(1, fill.tile.width);
+            cap.visible = w >= 1.0 && w < ArtFillW;
+            cap.x = ArtFillX + w - 1.0;
+
+            // Losing health leaves the lost part lit for a moment, then it drains away.
+            if (ratio < slot.FillRatio)
+                slot.TrailHoldUntilTicks = System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency * 45 / 100;
+            if (ratio > slot.TrailRatio)
+                slot.TrailRatio = ratio;
+            slot.FillRatio = ratio;
+            ApplyTrail(slot);
+            ApplyLowLifeLook(slot, 1.0);
+        }
+
+        private static void ApplyTrail(LifeSlot slot)
+        {
+            var trail = slot.ArtTrail;
+            if (trail == null)
+                return;
+            var w = System.Math.Round(ArtFillW * System.Math.Clamp(slot.TrailRatio, 0.0, 1.0));
+            trail.visible = slot.TrailRatio > slot.FillRatio + 0.001 && w > 0.0;
+            if (trail.visible)
+                trail.scaleX = w / System.Math.Max(1, trail.tile.width);
+        }
+
+        private static dc.h2d.Tile? s_fillTile, s_capTile, s_lowFillTile, s_lowCapTile;
+
+        /// <summary>
+        /// A partner low on health gets the game's red bar (the boss bar's fill and cap), pulsing;
+        /// otherwise the normal green one. <paramref name="pulse"/> is 0..1.
+        /// </summary>
+        private static void ApplyLowLifeLook(LifeSlot slot, double pulse)
+        {
+            var fill = slot.ArtFill;
+            var cap = slot.ArtCap;
+            if (fill == null || cap == null)
+                return;
+            try
+            {
+                s_fillTile ??= UiTile("ui/lifeFull");
+                s_capTile ??= UiTile("ui/lifeStartEnd");
+                s_lowFillTile ??= UiTile("ui/lifeFullBoss");
+                s_lowCapTile ??= UiTile("ui/lifeBossStartEnd");
+
+                var low = !slot.Downed && slot.FillRatio <= LowLifeRatio;
+                var wantFill = low ? s_lowFillTile : s_fillTile;
+                if (!ReferenceEquals(fill.tile, wantFill))
+                {
+                    fill.tile = wantFill;
+                    cap.tile = low ? s_lowCapTile : s_capTile;
+                }
+                fill.alpha = low ? 0.7 + 0.3 * pulse : 1.0;
+                cap.alpha = fill.alpha;
+            }
+            catch
+            {
+            }
+        }
+
+        private static void SetArtDowned(LifeSlot slot, bool downed)
+        {
+            if (slot.Downed == downed)
+                return;
+            slot.Downed = downed;
+            if (slot.ArtPortrait != null)
+                slot.ArtPortrait.visible = !downed;
+            if (slot.ArtSkull != null)
+                slot.ArtSkull.visible = downed;
+            if (slot.LabelText != null)
+            {
+                slot.LabelText.textColor = downed ? 0xE05A4E : 0xF2D98C;
+                if (slot.LastLabel != null)
+                {
+                    slot.LabelText.set_text(slot.LastLabel.AsHaxeString());
+                    slot.LabelText.onResize();
+                }
+            }
+            ApplyLowLifeLook(slot, 1.0);
+        }
+
+        private void AnimateArtPlates()
+        {
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            var seconds = now / (double)System.Diagnostics.Stopwatch.Frequency;
+            foreach (var slot in _slots)
+            {
+                if (slot == null || !slot.UsesArt)
+                    continue;
+                var dt = slot.LastAnimTicks == 0 ? 0.0 : (now - slot.LastAnimTicks) / (double)System.Diagnostics.Stopwatch.Frequency;
+                slot.LastAnimTicks = now;
+                try
+                {
+                    if (slot.TrailRatio > slot.FillRatio && now >= slot.TrailHoldUntilTicks)
+                    {
+                        slot.TrailRatio = System.Math.Max(slot.FillRatio, slot.TrailRatio - System.Math.Min(dt, 0.1) * 0.8);
+                        ApplyTrail(slot);
+                    }
+
+                    if (!slot.Downed && slot.FillRatio <= LowLifeRatio)
+                        ApplyLowLifeLook(slot, 0.5 + 0.5 * System.Math.Sin(seconds * 7.0));
+
+                    // A downed partner's skull breathes so the plate reads as "needs help".
+                    if (slot.Downed && slot.ArtSkull != null)
+                        slot.ArtSkull.alpha = 0.65 + 0.35 * System.Math.Sin(seconds * 4.0);
+                }
+                catch
+                {
+                }
+            }
         }
 
         /// <summary>Centers a dc.ui.Text horizontally inside [regionX, regionX + regionW].</summary>
@@ -354,7 +673,9 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
         /// <summary>The name plate is small; trim long Steam names so they stay inside it.</summary>
         private static string FitDisplayName(string displayName)
         {
-            const int maxChars = 9;
+            // The game-art plate has the whole bar width for the name; the drawn fallback has
+            // only its small name box.
+            var maxChars = _instance?._slots.Length > 0 && UiAtlasUsable ? 16 : 9;
             if (string.IsNullOrWhiteSpace(displayName))
                 return "Guest";
             displayName = displayName.Trim();
@@ -371,7 +692,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
             {
                 slot.LabelText.set_text(displayName.AsHaxeString());
                 slot.LabelText.onResize();
-                CenterText(slot.LabelText, displayName, 0.0, NamePlateW);
+                PlaceName(slot, displayName);
                 slot.LastLabel = displayName;
             }
         }
@@ -382,7 +703,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
             var safeLife = System.Math.Max(0, System.Math.Min(life, safeMaxLife));
             var safeLif = System.Math.Max(0, System.Math.Min(lif <= 0 ? safeLife : lif, safeMaxLife));
             var percent = safeMaxLife <= 0 ? 0 : (int)System.Math.Round((safeLife * 100.0) / safeMaxLife);
-            var status = $"{percent}%";
+            var status = !slot.UsesArt ? $"{percent}%" : slot.Downed ? "DOWNED" : $"{safeLife} / {safeMaxLife}";
 
             if (slot.LastLife == safeLife &&
                 slot.LastMaxLife == safeMaxLife &&
@@ -394,14 +715,22 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
                 return;
             }
 
-            DrawPartyChip(slot, safeLife, safeMaxLife, percent);
+            if (slot.ArtFill != null)
+            {
+                try { SetArtFill(slot, slot.Downed ? 0.0 : safeLife / (double)safeMaxLife); } catch { }
+            }
+            else
+            {
+                DrawPartyChip(slot, safeLife, safeMaxLife, percent);
+            }
 
             if (slot.StatusText != null && !string.Equals(slot.LastStatus, status, StringComparison.Ordinal))
             {
+                // The colour is taken when the text is rebuilt, so it has to be set first.
+                slot.StatusText.textColor = slot.Downed ? 0xFF6B5E : percent <= 25 ? 0xFF9B8A : percent <= 50 ? 0xFFE0A6 : 0xF4F8FF;
                 slot.StatusText.set_text(status.AsHaxeString());
-                slot.StatusText.textColor = percent <= 25 ? 0xFF9B8A : percent <= 50 ? 0xFFE0A6 : 0xF4F8FF;
                 slot.StatusText.onResize();
-                CenterText(slot.StatusText, status, PartyBarX, PartyBarW);
+                PlaceStatus(slot, status);
                 slot.LastStatus = status;
             }
 

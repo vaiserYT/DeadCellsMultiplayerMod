@@ -1,0 +1,634 @@
+using System.Globalization;
+using System.Text;
+using dc;
+using dc.en;
+using dc.en.inter;
+using dc.en.inter.zdoor;
+using dc.pr;
+using DeadCellsMultiplayerMod.Mobs.Bosses;
+using MobSync = DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization;
+
+namespace DeadCellsMultiplayerMod.Tools;
+
+/// <summary>
+/// A file-driven control channel for testing two game instances on one machine.
+/// </summary>
+/// <remarks>
+/// Off unless the environment variable DCCM_TEST_HARNESS=1 is set when the game starts; nothing
+/// here runs in normal play. It exists because sync cannot be checked by looking at one screen:
+/// the question is always whether the two games agree, and whether both players can be put into
+/// a specific situation (at a boss trigger, at a locked door, in different rooms) to find out.
+///
+/// Each instance watches %TEMP%\dcmm_test\{host|client}.cmd. A command file is one command per
+/// line; the answers are written to {host|client}.out. Commands only read state, move the local
+/// hero, or do on ONE machine what a player action would have done there (unlock a door, break a
+/// wall) - so what the test then observes on the other machine is the real sync path.
+/// </remarks>
+internal static class TestHarness
+{
+    internal static readonly bool Enabled =
+        string.Equals(Environment.GetEnvironmentVariable("DCCM_TEST_HARNESS"), "1", StringComparison.Ordinal);
+
+    private static readonly string Dir = Path.Combine(Path.GetTempPath(), "dcmm_test");
+    private static long s_nextPollTickMs;
+    private static bool s_announced;
+
+    internal static void Tick()
+    {
+        if (!Enabled)
+            return;
+
+        var now = Environment.TickCount64;
+        if (now < s_nextPollTickMs)
+            return;
+        s_nextPollTickMs = now + 100;
+
+        try
+        {
+            if (!s_announced)
+            {
+                s_announced = true;
+                Directory.CreateDirectory(Dir);
+                Serilog.Log.Warning("[TestHarness] ACTIVE - watching {Dir}", Dir);
+            }
+
+            var tag = LobbySession.CurrentRole switch
+            {
+                NetRole.Host => "host",
+                NetRole.Client => "client",
+                _ => "none"
+            };
+
+            // Before a role exists both instances are "none", so each also answers to its own
+            // process id.
+            var commandPath = Path.Combine(Dir, tag + ".cmd");
+            if (!File.Exists(commandPath))
+            {
+                tag = "pid" + Environment.ProcessId.ToString(CultureInfo.InvariantCulture);
+                commandPath = Path.Combine(Dir, tag + ".cmd");
+                if (!File.Exists(commandPath))
+                    return;
+            }
+
+            string[] lines;
+            try
+            {
+                lines = File.ReadAllLines(commandPath);
+                File.Delete(commandPath);
+            }
+            catch
+            {
+                return; // still being written; next poll
+            }
+
+            var output = new StringBuilder();
+            foreach (var raw in lines)
+            {
+                var line = raw.Trim();
+                if (line.Length == 0)
+                    continue;
+
+                output.Append("> ").AppendLine(line);
+                try
+                {
+                    Execute(line, output);
+                }
+                catch (Exception ex)
+                {
+                    output.Append("ERR ").AppendLine(ex.Message);
+                }
+            }
+
+            var outPath = Path.Combine(Dir, tag + ".out");
+            var tmpPath = outPath + ".tmp";
+            File.WriteAllText(tmpPath, output.ToString());
+            File.Move(tmpPath, outPath, overwrite: true);
+        }
+        catch (Exception ex)
+        {
+            HookGuard.Report("TestHarness.Tick", ex);
+        }
+    }
+
+    private static string F(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+
+    private static T Safe<T>(Func<T> read, T fallback)
+    {
+        try { return read(); } catch { return fallback; }
+    }
+
+    private static void Execute(string line, StringBuilder output)
+    {
+        var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var hero = ModEntry.me;
+        var level = Safe(() => hero?._level, null);
+
+        switch (parts[0].ToLowerInvariant())
+        {
+            case "state":
+                WriteState(output, hero, level);
+                break;
+
+            case "mobs":
+                WriteMobs(output, level);
+                break;
+
+            case "boss":
+                WriteMobs(output, level, bossesOnly: true);
+                break;
+
+            case "perf":
+                if (parts.Length >= 2 && parts[1] == "start")
+                {
+                    var seconds = parts.Length >= 3 &&
+                                  double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var s)
+                        ? s
+                        : 8;
+                    output.AppendLine(SmoothnessProbe.Start(seconds));
+                }
+                else
+                {
+                    output.AppendLine(SmoothnessProbe.Report());
+                }
+                break;
+
+            case "silentkill":
+                output.AppendLine(MobSync.TestSilentHostKill(int.Parse(parts[1], CultureInfo.InvariantCulture)));
+                break;
+
+            case "strand":
+                output.AppendLine(MobSync.TestStrandClientMob(
+                    int.Parse(parts[1], CultureInfo.InvariantCulture),
+                    parts.Length > 2 && parts[2] == "zero"));
+                break;
+
+            case "hitmob":
+                output.AppendLine(MobSync.TestClientHit(
+                    int.Parse(parts[1], CultureInfo.InvariantCulture),
+                    parts.Length > 2 ? int.Parse(parts[2], CultureInfo.InvariantCulture) : 100));
+                break;
+
+            case "cineguard":
+                output.AppendLine("OK " + DeadCellsMultiplayerMod.Interaction.InteractionSync.DescribeCineGuard());
+                break;
+
+            case "mobfix":
+                output.AppendLine("OK " + MobSync.DescribeStrandedForDiagnostics());
+                break;
+
+            case "doors":
+                WriteDoors(output, level);
+                break;
+
+            case "inter":
+                WriteInteractives(output, level);
+                break;
+
+            case "tp":
+            {
+                if (hero == null) { output.AppendLine("ERR no hero"); break; }
+                var cx = int.Parse(parts[1], CultureInfo.InvariantCulture);
+                var cy = int.Parse(parts[2], CultureInfo.InvariantCulture);
+                hero.cancelVelocities();
+                hero.setPosCase(cx, cy, 0.5, 1.0);
+                output.AppendLine($"OK hero at {hero.cx}:{hero.cy}");
+                break;
+            }
+
+            case "immortal":
+                MultiplayerSettingsStorage.DebugPlayerImmortal = parts.Length > 1 && parts[1] == "on";
+                output.AppendLine($"OK immortal={(MultiplayerSettingsStorage.DebugPlayerImmortal ? 1 : 0)}");
+                break;
+
+            case "heal":
+                if (hero == null) { output.AppendLine("ERR no hero"); break; }
+                hero.life = Safe(() => hero.maxLife, hero.life);
+                output.AppendLine($"OK life={hero.life}");
+                break;
+
+            case "unlockdoor":
+            {
+                // What a key does on the machine of the player holding it.
+                var door = FindAt<Door>(level, parts);
+                if (door == null) { output.AppendLine("ERR no door there"); break; }
+                door.locked = false;
+                output.AppendLine($"OK door {door.cx}:{door.cy} locked={(door.locked ? 1 : 0)}");
+                break;
+            }
+
+            case "unlockzdoor":
+            {
+                var door = FindAt<ZDoor>(level, parts);
+                if (door == null) { output.AppendLine("ERR no zdoor there"); break; }
+                door.lockZDoor = false;
+                output.AppendLine($"OK zdoor {door.cx}:{door.cy} lock={(door.lockZDoor ? 1 : 0)}");
+                break;
+            }
+
+            case "breakwall":
+            {
+                var wall = FindAt<BreakableWall>(level, parts);
+                if (wall == null) { output.AppendLine("ERR no wall there"); break; }
+                wall.life = 0;
+                wall.onDie();
+                output.AppendLine($"OK wall {wall.cx}:{wall.cy} broken={(Safe(() => wall.broken, false) ? 1 : 0)}");
+                break;
+            }
+
+            case "menu":
+                output.AppendLine(LobbySession.RunTestMenuCommand(
+                    parts.Length > 1 ? parts[1].ToLowerInvariant() : string.Empty,
+                    parts.Length > 2 ? parts[2] : null));
+                break;
+
+            case "killmob":
+            {
+                // The plainest possible death, on this machine only. On the host it is the
+                // authoritative kill; on a client it is a kill the host has not agreed to.
+                var id = int.Parse(parts[1], CultureInfo.InvariantCulture);
+                var mob = FindMobBySyncId(level, id);
+                if (mob == null) { output.AppendLine("ERR no such mob"); break; }
+                mob.life = 0;
+                mob.onDie();
+                output.AppendLine($"OK kill requested id={id}");
+                break;
+            }
+
+            case "seed":
+                output.AppendLine(LobbySession.SeedBetaSavesFromStableOnce());
+                break;
+
+            case "hurt":
+            {
+                if (hero == null) { output.AppendLine("ERR no hero"); break; }
+                var amount = parts.Length > 1 ? int.Parse(parts[1], CultureInfo.InvariantCulture) : 10;
+                hero.life = System.Math.Max(1, hero.life - amount);
+                hero.updateLifeBar();
+                output.AppendLine($"OK life={hero.life}/{hero.maxLife}");
+                break;
+            }
+
+            case "die":
+                // The game's own death entry point, which co-op turns into "downed".
+                if (hero == null) { output.AppendLine("ERR no hero"); break; }
+                MultiplayerSettingsStorage.DebugPlayerImmortal = false;
+                hero.life = 0;
+                hero.onDie();
+                output.AppendLine("OK died; " + ModEntry.TestDownedState());
+                break;
+
+            case "revive":
+                output.AppendLine(ModEntry.TestReviveNearest());
+                break;
+
+            case "dlc":
+                output.AppendLine(DeadCellsMultiplayerMod.AdvancedCoop.DlcMaskSync.Describe());
+                break;
+
+            case "dlcfake":
+                output.AppendLine(DeadCellsMultiplayerMod.AdvancedCoop.DlcMaskSync.TestReduceOwnMask(
+                    int.Parse(parts[1], CultureInfo.InvariantCulture)));
+                break;
+
+            case "downed":
+                output.AppendLine(ModEntry.TestDownedState());
+                break;
+
+            case "affect":
+            {
+                // affect <id> <seconds>: put a timed status effect on this hero (then e.g. "die" to
+                // be downed while it runs out). "affect" alone lists the active ones.
+                if (hero == null)
+                {
+                    output.AppendLine("ERR no hero");
+                    break;
+                }
+                if (parts.Length >= 3 &&
+                    int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var affectId) &&
+                    double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var affectSec))
+                {
+                    hero.setAffectS(affectId, affectSec, HaxeProxy.Runtime.Ref<double>.Null, null);
+                }
+                // hero.affects holds one list per effect id.
+                var affects = Safe(() => hero.affects, null);
+                var active = new StringBuilder();
+                var total = 0;
+                for (var i = 0; affects != null && i < affects.length; i++)
+                {
+                    if (affects.getDyn(i) is not dc.hl.types.ArrayObj perId || perId.length == 0)
+                        continue;
+                    total += perId.length;
+                    active.Append(' ').Append(i).Append('x').Append(perId.length);
+                }
+                output.Append("OK active=").Append(total).Append(active).AppendLine();
+                break;
+            }
+
+            case "exit":
+            {
+                // What pressing interact at a level exit does: stand there, then activate it.
+                if (hero == null) { output.AppendLine("ERR no hero"); break; }
+                var exit = FindAt<Exit>(level, parts);
+                if (exit == null) { output.AppendLine("ERR no exit there"); break; }
+                hero.cancelVelocities();
+                hero.setPosCase(exit.cx, exit.cy, 0.5, 1.0);
+                exit.onActivate(hero, false);
+                output.AppendLine($"OK exit {exit.cx}:{exit.cy} activated");
+                break;
+            }
+
+            case "traps":
+                WriteTraps(output, level);
+                break;
+
+            case "types":
+                WriteTypes(output, level);
+                break;
+
+            case "exits":
+            {
+                var rows = new List<string>();
+                foreach (var ex in DeadCellsMultiplayerMod.Tools.LevelEntityScan.OfType<Exit>(level))
+                {
+                    if (Safe(() => ex.destroyed, true))
+                        continue;
+                    rows.Add($"{ex.GetType().Name} cell={ex.cx}:{ex.cy} dest={Safe(() => ex.destLevel?.ToString(), "?")} name={Safe(() => ex.destName?.ToString(), "?")} locked={(Safe(() => ex.locked, false) ? 1 : 0)}");
+                }
+                output.Append("count=").Append(rows.Count).AppendLine();
+                foreach (var row in rows)
+                    output.AppendLine(row);
+                break;
+            }
+
+            case "find":
+                WriteFind(output, level, parts.Length > 1 ? parts[1] : string.Empty);
+                break;
+
+            default:
+                output.AppendLine("ERR unknown command");
+                break;
+        }
+    }
+
+    private static Mob? FindMobBySyncId(Level? level, int syncId)
+    {
+        var entities = level?.entities;
+        if (entities == null)
+            return null;
+
+        for (var i = 0; i < entities.length; i++)
+        {
+            if (entities.getDyn(i) is Mob mob &&
+                !Safe(() => mob.destroyed, true) &&
+                MobSync.GetSyncIdForDiagnostics(mob) == syncId)
+            {
+                return mob;
+            }
+        }
+
+        return null;
+    }
+
+    private static void WriteTraps(StringBuilder output, Level? level)
+    {
+        var entities = level?.entities;
+        if (entities == null) { output.AppendLine("ERR no level"); return; }
+
+        var rows = new List<string>();
+        for (var i = 0; i < entities.length; i++)
+        {
+            if (entities.getDyn(i) is not dc.en.LevelTrap trap || Safe(() => trap.destroyed, true))
+                continue;
+
+            var state = trap switch
+            {
+                dc.en.ltrap.UnstablePF pf => $"ready={(Safe(() => pf.ready, false) ? 1 : 0)}",
+                dc.en.ltrap.UnstableGround g => $"ready={(Safe(() => g.ready, false) ? 1 : 0)}",
+                dc.en.ltrap.FlipPF f => $"closed={(Safe(() => f.closed, false) ? 1 : 0)}",
+                dc.en.ltrap.TriggeredPF t => $"open={(Safe(() => t.isOpen, false) ? 1 : 0)}",
+                dc.en.ltrap.TriggerTrap t => $"triggered={(Safe(() => t.triggered, false) ? 1 : 0)}",
+                dc.en.ltrap.Pulley p => $"triggered={(Safe(() => p.triggered, false) ? 1 : 0)}",
+                dc.en.ltrap.RotatingBall b => "ang=" + F(Safe(() => b.ang, double.NaN)) +
+                    " off=" + F(Safe(() => b.angOffset, double.NaN)) +
+                    " spd=" + F(Safe(() => b.speed, double.NaN)) +
+                    " sg=" + Safe(() => b.syncGroup, -1) +
+                    " seen=" + F(Safe(() => System.Math.Atan2(b.ball.y, b.ball.x), double.NaN)) +
+                    " bx=" + F(Safe(() => b.ball.x, double.NaN)) + " by=" + F(Safe(() => b.ball.y, double.NaN)),
+                dc.en.ltrap.RotatingAxes a => "ang=" + F(Safe(() => a.ang, double.NaN)) +
+                    " off=" + F(Safe(() => a.angOffset, double.NaN)) +
+                    " spd=" + F(Safe(() => a.speed, double.NaN)) +
+                    " sg=" + Safe(() => a.syncGroup, -1) +
+                    " seen=" + F(Safe(() => System.Math.Atan2(a.axe0.y, a.axe0.x), double.NaN)),
+                _ => string.Empty
+            };
+            rows.Add($"trap type={trap.GetType().Name} cell={trap.cx:0000}:{trap.cy:0000} {state}");
+        }
+
+        rows.Sort(StringComparer.Ordinal);
+        output.Append("count=").Append(rows.Count)
+            .Append(" ftime=").Append(F(Safe(() => level!.game.ftime, double.NaN)))
+            .Append(" utcMs=").Append(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()).AppendLine();
+        foreach (var row in rows)
+            output.AppendLine(row);
+    }
+
+    private static void WriteTypes(StringBuilder output, Level? level)
+    {
+        var entities = level?.entities;
+        if (entities == null) { output.AppendLine("ERR no level"); return; }
+
+        var counts = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        for (var i = 0; i < entities.length; i++)
+        {
+            if (entities.getDyn(i) is not Entity entity || Safe(() => entity.destroyed, true))
+                continue;
+            var name = entity.GetType().Name;
+            counts[name] = counts.TryGetValue(name, out var c) ? c + 1 : 1;
+        }
+
+        foreach (var pair in counts)
+            output.Append(pair.Key).Append('=').Append(pair.Value).Append(' ');
+        output.AppendLine();
+    }
+
+    private static void WriteFind(StringBuilder output, Level? level, string needle)
+    {
+        var entities = level?.entities;
+        if (entities == null) { output.AppendLine("ERR no level"); return; }
+
+        var rows = new List<string>();
+        for (var i = 0; i < entities.length; i++)
+        {
+            if (entities.getDyn(i) is not Entity entity || Safe(() => entity.destroyed, true))
+                continue;
+            var name = entity.GetType().Name;
+            if (name.Contains(needle, StringComparison.OrdinalIgnoreCase))
+                rows.Add($"{name} cell={entity.cx:0000}:{entity.cy:0000}");
+        }
+
+        rows.Sort(StringComparer.Ordinal);
+        output.Append("count=").Append(rows.Count).AppendLine();
+        foreach (var row in rows)
+            output.AppendLine(row);
+    }
+
+    private static T? FindAt<T>(Level? level, string[] parts) where T : Entity
+    {
+        if (level?.entities == null || parts.Length < 3)
+            return null;
+
+        var cx = int.Parse(parts[1], CultureInfo.InvariantCulture);
+        var cy = int.Parse(parts[2], CultureInfo.InvariantCulture);
+        var entities = level.entities;
+        for (var i = 0; i < entities.length; i++)
+        {
+            if (entities.getDyn(i) is T candidate &&
+                !Safe(() => candidate.destroyed, true) &&
+                candidate.cx == cx && candidate.cy == cy)
+            {
+                return candidate;
+            }
+        }
+
+        return null;
+    }
+
+    private static void WriteState(StringBuilder output, Hero? hero, Level? level)
+    {
+        var game = Safe(() => dc.pr.Game.Class.ME, null);
+        var cine = Safe(() => game?.curCine, null);
+        var cineName = cine != null && !Safe(() => cine.destroyed, true) ? cine.GetType().Name : "-";
+        var levelId = Safe(() => level?.map?.id?.ToString(), null) ?? "-";
+        var isSub = Safe(() => level != null && level.isSubLevel, false);
+        var net = LobbySession.NetRef;
+
+        output.Append("role=").Append(LobbySession.CurrentRole)
+            .Append(" netAlive=").Append(net != null && net.IsAlive ? 1 : 0)
+            .Append(" level=").Append(levelId)
+            .Append(" sub=").Append(isSub ? 1 : 0)
+            .Append(" cine=").Append(cineName);
+
+        if (hero != null)
+        {
+            output.Append(" hero=").Append(Safe(() => hero.cx, -1)).Append(':').Append(Safe(() => hero.cy, -1))
+                .Append(" life=").Append(Safe(() => hero.life, -1)).Append('/').Append(Safe(() => hero.maxLife, -1))
+                .Append(" downed=").Append(ModEntry.IsLocalPlayerDowned() ? 1 : 0);
+        }
+
+        output.Append(" build=").Append(BuildInfo.Version)
+            .Append(" immortal=").Append(MultiplayerSettingsStorage.DebugPlayerImmortal ? 1 : 0)
+            .Append(' ').Append(MobSync.DescribeRegistryForDiagnostics());
+
+        var remotes = 0;
+        for (var i = 0; i < ModEntry.clients.Length; i++)
+        {
+            var remote = ModEntry.clients[i];
+            if (remote == null || Safe(() => remote.destroyed, true))
+                continue;
+            remotes++;
+            output.Append(" remote").Append(i).Append('=')
+                .Append(Safe(() => remote.cx, -1)).Append(':').Append(Safe(() => remote.cy, -1));
+        }
+
+        output.Append(" remotes=").Append(remotes).AppendLine();
+    }
+
+    private static void WriteMobs(StringBuilder output, Level? level, bool bossesOnly = false)
+    {
+        var entities = level?.entities;
+        if (entities == null) { output.AppendLine("ERR no level"); return; }
+
+        var rows = new List<string>();
+        for (var i = 0; i < entities.length; i++)
+        {
+            if (entities.getDyn(i) is not Mob mob || Safe(() => mob.destroyed, true))
+                continue;
+            if (bossesOnly && !BossSyncHelpers.IsBossMob(mob))
+                continue;
+
+            var type = Safe(() => mob.type?.ToString(), null) ?? mob.GetType().Name;
+            if (bossesOnly)
+            {
+                rows.Add(string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"id={MobSync.GetSyncIdForDiagnostics(mob)} type={type} life={Safe(() => mob.life, -1)}/{Safe(() => mob.maxLife, -1)} {DeadCellsMultiplayerMod.Mobs.Bosses.BossStateSync.DescribeForDiagnostics(mob)} aiLocked={(Safe(() => mob.aiLocked(), false) ? 1 : 0)} cell={Safe(() => mob.cx, 0)}:{Safe(() => mob.cy, 0)} anim={Safe(() => mob.spr?.groupName?.ToString(), "?")}"));
+                continue;
+            }
+            var x = Safe(() => (mob.cx + mob.xr) * 24.0, 0.0);
+            var y = Safe(() => (mob.cy + mob.yr) * 24.0, 0.0);
+            rows.Add(string.Create(
+                CultureInfo.InvariantCulture,
+                $"id={MobSync.GetSyncIdForDiagnostics(mob)} type={type} px={F(x)} py={F(y)} life={Safe(() => mob.life, -1)} elite={(Safe(() => mob.elite, false) ? 1 : 0)} boss={(BossSyncHelpers.IsBossMob(mob) ? 1 : 0)} aiLocked={(Safe(() => mob.aiLocked(), false) ? 1 : 0)} localAuth={(MobSync.IsClientLocalAuthorityForDiagnostics(mob) ? 1 : 0)}"));
+        }
+
+        rows.Sort(StringComparer.Ordinal);
+        output.Append("count=").Append(rows.Count).AppendLine();
+        foreach (var row in rows)
+            output.AppendLine(row);
+    }
+
+    private static void WriteDoors(StringBuilder output, Level? level)
+    {
+        var entities = level?.entities;
+        if (entities == null) { output.AppendLine("ERR no level"); return; }
+
+        var rows = new List<string>();
+        for (var i = 0; i < entities.length; i++)
+        {
+            if (entities.getDyn(i) is not Door door || Safe(() => door.destroyed, true))
+                continue;
+
+            rows.Add(string.Create(
+                CultureInfo.InvariantCulture,
+                $"door type={door.GetType().Name} cell={door.cx:0000}:{door.cy:0000} locked={(Safe(() => door.locked, false) ? 1 : 0)} closed={(Safe(() => door._closed, false) ? 1 : 0)} broken={(Safe(() => door.broken, false) ? 1 : 0)}"));
+        }
+
+        rows.Sort(StringComparer.Ordinal);
+        output.Append("count=").Append(rows.Count).AppendLine();
+        foreach (var row in rows)
+            output.AppendLine(row);
+    }
+
+    private static void WriteInteractives(StringBuilder output, Level? level)
+    {
+        var entities = level?.entities;
+        if (entities == null) { output.AppendLine("ERR no level"); return; }
+
+        var rows = new List<string>();
+        for (var i = 0; i < entities.length; i++)
+        {
+            var entity = entities.getDyn(i);
+            switch (entity)
+            {
+                case HiddenTrigger trigger when !Safe(() => trigger.destroyed, true):
+                    rows.Add($"trigger id={Safe(() => trigger.genericEventId?.ToString(), null) ?? "-"} cell={trigger.cx:0000}:{trigger.cy:0000} used={(Safe(() => trigger.used, false) ? 1 : 0)}");
+                    break;
+
+                case ZDoor zDoor when !Safe(() => zDoor.destroyed, true):
+                    rows.Add($"zdoor type={zDoor.GetType().Name} cell={zDoor.cx:0000}:{zDoor.cy:0000} lock={(Safe(() => zDoor.lockZDoor, false) ? 1 : 0)}");
+                    break;
+
+                case BreakableWall wall when !Safe(() => wall.destroyed, true):
+                    rows.Add($"wall cell={wall.cx:0000}:{wall.cy:0000} broken={(Safe(() => wall.broken, false) ? 1 : 0)}");
+                    break;
+
+                case Entity other when !Safe(() => other.destroyed, true):
+                {
+                    var name = other.GetType().Name;
+                    if (name.Contains("Exit", StringComparison.Ordinal) ||
+                        name.Contains("Teleport", StringComparison.Ordinal) ||
+                        name.Contains("Portal", StringComparison.Ordinal))
+                    {
+                        rows.Add($"exit type={name} cell={other.cx:0000}:{other.cy:0000}");
+                    }
+                    break;
+                }
+            }
+        }
+
+        rows.Sort(StringComparer.Ordinal);
+        output.Append("count=").Append(rows.Count).AppendLine();
+        foreach (var row in rows)
+            output.AppendLine(row);
+    }
+}

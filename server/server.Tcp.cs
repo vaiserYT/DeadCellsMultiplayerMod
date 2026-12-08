@@ -299,7 +299,7 @@ public sealed partial class NetNode
             var processTask = ProcessIncomingLinesLoop(incomingLines.Reader, senderId, sender, recvCts, recvCt);
             var handshakeTask = sender == null
                 ? Task.CompletedTask
-                : EnforceTcpHandshakeTimeoutAsync(sender, recvCts, recvCt);
+                : EnforceTcpHandshakeTimeoutAsync(sender, recvCts, readTask, recvCt);
             await Task.WhenAll(readTask, processTask, handshakeTask).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (recvCt.IsCancellationRequested) { }
@@ -327,6 +327,39 @@ public sealed partial class NetNode
         var buf = new byte[4096];
         var sb = new StringBuilder();
 
+        // Test switch (DCCM_NET_SIM), off in normal play: carry every received line the way an
+        // internet connection over Steam would have - delayed, jittered, lossy on the unreliable
+        // channel - instead of the instant, perfect delivery loopback gives.
+        DeadCellsMultiplayerMod.Tools.NetConditionSimulator.Link? simulatedLink = null;
+        if (DeadCellsMultiplayerMod.Tools.NetConditionSimulator.Enabled)
+        {
+            var link = new DeadCellsMultiplayerMod.Tools.NetConditionSimulator.Link(
+                _role == NetRole.Host ? $"host<-client{senderId}" : "client<-host");
+            simulatedLink = link;
+            _log.Warning(
+                "[NetSim] ACTIVE on this connection: {Conditions}",
+                DeadCellsMultiplayerMod.Tools.NetConditionSimulator.Describe());
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await link.PumpAsync(
+                        async deliveredLine =>
+                        {
+                            if (TryHandleFastPathLine(deliveredLine, senderId))
+                                return;
+                            await writer.WriteAsync(deliveredLine, ct).ConfigureAwait(false);
+                        },
+                        ct).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // The connection ended; nothing left to deliver.
+                }
+            });
+        }
+
         try
         {
             while (!ct.IsCancellationRequested)
@@ -343,6 +376,12 @@ public sealed partial class NetNode
                 {
                     if (line.Length == 0)
                         continue;
+
+                    if (simulatedLink != null)
+                    {
+                        simulatedLink.Enqueue(line);
+                        continue;
+                    }
 
                     // Resolve fast-path lines here rather than after the ordered channel. Mob
                     // traffic needs no game thread, and a control line waiting on a full
