@@ -309,6 +309,16 @@ internal static class TestHarness
                 break;
             }
 
+            case "openrunic":
+            {
+                // What striking a rune door with the right rune does on that player's machine.
+                var door = FindAt<RunicZDoor>(level, parts);
+                if (door == null) { output.AppendLine("ERR no rune door there"); break; }
+                door.open();
+                output.AppendLine($"OK rune door {door.cx}:{door.cy} open={(door.isOpen ? 1 : 0)}");
+                break;
+            }
+
             case "breakwall":
             {
                 var wall = FindAt<BreakableWall>(level, parts);
@@ -419,6 +429,16 @@ internal static class TestHarness
                 break;
             }
 
+            case "goalone":
+            {
+                // goalone <LevelId>: leave for a level without asking anybody, to test a player who
+                // loads ahead of the host.
+                if (parts.Length < 2) { output.AppendLine("ERR no level id"); break; }
+                dc.cine.LevelTransition.Class.@goto(parts[1].AsHaxeString());
+                output.AppendLine($"OK leaving for {parts[1]}");
+                break;
+            }
+
             case "exit":
             {
                 // What pressing interact at a level exit does: stand there, then activate it.
@@ -431,6 +451,47 @@ internal static class TestHarness
                 output.AppendLine($"OK exit {exit.cx}:{exit.cy} activated");
                 break;
             }
+
+            case "gates":
+            {
+                // What the transition room's two gates check: own cells/blueprints, own mutations.
+                if (hero == null) { output.AppendLine("ERR no hero"); break; }
+                var perks = "-";
+                foreach (var pm in DeadCellsMultiplayerMod.Tools.LevelEntityScan.OfType<dc.en.inter.npc.PerkMaster>(level))
+                    perks = Safe(() => pm.getAvailablePerks(), -1).ToString(CultureInfo.InvariantCulture);
+                output.Append("OK cells=").Append(Safe(() => hero.cells, -1))
+                    .Append(" blueprints=").Append(Safe(() => hero.blueprints?.length ?? -1, -1))
+                    .Append(" mutationsLeft=").Append(perks);
+                foreach (var d in DeadCellsMultiplayerMod.Tools.LevelEntityScan.OfType<dc.en.inter.door.TriggeredDoor>(level))
+                    output.Append(" gate").Append(d.cx).Append('=').Append(Safe(() => d._closed, true) ? "shut" : "open");
+                output.AppendLine();
+                break;
+            }
+
+            case "cells":
+            {
+                // cells <n>: this player now carries n cells.
+                if (hero == null) { output.AppendLine("ERR no hero"); break; }
+                var want = int.Parse(parts[1], CultureInfo.InvariantCulture);
+                var delta = want - hero.cells;
+                if (delta > 0) hero.addCells(delta, HaxeProxy.Runtime.Ref<bool>.Null);
+                else if (delta < 0) hero.substractCells(-delta, HaxeProxy.Runtime.Ref<bool>.Null);
+                output.AppendLine($"OK cells={hero.cells}");
+                break;
+            }
+
+            case "perk":
+            {
+                // perk <id>: this player picks a mutation.
+                if (hero == null) { output.AppendLine("ERR no hero"); break; }
+                hero.applyItemPickEffect(hero, new dc.tool.InventItem(new dc.tool.InventItemKind.Perk(parts[1].AsHaxeString())));
+                output.AppendLine("OK perk " + parts[1]);
+                break;
+            }
+
+            case "exitui":
+                output.AppendLine(DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit.LevelExitSync.DescribeDoorVisuals());
+                break;
 
             case "traps":
                 WriteTraps(output, level);
@@ -760,7 +821,7 @@ internal static class TestHarness
                     break;
 
                 case ZDoor zDoor when !Safe(() => zDoor.destroyed, true):
-                    rows.Add($"zdoor type={zDoor.GetType().Name} cell={zDoor.cx:0000}:{zDoor.cy:0000} lock={(Safe(() => zDoor.lockZDoor, false) ? 1 : 0)}");
+                    rows.Add($"zdoor type={zDoor.GetType().Name} cell={zDoor.cx:0000}:{zDoor.cy:0000} lock={(Safe(() => zDoor.lockZDoor, false) ? 1 : 0)} open={(zDoor is RunicZDoor runic ? (Safe(() => runic.isOpen, false) ? "1" : "0") : "-")}");
                     break;
 
                 case BreakableWall wall when !Safe(() => wall.destroyed, true):

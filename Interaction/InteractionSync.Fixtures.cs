@@ -108,6 +108,7 @@ public partial class InteractionSync
 
         try
         {
+            RequestWorldChanges(level, net);
             EnsureFixtureCache(level);
             string? levelKey = null;
             for (var i = 0; i < _fixtureZDoors.Count; i++)
@@ -131,7 +132,9 @@ public partial class InteractionSync
                     continue;
 
                 levelKey ??= GetFixtureLevelKey();
-                net.SendInterFixture(FixtureKindZDoor, door.cx, door.cy, cameOpen ? "open" : "unlock", levelKey);
+                var action = cameOpen ? "open" : "unlock";
+                RecordWorldChange(FixtureKindZDoor, door.cx, door.cy, action, levelKey);
+                net.SendInterFixture(FixtureKindZDoor, door.cx, door.cy, action, levelKey);
             }
         }
         catch (Exception ex)
@@ -158,7 +161,9 @@ public partial class InteractionSync
             if (!ReferenceEquals(self._level, ModEntry.me?._level))
                 return;
 
-            net!.SendInterFixture(FixtureKindWall, self.cx, self.cy, "break", GetFixtureLevelKey());
+            var levelKey = GetFixtureLevelKey();
+            RecordWorldChange(FixtureKindWall, self.cx, self.cy, "break", levelKey);
+            net!.SendInterFixture(FixtureKindWall, self.cx, self.cy, "break", levelKey);
         }
         catch (Exception ex)
         {
@@ -182,6 +187,15 @@ public partial class InteractionSync
             {
                 if (ev.UserId == localId)
                     continue;
+                if (ev.Kind == FixtureKindSync)
+                {
+                    AnswerWorldChangeRequest(ev.LevelId);
+                    continue;
+                }
+
+                // Remembered whatever level it is for: this player may get there later, or may be
+                // the only one left who can tell the next arrival.
+                RecordWorldChange(ev.Kind, ev.Cx, ev.Cy, ev.Action, ev.LevelId);
                 if (!string.Equals(ev.LevelId, levelKey, StringComparison.Ordinal))
                     continue;
 

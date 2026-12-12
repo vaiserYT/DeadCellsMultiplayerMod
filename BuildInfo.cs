@@ -76,6 +76,10 @@ internal static class BuildInfo
     //     "kb|" mob events, timed shooters follow the host's phase ("ts:"), carnivorous plants
     //     share their bite, and bridge levers, secret levers and purple elevator buttons ("btn")
     //     act for both players. A protocol 25 peer would ignore all of these.
+    //   * Protocol 27: LSEED carries the host's generation seed and run seed, and secret rooms are
+    //     keyed by their parent level. The host announces players who left ("LEFT|"), and lasting
+    //     world changes are replayed on request (INTERFIX "sync"). A protocol 26 peer would build
+    //     some levels from its own seed and reject every enemy update in them.
     // These change how peers interpret the same exchange, so cross-version pairing is rejected.
-    public const int NetworkProtocolVersion = 26;
+    public const int NetworkProtocolVersion = 27;
 }

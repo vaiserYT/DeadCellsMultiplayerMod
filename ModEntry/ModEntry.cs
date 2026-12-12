@@ -606,6 +606,7 @@ namespace DeadCellsMultiplayerMod
             Hook__LevelStruct.get += Hook__LevelStruct_get;
             Hook_LevelGen.generateGraph += Hook_LevelGen_generateGraph;
             Hook_LevelGen.generate += Hook_LevelGen_generate;
+            Hook_Game.genSecretLevel += Hook_Game_genSecretLevel;
             Hook_Boot.update += hook_boot_update;
             Hook_Game.pause += Hook_Game_pause;
             Hook_Hero.kill += Hook_Hero_kill;
@@ -1154,9 +1155,10 @@ namespace DeadCellsMultiplayerMod
             var net = _net;
             Logger.Information("[NetMod] _LevelStruct.get hook role={Role} level={LevelId}", _netRole, levelId);
             SendLevel(levelId);
+            var syncKey = LevelSyncKey(levelId);
 
             if (_netRole == NetRole.Host)
-                GameDataSync.SendLevelSeed(levelId, rng, net);
+                GameDataSync.SendLevelSeed(syncKey, rng, CurrentGenerationSeeds(), net);
             else if (_netRole == NetRole.Client)
             {
                 GameDataSync.TryApplyRemoteSerializerSync();
@@ -1164,14 +1166,21 @@ namespace DeadCellsMultiplayerMod
                 // Level RNG is host-authoritative. Applying it "if already cached" was not enough
                 // over real Steam/IP latency: a client could enter the generator a frame before the
                 // seed packet and permanently diverge even though the later run seed matched.
-                const int levelSeedSyncWaitMs = 15000;
-                if (!GameDataSync.TryWaitApplyRemoteLevelSeed(levelId, rng, levelSeedSyncWaitMs))
+                //
+                // The wait covers a host on a much slower PC. It ends the moment the seed is
+                // there, so it only costs time when the alternative is leaving the session.
+                // The generation hook may already have waited in vain for this very level.
+                var levelSeedSyncWaitMs = string.Equals(_levelWithoutSeed, syncKey, StringComparison.Ordinal) ? 0 : HostLevelWaitMs;
+                _levelWithoutSeed = string.Empty;
+                if (!GameDataSync.TryWaitApplyRemoteLevelSeed(syncKey, rng, levelSeedSyncWaitMs))
                 {
+                    _levelWithoutSeed = syncKey;
                     Logger.Error(
                         "[NetMod][LevelSync] authoritative level seed for {LevelId} was not received within {Timeout}ms",
-                        levelId,
-                        levelSeedSyncWaitMs);
-                    LobbySession.AbortClientWorldSync($"level seed timeout: {levelId}");
+                        syncKey,
+                        HostLevelWaitMs);
+                    if (_secretLevelParentId.Length == 0)
+                        LobbySession.AbortClientWorldSync($"level seed timeout: {levelId}");
                 }
             }
 
@@ -1186,6 +1195,9 @@ namespace DeadCellsMultiplayerMod
             return result!;
         }
 
+        /// <summary>Client: the level whose host seed never came.</summary>
+        private string _levelWithoutSeed = string.Empty;
+
         private RoomNode Hook_LevelGen_generateGraph(Hook_LevelGen.orig_generateGraph orig,
         LevelGen self,
         User user,
@@ -1195,6 +1207,7 @@ namespace DeadCellsMultiplayerMod
             var graphLevelId = l?.id?.ToString() ?? levelId ?? string.Empty;
             Logger.Information("[NetMod] LevelGen.generateGraph hook role={Role} level={LevelId}", _netRole, graphLevelId);
 
+            var syncKey = LevelSyncKey(graphLevelId);
             var root = orig(self, user, l, rng);
             var graph = root?.@struct;
             if (graph == null &&
@@ -1209,7 +1222,7 @@ namespace DeadCellsMultiplayerMod
 
             if (_netRole == NetRole.Host)
             {
-                GameDataSync.SendLevelGraph(graphLevelId, root, graph, rng, _net);
+                GameDataSync.SendLevelGraph(syncKey, root, graph, rng, _net);
                 var activeUser = user ?? game?.user ?? dc.Main.Class.ME?.user;
                 if (activeUser != null)
                 {
@@ -1225,12 +1238,17 @@ namespace DeadCellsMultiplayerMod
                 // layout, so it is sized for real online conditions (host still generating, a
                 // 1MB payload crossing a slow link) rather than for localhost. Waiting here shows
                 // the normal loading screen; failing here silently produces a different map.
-                const int graphSyncWaitMs = 25000;
-                if (GameDataSync.TryApplyRemoteLevelGraph(graphLevelId, graph, rng, graphSyncWaitMs, out var remoteRoot, out var reason))
+                // Without the seed the session is already being left, so there is nothing to wait for.
+                var graphSyncWaitMs = string.Equals(_levelWithoutSeed, syncKey, StringComparison.Ordinal) ? 0 : HostLevelWaitMs;
+                if (GameDataSync.TryApplyRemoteLevelGraph(syncKey, graph, rng, graphSyncWaitMs, out var remoteRoot, out var reason))
                 {
                     Logger.Information("[NetMod][LevelSync] Applied remote level graph+rand for {LevelId}", graphLevelId);
                     if (remoteRoot != null)
                         root = remoteRoot;
+                }
+                else if (_secretLevelParentId.Length != 0)
+                {
+                    Logger.Warning("[NetMod][LevelSync] the host has no secret room here ({Level}); keeping a local one", syncKey);
                 }
                 else
                 {

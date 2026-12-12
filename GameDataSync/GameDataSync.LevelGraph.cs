@@ -23,7 +23,7 @@ namespace DeadCellsMultiplayerMod
         private static readonly Dictionary<string, long> _lastAppliedLevelGraphSequenceByLevelId = new(StringComparer.Ordinal);
         private const int MaxRemoteLevelGraphPayloadChars = 1_000_000;
         private const int MaxRemoteLevelGraphNodes = 4096;
-        private const int MaxCachedRemoteLevelGraphs = 8;
+        private const int MaxCachedRemoteLevelGraphs = PortableCore.LevelHistory.Limit;
 
         private sealed class LevelGraphSync
         {
@@ -131,7 +131,7 @@ namespace DeadCellsMultiplayerMod
                         }
 
                         if (_lastReceivedLevelGraphSequenceByLevelId.TryGetValue(graph.LevelId, out var lastSeq) &&
-                            graph.Seq <= lastSeq)
+                            PortableCore.LevelHistory.IsStale(graph.Seq, lastSeq, _remoteLevelGraphs.ContainsKey(graph.LevelId)))
                         {
                             _log?.Debug(
                                 "[NetMod] Ignored stale level graph seq={Seq} last={Last} level={LevelId}",

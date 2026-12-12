@@ -39,8 +39,14 @@ internal static class MainThreadPump
     private const int MainThreadQueueMaxActionsPerPump = 64;
     private const double MainThreadQueueBudgetMs = 4.0;
 
+    // Must hold everything that arrives while the game thread loads a level. The receive loops wait
+    // when it is full, and the game thread can itself be waiting for a level layout that is still
+    // unread behind that wait: with 2048 entries (about 8 s of traffic) a joiner who loaded faster
+    // than the host was dropped from the session.
+    private const int NetworkQueueCapacity = 65536;
+
     private static readonly Channel<Action> _networkMainThreadQueue = Channel.CreateBounded<Action>(
-        new BoundedChannelOptions(2048)
+        new BoundedChannelOptions(NetworkQueueCapacity)
         {
             SingleReader = true,
             SingleWriter = false,

@@ -47,7 +47,11 @@ public sealed partial class NetNode
         // spawning a second process that frequently cannot initialize Steam and returns an empty
         // startup event. Keep the isolated worker as a fallback for installations where in-process
         // lobby/P2P access is unavailable.
-        if (SteamP2PInProcessBridge.TryStartHost(
+        if (DeadCellsMultiplayerMod.Tools.LoopbackSteamBridge.Enabled)
+        {
+            bridge = new DeadCellsMultiplayerMod.Tools.LoopbackSteamBridge(NetRole.Host);
+        }
+        else if (SteamP2PInProcessBridge.TryStartHost(
                 _steamHostPort,
                 hostIp,
                 _steamLobbyVisibility,
@@ -133,7 +137,11 @@ public sealed partial class NetNode
         ISteamP2PBridge? bridge = null;
         var error = string.Empty;
 
-        if (SteamP2PInProcessBridge.TryStartClient(_steamHostId, out var inProcessBridge, out var inProcessError))
+        if (DeadCellsMultiplayerMod.Tools.LoopbackSteamBridge.Enabled)
+        {
+            bridge = new DeadCellsMultiplayerMod.Tools.LoopbackSteamBridge(NetRole.Client);
+        }
+        else if (SteamP2PInProcessBridge.TryStartClient(_steamHostId, out var inProcessBridge, out var inProcessError))
         {
             bridge = inProcessBridge;
         }
@@ -380,8 +388,17 @@ public sealed partial class NetNode
         var expectedChannel = _role == NetRole.Host ? SteamP2PChannelClientToHost : SteamP2PChannelHostToClient;
         var drained = new List<(string Payload, int SenderId, SteamClientConnection? Connection)>();
 
+        var lastPassTicks = Stopwatch.GetTimestamp();
+        var listeningSinceTicks = lastPassTicks;
         while (!ct.IsCancellationRequested && !_disposed)
         {
+            // Silence only counts while this loop was actually listening. Handing lines to a game
+            // thread that is loading a level can hold the loop for a long time.
+            var passTicks = Stopwatch.GetTimestamp();
+            if (Stopwatch.GetElapsedTime(lastPassTicks, passTicks).TotalSeconds > 2.0)
+                listeningSinceTicks = passTicks;
+            lastPassTicks = passTicks;
+
             var hasPacket = false;
 
             // Drain everything Steam currently holds BEFORE any main-thread hand-off. Reading and
@@ -508,6 +525,9 @@ public sealed partial class NetNode
             // Keep-alive is owned by SteamKeepAliveLoop; sending it from here as well would make
             // heartbeat delivery depend on this loop's main-thread hand-off again.
 
+            if (_role == NetRole.Host)
+                DropSilentSteamClients(listeningSinceTicks);
+
             if (_role == NetRole.Client && !hasPacket && _hasRemote)
             {
                 var now = Stopwatch.GetTimestamp();
@@ -537,6 +557,62 @@ public sealed partial class NetNode
             if (!hasPacket)
                 await Task.Delay(8, ct).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Host: let go of a client that has gone silent. Steam's own failure callback is not certain
+    /// to come, and until it does a crashed player still counts as someone to wait for at every
+    /// exit. Clients send a heartbeat every few seconds from a thread of its own, also while they
+    /// load, so this much silence means the game is gone.
+    /// </summary>
+    private void DropSilentSteamClients(long listeningSinceTicks)
+    {
+        List<SteamClientConnection>? silent = null;
+        lock (_clientsLock)
+        {
+            foreach (var client in _steamClients.Values)
+            {
+                var since = Math.Max(client.LastPacketReceivedTicks, listeningSinceTicks);
+                if (Stopwatch.GetElapsedTime(since).TotalSeconds >= SteamReceiveTimeoutSeconds)
+                    (silent ??= new()).Add(client);
+            }
+        }
+
+        if (silent == null)
+            return;
+        foreach (var client in silent)
+        {
+            if (!client.TryBeginTimeout())
+                continue;
+            _log.Warning(
+                "[NetNode][Steam] client {AssignedId} sent nothing for {Limit:F0}s - removing it from the session",
+                client.AssignedId,
+                SteamReceiveTimeoutSeconds);
+            MainThreadPump.EnqueueCriticalMainThreadCoalesced(
+                string.Create(CultureInfo.InvariantCulture, $"net:silent-host-client:{client.AssignedId}"),
+                () =>
+                {
+                    if (IsCurrentSteamClientConnection(client))
+                        CleanupHostSteamClient(client);
+                });
+        }
+    }
+
+    /// <summary>
+    /// Host: a HELLO from a player who was already playing means their game was restarted. The
+    /// Steam id is the same, so without this the new game inherited everything kept about the old
+    /// one: its movement was rejected as older than the last position, and the host never ran its
+    /// "player joined" steps.
+    /// </summary>
+    private SteamClientConnection RestartSteamPeer(SteamClientConnection previous)
+    {
+        _log.Information("[NetNode][Steam] client {AssignedId} reconnected; starting over with a clean state", previous.AssignedId);
+        if (IsCurrentSteamClientConnection(previous))
+        {
+            CleanupHostSteamClient(previous, closeSession: false);
+            ModEntry.Instance?.RemoveDepartedPlayer(previous.AssignedId);
+        }
+        return TryGetOrRegisterSteamClient(previous.SteamId, out var fresh) && fresh != null ? fresh : previous;
     }
 
     private void TrySendSteamKeepAlive()
@@ -755,8 +831,8 @@ public sealed partial class NetNode
 
     private async Task ProcessIncomingSteamPayloadAsync(
         string payload,
-        int senderId,
-        SteamClientConnection? senderConnection,
+        int connectionSenderId,
+        SteamClientConnection? connection,
         CancellationToken cancellationToken)
     {
         if (IsSupersededNetworkSession() || string.IsNullOrEmpty(payload))
@@ -775,7 +851,16 @@ public sealed partial class NetNode
                 continue;
 
             var lineCopy = line;
-            if (TryHandleFastPathLine(lineCopy, senderId))
+            var restarted = false;
+            if (connection != null)
+            {
+                if (line.StartsWith("HELLO", StringComparison.OrdinalIgnoreCase))
+                    restarted = connection.TakeHasPlayed();
+                else if (!line.StartsWith("PING", StringComparison.OrdinalIgnoreCase))
+                    connection.MarkPlayed();
+            }
+
+            if (TryHandleFastPathLine(lineCopy, connectionSenderId))
                 continue;
 
             Interlocked.Increment(ref _steamMainThreadDispatchBacklog);
@@ -791,6 +876,14 @@ public sealed partial class NetNode
 
                         try
                         {
+                            var senderConnection = connection;
+                            var senderId = connectionSenderId;
+                            if (restarted && senderConnection != null)
+                            {
+                                senderConnection = RestartSteamPeer(senderConnection);
+                                senderId = senderConnection.AssignedId;
+                            }
+
                             if (!HandleLine(lineCopy, senderId, out var forwardLine))
                             {
                                 if (_role == NetRole.Host && senderConnection != null)
@@ -843,7 +936,7 @@ public sealed partial class NetNode
         }
     }
 
-    private void CleanupHostSteamClient(SteamClientConnection sender)
+    private void CleanupHostSteamClient(SteamClientConnection sender, bool closeSession = true)
     {
         if (!IsCurrentNetworkSession())
             return;
@@ -858,8 +951,10 @@ public sealed partial class NetNode
             hasClients = _connectedClientCount > 0;
         }
 
-        _steamBridge?.TryClosePeer(sender.SteamId.m_SteamID);
+        if (closeSession)
+            _steamBridge?.TryClosePeer(sender.SteamId.m_SteamID);
         sender.Dispose();
+        AnnounceDepartedPlayer(sender.AssignedId, wasConnected && hasClients);
 
         if (sender.AssignedId >= 2)
         {

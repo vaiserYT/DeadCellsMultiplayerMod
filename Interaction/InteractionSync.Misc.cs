@@ -125,7 +125,9 @@ public partial class InteractionSync
             return;
         try
         {
-            net!.SendInterBreakableGround(x, y, GetCurrentInteractionLevelId());
+            var levelKey = GetCurrentInteractionLevelId();
+            RecordWorldChange(LedgerKindGround, x, y, "break", levelKey);
+            net!.SendInterBreakableGround(x, y, levelKey);
         }
         catch (Exception ex)
         {
@@ -334,6 +336,12 @@ public partial class InteractionSync
             _scratchAppliedBreakableGround.Clear();
             foreach (var ev in events)
             {
+                RecordWorldChange(
+                    LedgerKindGround,
+                    (int)System.Math.Round(ev.X),
+                    (int)System.Math.Round(ev.Y),
+                    "break",
+                    ev.LevelId);
                 if (!IsInteractionEventForCurrentLevel(ev.LevelId))
                     continue;
 

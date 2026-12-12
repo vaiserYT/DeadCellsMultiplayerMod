@@ -231,7 +231,9 @@ public partial class InteractionSync
             var net = LobbySession.NetRef;
             if (!IsNetReadyForSend(net) || !ReferenceEquals(button._level, ModEntry.me?._level))
                 return;
-            net!.SendInterFixture(FixtureKindButton, button.cx, button.cy, action, GetFixtureLevelKey());
+            var levelKey = GetFixtureLevelKey();
+            RecordWorldChange(FixtureKindButton, button.cx, button.cy, action, levelKey);
+            net!.SendInterFixture(FixtureKindButton, button.cx, button.cy, action, levelKey);
         }
         catch (Exception ex)
         {

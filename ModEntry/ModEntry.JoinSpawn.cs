@@ -53,6 +53,18 @@ namespace DeadCellsMultiplayerMod
                 _joinSpawnLevelId);
         }
 
+        /// <summary>
+        /// A player is travelling to the host's level and should appear beside the host there. The
+        /// clock starts late because the level still has to load.
+        /// </summary>
+        internal void ArmJoinSpawnBesideHost(string levelId)
+        {
+            _joinSpawnArmed = true;
+            _joinSpawnArmedTicks = Stopwatch.GetTimestamp() + 40L * Stopwatch.Frequency;
+            _joinSpawnLevelId = levelId;
+            _nextJoinSpawnAttemptTicks = 0;
+        }
+
         private void TryApplyHostApprovedJoinSpawn()
         {
             if (!_joinSpawnArmed)

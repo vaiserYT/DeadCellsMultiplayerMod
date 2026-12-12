@@ -1532,6 +1532,13 @@ public sealed partial class NetNode
             return false;
         }
 
+        if (line.StartsWith("LEFT|", StringComparison.Ordinal))
+        {
+            if (_role == NetRole.Client)
+                HandleDepartedPlayer(line["LEFT|".Length..]);
+            return true;
+        }
+
         if (line.StartsWith("BYE", StringComparison.OrdinalIgnoreCase))
         {
             return false;
@@ -1567,6 +1574,7 @@ public sealed partial class NetNode
                 state.X = cx;
                 state.Y = cy;
                 state.HasPosition = true;
+                state.LastPositionTicks = System.Diagnostics.Stopwatch.GetTimestamp();
                 if (!string.IsNullOrWhiteSpace(positionLevelId))
                     state.LevelId = ClampProtocolText(positionLevelId, MaxIdentityFieldChars);
                 if (hasDir)

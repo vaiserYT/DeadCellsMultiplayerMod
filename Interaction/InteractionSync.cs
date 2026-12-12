@@ -120,9 +120,9 @@ public partial class InteractionSync :
 
     private Level? _interactionRuntimeLevel;
 
-    private long _nextElevatorSequence;
+    private long _nextElevatorSequence = SequenceClock.Start();
 
-    private long _nextPressurePlateSequence;
+    private long _nextPressurePlateSequence = SequenceClock.Start();
 
     public InteractionSync(ModEntry entry)
     {

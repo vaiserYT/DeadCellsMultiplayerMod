@@ -104,7 +104,9 @@ public partial class InteractionSync
                 _trapLastState[trap] = action;
             }
 
-            net!.SendInterFixture(FixtureKindTrap, trap.cx, trap.cy, action, GetFixtureLevelKey());
+            var levelKey = GetFixtureLevelKey();
+            RecordWorldChange(FixtureKindTrap, trap.cx, trap.cy, action, levelKey);
+            net!.SendInterFixture(FixtureKindTrap, trap.cx, trap.cy, action, levelKey);
         }
         catch (Exception ex)
         {

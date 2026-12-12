@@ -9,6 +9,8 @@ public sealed partial class NetNode
         public int Dir = 1;
         public bool HasPosition;
         public long LastPositionSequence;
+        /// <summary>When the newest accepted position arrived (Stopwatch ticks).</summary>
+        public long LastPositionTicks;
         /// <summary>Jitter buffer the teammate is drawn from (see RemoteMotionSmoother).</summary>
         public readonly DeadCellsMultiplayerMod.Network.RemoteMotionSmoother Motion = new();
         public bool HasRemote;

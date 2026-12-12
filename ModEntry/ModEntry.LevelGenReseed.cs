@@ -58,6 +58,11 @@ namespace DeadCellsMultiplayerMod
                 seed = replacement;
             }
 
+            else if (_netRole == NetRole.Client)
+            {
+                seed = UseHostGenerationSeed(LevelSyncKey(SafeLevelId(ldat)), seed);
+            }
+
             seeds.Push(seed);
             try
             {
@@ -67,6 +72,80 @@ namespace DeadCellsMultiplayerMod
             {
                 seeds.Pop();
             }
+        }
+
+        /// <summary>Host: the seed of the generation that is running right now.</summary>
+        private static GameDataSync.LevelGenerationSeeds? CurrentGenerationSeeds()
+        {
+            if (t_levelGenSeeds is not { Count: > 0 } seeds)
+                return null;
+            try { return new(seeds.Peek(), dc.pr.Game.Class.ME.data.gameSeed); }
+            catch { return null; }
+        }
+
+        private string _secretLevelParentId = string.Empty;
+
+        /// <summary>
+        /// Secret rooms ("Challenge") have the same id in every level. With the bare id the newest
+        /// one replaced all others, and a late joiner who used it up in the first level had none
+        /// left for the host's level.
+        /// </summary>
+        private string LevelSyncKey(string levelId)
+            => _secretLevelParentId.Length == 0 ? levelId : levelId + "@" + _secretLevelParentId;
+
+        /// <summary>
+        /// How long to wait for the host. Secret rooms are generated right after their level, so a
+        /// longer wait means the host has none here, and that must not end the session.
+        /// </summary>
+        private int HostLevelWaitMs => _secretLevelParentId.Length == 0 ? 60000 : 12000;
+
+        private LevelMap Hook_Game_genSecretLevel(
+            dc.pr.Hook_Game.orig_genSecretLevel orig, dc.pr.Game self, dc.pr.Level level, dc.tool.InventItem item)
+        {
+            var previous = _secretLevelParentId;
+            try { _secretLevelParentId = level?.map?.id?.ToString() ?? string.Empty; }
+            catch { _secretLevelParentId = string.Empty; }
+
+            try
+            {
+                return orig(self, level!, item);
+            }
+            finally
+            {
+                _secretLevelParentId = previous;
+            }
+        }
+
+        /// <summary>
+        /// Client: build the level from the seed the host used, not from this game's own.
+        /// </summary>
+        /// <remarks>
+        /// The game uses gameSeed plus a private counter (GameData.uniq) that goes up with every
+        /// level and secret room it generates. One player generating a room the other did not, or
+        /// joining late, made the counters differ for the rest of the run: the layout still matched,
+        /// but the level identity did not, so every enemy packet was rejected and all enemies and
+        /// bosses stood still on the client.
+        /// </remarks>
+        private int UseHostGenerationSeed(string levelId, int ownSeed)
+        {
+            if (!GameDataSync.TryWaitRemoteGenerationSeeds(levelId, HostLevelWaitMs, out var host))
+            {
+                _levelWithoutSeed = levelId;
+                return ownSeed;
+            }
+
+            _levelWithoutSeed = string.Empty;
+            try { dc.pr.Game.Class.ME.data.gameSeed = host.Game; }
+            catch (Exception ex) { Logger.Warning("[NetMod][LevelGen] could not store the host's run seed: {Message}", ex.Message); }
+            if (host.Level == ownSeed)
+                return ownSeed;
+
+            Logger.Information(
+                "[NetMod][LevelGen] level {LevelId}: using the host's generation seed {Host} (own was {Own})",
+                levelId,
+                host.Level,
+                ownSeed);
+            return host.Level;
         }
 
         /// <summary>Same range as the game's <c>Std.random(999999)</c>, never the failed seed.</summary>

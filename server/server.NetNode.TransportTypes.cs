@@ -56,6 +56,14 @@ public sealed partial class NetNode
 
         public bool TryCompleteHandshake() => Interlocked.Exchange(ref _handshakeComplete, 1) == 0;
 
+        private int _hasPlayed;
+        private int _timedOut;
+
+        /// <summary>The peer has sent more than greetings and heartbeats.</summary>
+        public void MarkPlayed() => Volatile.Write(ref _hasPlayed, 1);
+        public bool TakeHasPlayed() => Interlocked.Exchange(ref _hasPlayed, 0) != 0;
+        public bool TryBeginTimeout() => Interlocked.Exchange(ref _timedOut, 1) == 0;
+
         public bool TryReserveInitialStateSend(TimeSpan minInterval, bool force = false)
         {
             var now = DateTime.UtcNow;

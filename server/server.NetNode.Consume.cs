@@ -525,6 +525,26 @@ public sealed partial class NetNode
         }
     }
 
+    /// <summary>
+    /// A hero reports its position every frame. After this long without one the player has quit to
+    /// the menu (the connection stays up there); it is longer than a slow level load.
+    /// </summary>
+    private const double InRunPositionSeconds = 60.0;
+
+    /// <summary>Remote players whose hero is in the run.</summary>
+    public void CopyPlayersInRunTo(HashSet<int> target)
+    {
+        lock (_sync)
+        {
+            foreach (var state in _remotes.Values)
+            {
+                if (state.Id > 0 && state.HasPosition &&
+                    System.Diagnostics.Stopwatch.GetElapsedTime(state.LastPositionTicks).TotalSeconds < InRunPositionSeconds)
+                    target.Add(state.Id);
+            }
+        }
+    }
+
     public void CopyConnectedClientIdsTo(HashSet<int> target)
     {
         if (target == null)

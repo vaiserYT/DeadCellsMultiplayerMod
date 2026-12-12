@@ -483,6 +483,7 @@ public sealed partial class NetNode
         }
 
         sender.Dispose();
+        AnnounceDepartedPlayer(sender.AssignedId, wasConnected && hasClients);
 
         if (sender.AssignedId >= 2)
         {

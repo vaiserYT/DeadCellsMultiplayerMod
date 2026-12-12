@@ -185,9 +185,20 @@ public partial class InteractionSync
         }
     }
 
+    /// <summary>
+    /// The gates of the rooms between biomes answer to one player: the Collector lets a player
+    /// through who has spent their cells, the mutation keeper one who has picked a mutation. Each
+    /// game already decides that for its own hero, so sharing the gate could only shut it in
+    /// front of a player who had done their part.
+    /// </summary>
+    private static bool IsPerPlayerGate(Door door) => door is dc.en.inter.door.TriggeredDoor gate && IsTransitionRoom(gate);
+
+    private static bool IsTransitionRoom(Entity entity) =>
+        SafeRead(() => entity._level.map.id.ToString(), string.Empty).StartsWith("T_", StringComparison.Ordinal);
+
     private void TrySendDoorEvent(Door self, string action)
     {
-        if (_applyingRemoteDoorEvents)
+        if (_applyingRemoteDoorEvents || IsPerPlayerGate(self))
             return;
         var net = LobbySession.NetRef;
         if (!IsNetReadyForSend(net))
@@ -275,6 +286,9 @@ public partial class InteractionSync
         {
             var door = cache.Doors[i];
             if (door == null)
+                continue;
+
+            if (IsPerPlayerGate(door))
                 continue;
 
             var state = GetAuthoritativeDoorState(door);
@@ -420,7 +434,7 @@ public partial class InteractionSync
                     continue;
 
                 var door = FindDoorByPos(level, ev.X, ev.Y);
-                if (door == null)
+                if (door == null || IsPerPlayerGate(door))
                     continue;
 
                 // "state_*" is the host describing its own door. A client mirrors it outright,

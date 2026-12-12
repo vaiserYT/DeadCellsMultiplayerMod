@@ -196,6 +196,14 @@ namespace DeadCellsMultiplayerMod
             net.LevelSend(senderId, lvl);
         }
 
+        /// <summary>
+        /// The room is repeated even when it did not change: a player who connects later would
+        /// otherwise not know where anybody is until they next walk through a door.
+        /// </summary>
+        private const long RoomTargetRepeatMs = 2000;
+
+        private long _lastRoomTargetSentTickMs;
+
         private void SendRoomTarget(string? targetLevelId, int targetRoomId, bool force)
         {
             if (_netRole == NetRole.None)
@@ -215,12 +223,14 @@ namespace DeadCellsMultiplayerMod
 
             if (!force &&
                 string.Equals(_lastDoorMarkerLevelId, effectiveLevelId, StringComparison.Ordinal) &&
-                _lastDoorMarkerToken == targetRoomId)
+                _lastDoorMarkerToken == targetRoomId &&
+                System.Environment.TickCount64 - _lastRoomTargetSentTickMs < RoomTargetRepeatMs)
             {
                 return;
             }
 
             net.SendRoomTarget(effectiveLevelId, targetRoomId);
+            _lastRoomTargetSentTickMs = System.Environment.TickCount64;
             _lastDoorMarkerLevelId = effectiveLevelId;
             _lastDoorMarkerToken = targetRoomId;
         }
@@ -2102,6 +2112,18 @@ namespace DeadCellsMultiplayerMod
             }
 
             ClearCoopGhostRuntimeRefs();
+        }
+
+        /// <summary>One player left while the session goes on.</summary>
+        internal void RemoveDepartedPlayer(int userId)
+        {
+            for (int i = 0; i < clientIds.Length; i++)
+            {
+                if (clientIds[i] != userId)
+                    continue;
+                try { DisposeClientSlot(i, clearIdentity: true); }
+                catch (Exception ex) { Logger.Warning(ex, "[NetMod] Could not remove departed player {UserId}", userId); }
+            }
         }
 
         internal void HandleNetworkDisconnectGhostCleanup(NetRole role)

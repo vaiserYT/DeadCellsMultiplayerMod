@@ -420,7 +420,7 @@ public sealed partial class NetNode
         }
     }
 
-    public void SendLevelSeed(string levelId, double seed)
+    internal void SendLevelSeed(string levelId, double seed, GameDataSync.LevelGenerationSeeds? generation = null)
     {
         var safeSeed = seed.ToString(CultureInfo.InvariantCulture);
         var safeId = (levelId ?? string.Empty).Replace("|", "/").Replace("\r", string.Empty).Replace("\n", string.Empty);
@@ -433,6 +433,8 @@ public sealed partial class NetNode
         var payload = sequence > 0
             ? $"{safeId}|{sequence.ToString(CultureInfo.InvariantCulture)}|{safeSeed}"
             : $"{safeId}|{safeSeed}";
+        if (sequence > 0 && generation is { } seeds)
+            payload += string.Create(CultureInfo.InvariantCulture, $"|{seeds.Level}|{seeds.Game}");
 
         if (_role == NetRole.Host)
         {

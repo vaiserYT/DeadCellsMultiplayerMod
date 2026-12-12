@@ -33,6 +33,24 @@ namespace DeadCellsMultiplayerMod
                     screen.ShouldAutoHideConnectionUI(true);
                     return $"OK joining {_mpIp}:{_mpPort} role={_role}";
 
+                // The same two over the Steam transport, carried by Tools/LoopbackSteamBridge.
+                case "hoststeam" when Tools.LoopbackSteamBridge.Enabled:
+                    _menuSelection = NetRole.Host;
+                    _menuTransport = ConnectionTransport.Steam;
+                    StartHostServerOnly();
+                    ShowHostStatusMenu(screen);
+                    screen.ShouldAutoHideConnectionUI(true);
+                    return $"OK hosting over loopback Steam role={_role}";
+
+                case "joinsteam" when Tools.LoopbackSteamBridge.Enabled:
+                    _menuSelection = NetRole.Client;
+                    _menuTransport = ConnectionTransport.Steam;
+                    _steamHostSteamId = Tools.LoopbackSteamBridge.HostSteamId;
+                    StartNetwork(NetRole.Client, screen);
+                    ShowClientWaitingMenu(screen);
+                    screen.ShouldAutoHideConnectionUI(true);
+                    return $"OK joining over loopback Steam role={_role}";
+
                 case "slot":
                 {
                     if (!int.TryParse(argument, out var slotNumber) || slotNumber < 1)

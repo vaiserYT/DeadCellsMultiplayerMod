@@ -17,7 +17,7 @@ using Serilog;
 
 namespace DeadCellsMultiplayerMod.MultiplayerModUI.LevelExit;
 
-public class LevelExitSync :
+public partial class LevelExitSync :
     IEventReceiver,
     IOnAdvancedModuleInitializing,
     IOnHeroUpdate
@@ -27,7 +27,10 @@ public class LevelExitSync :
         public Entity? Door;
         public string DoorKey = string.Empty;
         public Graphics? Circle;
+        public Graphics? Plate;
         public dc.ui.Text? Counter;
+        public long NextBuildAttemptTicks;
+        public bool BuildFailureLogged;
         public bool? LastActive;
         public int LastTextWidth = -1;
         public int LastReadyCount = -1;
@@ -53,9 +56,11 @@ public class LevelExitSync :
     private const int HostUserId = 1;
 
     private const double ExitCircleRadiusPx = 84.0;
-    private const double ExitCounterYOffsetPx = 100.0;
+    private const double ExitCounterYOffsetPx = 126.0;
     private const double ExitStateResendSeconds = 0.20;
     private const double CounterScale = 1.10;
+    private const double CounterPlatePaddingX = 7.0;
+    private const double CounterPlatePaddingY = 0.0;
     private const int CounterColor = 0xFFFFFF;
     private const int MarkerColor = 0x68AD3D;
     private const int CircleColor = 0x59D5FF;
@@ -143,6 +148,35 @@ public class LevelExitSync :
     private const double TransitionStuckRetrySeconds = 10.0;
     private const int TransitionStuckRetryHeroUpdates = 600;
 
+    private static LevelExitSync? s_instance;
+
+    /// <summary>Test harness: what the door counters of this level look like right now.</summary>
+    internal static string DescribeDoorVisuals()
+    {
+        var self = s_instance;
+        if (self == null)
+            return "ERR no exit sync";
+        var sb = new System.Text.StringBuilder();
+        sb.Append("OK door=").Append(self._localDoorKey)
+            .Append(" inside=").Append(self._localInsideCircle ? 1 : 0)
+            .Append(" pressed=").Append(self._localPressed ? 1 : 0)
+            .Append(" expected=").Append(self._cachedExpectedPlayerCount)
+            .Append(" candidates=").Append(self._exitTargetCandidates.Count)
+            .Append(" visuals=").Append(self._doorVisuals.Count);
+        foreach (var v in self._doorVisuals.Values)
+        {
+            var spr = SafeRead(() => v.Door?.spr, null);
+            sb.AppendLine().Append("visual ").Append(v.DoorKey)
+                .Append(" counter=").Append(v.Counter == null ? 0 : 1)
+                .Append(" text=").Append(SafeRead(() => v.Counter?.text?.ToString() ?? "-", "?"))
+                .Append(" sprNull=").Append(spr == null ? 1 : 0)
+                .Append(" onDoorSprite=").Append(v.Counter != null && spr != null && SafeRead(() => ReferenceEquals(v.Counter.parent, spr), false) ? 1 : 0)
+                .Append(" orphan=").Append(v.Counter != null && SafeRead(() => v.Counter.parent == null, true) ? 1 : 0)
+                .Append(" outOfGame=").Append(SafeRead(() => v.Door!.isOutOfGame, false) ? 1 : 0);
+        }
+        return sb.ToString();
+    }
+
     private static bool IsCinematicRunning()
     {
         try
@@ -201,6 +235,7 @@ public class LevelExitSync :
     public LevelExitSync(ModEntry entry)
     {
         _log = entry.Logger;
+        s_instance = this;
         EventSystem.AddReceiver(this);
     }
 
@@ -215,61 +250,11 @@ public class LevelExitSync :
         Hook_Level.unregisterEntity += Hook_Level_unregisterEntity;
         Hook_Level.onDispose += Hook_Level_onDispose;
 
-        // Level changes that are walked or fallen into rather than opened with the interact key.
-        // They never pass through the exit rendezvous above, so they need their own ordering rule.
-        Hook_ExitToQueenTrigger.canBeActivated += (orig, self, by) => MayUseWalkInExit(by) && orig(self, by);
-        Hook_FallToLevelTrigger.canBeActivated += (orig, self, by) => MayUseWalkInExit(by) && orig(self, by);
-        Hook_ExitToDookuTrigger.canBeActivated += (orig, self, by) => MayUseWalkInExit(by) && orig(self, by);
-        Hook_ExitToDeathTrigger.canBeActivated += (orig, self, by) => MayUseWalkInExit(by) && orig(self, by);
-        Hook_ExitToRichterCastle.canBeActivated += (orig, self, by) => MayUseWalkInExit(by) && orig(self, by);
-        Hook_TopLighthouseGetAway.canBeActivated += (orig, self, by) => MayUseWalkInExit(by) && orig(self, by);
+        InstallWalkInExitHooks();
     }
 
     /// <summary>Client: the host has already left the level this client is still in.</summary>
     private static volatile bool s_hostLeftThisLevel;
-
-    private static long s_nextWalkInExitHintTicks;
-
-    /// <summary>
-    /// Ordering rule for walk-in level changes: the host goes first.
-    /// </summary>
-    /// <remarks>
-    /// A client cannot build a level on its own - its generator waits for the layout the host
-    /// produces. An interact-key exit is safe because it waits for the host's commit, but a
-    /// trigger volume fires the moment a hero touches it. A client that reached one first started
-    /// loading a level the host had not generated, sat on the loading screen until the wait timed
-    /// out and was then dropped from the session. Holding the trigger shut on the client until the
-    /// host is through means the layout always exists by the time the client asks for it.
-    /// </remarks>
-    private static bool MayUseWalkInExit(Hero? by)
-    {
-        try
-        {
-            var net = LobbySession.NetRef;
-            if (net == null || !net.IsAlive || net.IsHost || net.id <= 0)
-                return true;
-            if (by == null || !ReferenceEquals(by, ModEntry.me))
-                return true;
-            if (s_hostLeftThisLevel)
-                return true;
-
-            var now = Stopwatch.GetTimestamp();
-            if (now >= s_nextWalkInExitHintTicks)
-            {
-                s_nextWalkInExitHintTicks = now + Stopwatch.Frequency * 4L;
-                MultiplayerUI.PushSystemMessage(
-                    Localize("The host has to lead the way through here."),
-                    4.0,
-                    1.0);
-            }
-
-            return false;
-        }
-        catch
-        {
-            return true;
-        }
-    }
 
     private void Hook_Exit_postUpdate(Hook_Exit.orig_postUpdate orig, Exit self)
     {
@@ -509,6 +494,8 @@ public class LevelExitSync :
         ApplyLocalTimerPause(_localPressed && _localInsideCircle);
         RefreshDoorVisuals(net);
         TryDelayedDownedExitFollow(hero, currentLevel, net);
+        if (TryCatchUpWithTeam(hero, currentLevel, net))
+            return;
 
         // A host-issued commit always wins over the local rendezvous evaluation.
         ConsumeExitTransitionCommits(net, hero, currentLevel);
@@ -549,7 +536,9 @@ public class LevelExitSync :
         _clientAwaitingCommitSinceTicks = 0;
         s_hostConfirmsExitUsable = false;
         s_hostLeftThisLevel = false;
+        _sharedLevelWithHost = false;
         ResetCatchUp();
+        ResetTeamCatchUp();
     }
 
     private void ResetCatchUp()
@@ -1240,14 +1229,9 @@ public class LevelExitSync :
         if (net.id > 0)
             _activePlayerScratchIds.Add(net.id);
 
-        net.CopyRemoteUserIdsTo(_activePlayerScratchIds);
-
-        for (int i = 0; i < ModEntry.clientIds.Length; i++)
-        {
-            var id = ModEntry.clientIds[i];
-            if (id > 0)
-                _activePlayerScratchIds.Add(id);
-        }
+        // Players standing in the run, not everyone connected: a friend still in the lobby menu
+        // cannot come to a door, and waiting for them locked everybody else in.
+        net.CopyPlayersInRunTo(_activePlayerScratchIds);
 
         if (_activePlayerIds.SetEquals(_activePlayerScratchIds))
             return false;
@@ -1366,26 +1350,6 @@ public class LevelExitSync :
         }
         if (aliveStates > expected)
             expected = aliveStates;
-
-        if (net.IsHost)
-        {
-            var hostExpected = 1 + NetNode.ConnectedClientCount;
-            if (localId > 0 && IsPlayerDownedForExit(localId, localId))
-                hostExpected--;
-
-            foreach (var userId in _activePlayerIds)
-            {
-                if (userId <= 0 || userId == localId)
-                    continue;
-                if (IsPlayerDownedForExit(userId, localId))
-                    hostExpected--;
-            }
-
-            if (hostExpected < 0)
-                hostExpected = 0;
-            if (hostExpected > expected)
-                expected = hostExpected;
-        }
 
         if (expected <= 0 && localId > 0 && !IsPlayerDownedForExit(localId, localId))
             expected = 1;
@@ -1641,58 +1605,115 @@ public class LevelExitSync :
     private DoorVisual EnsureDoorVisual(Entity target)
     {
         var key = BuildDoorKey(target.cx, target.cy);
-        if (_doorVisuals.TryGetValue(key, out var existing))
+        if (!_doorVisuals.TryGetValue(key, out var visual))
         {
-            existing.Door = target;
-            existing.DoorKey = key;
-            return existing;
+            visual = new DoorVisual { DoorKey = key };
+            _doorVisuals[key] = visual;
         }
 
-        var visual = new DoorVisual
-        {
-            Door = target,
-            DoorKey = key
-        };
-
-        var parent = target.spr;
-        if (parent != null)
-        {
-            try
-            {
-                visual.Circle = new Graphics(parent);
-                DrawDoorCircle(visual.Circle, false);
-                visual.Circle.visible = true;
-            }
-            catch
-            {
-                visual.Circle = null;
-            }
-
-            try
-            {
-                var net = LobbySession.NetRef;
-                if (net != null && net.IsAlive)
-                    EnsureReadyStateCache(net);
-
-                var expected = net != null && net.IsAlive ? _cachedExpectedPlayerCount : System.Math.Max(1, _activePlayerIds.Count);
-                var initialLabel = BuildCounterLabel(0, expected);
-                visual.Counter = Assets.Class.makeText(initialLabel.AsHaxeString(), dc.ui.Text.Class.COLORS.get("WO".AsHaxeString()), false, parent);
-                visual.Counter.customScale = CounterScale;
-                visual.Counter.onResize();
-                visual.Counter.textColor = CounterColor;
-                visual.Counter.alpha = 1.0;
-                visual.Counter.y = -ExitCounterYOffsetPx;
-                visual.Counter.visible = true;
-            }
-            catch
-            {
-                visual.Counter = null;
-            }
-        }
-
-        _doorVisuals[key] = visual;
-        _doorVisualRefreshDirty = true;
+        visual.Door = target;
+        if (!HasLiveDoorVisual(visual, target))
+            BuildDoorVisual(visual, target);
         return visual;
+    }
+
+    /// <summary>
+    /// The counter hangs on the door's sprite. A door whose sprite is created late, or replaced
+    /// while the level runs, would otherwise keep an invisible counter until the level ends.
+    /// </summary>
+    private static bool HasLiveDoorVisual(DoorVisual visual, Entity target)
+    {
+        var counter = visual.Counter;
+        if (counter == null || visual.Circle == null)
+            return false;
+        try
+        {
+            return target.spr != null && ReferenceEquals(counter.parent, target.spr);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void BuildDoorVisual(DoorVisual visual, Entity target)
+    {
+        // This runs every frame for every door, so a door that cannot be drawn yet is retried
+        // at a steady pace rather than continuously.
+        var now = Stopwatch.GetTimestamp();
+        if (now < visual.NextBuildAttemptTicks)
+            return;
+        visual.NextBuildAttemptTicks = now + Stopwatch.Frequency / 2;
+
+        RemoveDoorVisualObjects(visual);
+        var parent = target.spr;
+        if (parent == null)
+            return;
+
+        try
+        {
+            visual.Circle = new Graphics(parent);
+            visual.LastActive = null;
+            DrawDoorCircle(visual.Circle, false);
+            visual.Circle.visible = true;
+
+            var net = LobbySession.NetRef;
+            if (net != null && net.IsAlive)
+                EnsureReadyStateCache(net);
+
+            var expected = net != null && net.IsAlive ? _cachedExpectedPlayerCount : System.Math.Max(1, _activePlayerIds.Count);
+            var initialLabel = BuildCounterLabel(0, expected);
+            visual.Plate = new Graphics(parent);
+            visual.Counter = Assets.Class.makeText(initialLabel.AsHaxeString(), dc.ui.Text.Class.COLORS.get("WO".AsHaxeString()), false, parent);
+            visual.Counter.customScale = CounterScale;
+            visual.Counter.onResize();
+            visual.Counter.textColor = CounterColor;
+            visual.Counter.alpha = 1.0;
+            visual.Counter.y = -ExitCounterYOffsetPx;
+            visual.Counter.visible = true;
+            visual.LastReadyCount = -1;
+            visual.LastExpectedCount = -1;
+        }
+        catch (Exception ex)
+        {
+            RemoveDoorVisualObjects(visual);
+            if (!visual.BuildFailureLogged)
+            {
+                visual.BuildFailureLogged = true;
+                _log.Warning(ex, "[ExitSync] Could not draw the ready counter at door={DoorKey}; retrying", visual.DoorKey);
+            }
+        }
+
+        _doorVisualRefreshDirty = true;
+    }
+
+    private static void RemoveDoorVisualObjects(DoorVisual visual)
+    {
+        try { visual.Circle?.remove(); } catch { }
+        try { visual.Plate?.remove(); } catch { }
+        try { visual.Counter?.remove(); } catch { }
+        visual.Circle = null;
+        visual.Plate = null;
+        visual.Counter = null;
+    }
+
+    /// <summary>A dark plate, so white digits stay readable on a bright sky or a lit doorway.</summary>
+    private static void DrawCounterPlate(DoorVisual visual, double textWidth, double textHeight)
+    {
+        var plate = visual.Plate;
+        if (plate == null)
+            return;
+
+        plate.clear();
+        int color = 0x10131A;
+        double alpha = 0.78;
+        plate.beginFill(Ref<int>.From(ref color), Ref<double>.From(ref alpha));
+        plate.drawRect(
+            -textWidth * 0.5 - CounterPlatePaddingX,
+            -ExitCounterYOffsetPx - CounterPlatePaddingY,
+            textWidth + CounterPlatePaddingX * 2.0,
+            textHeight + CounterPlatePaddingY * 2.0);
+        plate.endFill();
     }
 
     private void UpdateDoorVisual(DoorVisual visual)
@@ -1755,6 +1776,7 @@ public class LevelExitSync :
             visual.LastTextWidth = SafeRead(() => counter.textWidth, label.Length * 10);
             var textWidth = visual.LastTextWidth > 0 ? visual.LastTextWidth : label.Length * 10;
             counter.x = -(textWidth * counter.scaleX) * 0.5;
+            DrawCounterPlate(visual, textWidth * counter.scaleX, SafeRead(() => counter.textHeight, 12) * counter.scaleY);
         }
 
         counter.visible = true;
@@ -2114,8 +2136,7 @@ public class LevelExitSync :
         if (!_doorVisuals.TryGetValue(key, out var visual))
             return;
 
-        try { visual.Circle?.remove(); } catch { }
-        try { visual.Counter?.remove(); } catch { }
+        RemoveDoorVisualObjects(visual);
         _doorVisuals.Remove(key);
         _doorVisualRefreshDirty = true;
     }
