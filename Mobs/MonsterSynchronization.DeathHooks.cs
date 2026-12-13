@@ -246,6 +246,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
                     // Authoritative death: one reliable MOBDIE path (no dual MOBEVENT|die).
                     dieNet.SendMobDie(context.DieSyncId, context.DieX, context.DieY, identityToken, context.DieType);
+                    Tools.GameTrace.Event("mob", "host sent MOBDIE syncId={SyncId} x={X:F0} y={Y:F0} gen={Gen} type={Type}", context.DieSyncId, context.DieX, context.DieY, identityToken, context.DieType);
                 }
             }
 

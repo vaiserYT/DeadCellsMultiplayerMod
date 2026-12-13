@@ -74,6 +74,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="ProtocolReplay.Tests\**" />
+    <Compile Remove="API\**" />
+    <None Remove="API\**" />
     <PackAssets Include="Resourcefile\**\*" RootInPak="DeadCellsMultiplayerModLang" />
   </ItemGroup>
 

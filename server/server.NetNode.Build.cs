@@ -160,11 +160,7 @@ public sealed partial class NetNode
     /// </summary>
     private static string BuildPosLine(int id, double cx, double cy, int dir, string? levelId = null, long positionSequence = 0, double senderMs = double.NaN)
     {
-        var safeLevelId = (levelId ?? string.Empty)
-            .Replace("|", "/", StringComparison.Ordinal)
-            .Replace("\r", string.Empty, StringComparison.Ordinal)
-            .Replace("\n", string.Empty, StringComparison.Ordinal);
-
+        var safeLevelId = SanitizeWireToken(levelId);
         return double.IsFinite(senderMs)
             ? string.Create(
                 CultureInfo.InvariantCulture,
@@ -172,6 +168,24 @@ public sealed partial class NetNode
             : string.Create(
                 CultureInfo.InvariantCulture,
                 $"{id}|{cx}|{cy}|{dir}|{safeLevelId}|{positionSequence}\n");
+    }
+
+    /// <summary>
+    /// Level ids never contain | \r \n in practice, but the protocol needs the guarantee. Checking
+    /// for the characters first keeps the position path (one send per hero per frame) allocation
+    /// free for the normal case instead of paying three Replace scans per packet.
+    /// </summary>
+    private static string SanitizeWireToken(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return string.Empty;
+        if (value.IndexOf('|') < 0 && value.IndexOf('\r') < 0 && value.IndexOf('\n') < 0)
+            return value;
+
+        return value
+            .Replace("|", "/", StringComparison.Ordinal)
+            .Replace("\r", string.Empty, StringComparison.Ordinal)
+            .Replace("\n", string.Empty, StringComparison.Ordinal);
     }
 
     private static readonly double s_clockMsPerTick = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
