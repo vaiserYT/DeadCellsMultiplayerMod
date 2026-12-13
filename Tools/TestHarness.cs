@@ -139,6 +139,26 @@ internal static class TestHarness
         {
             case "probe":
                 return Probe();
+            case "sessionprobe":
+                return SessionProbe();
+            case "sessiongc":
+                if (CoopSession.Current != null || LobbySession.IsInActualRun()) return "ERR session still active";
+                GC.Collect();
+                return SessionProbe();
+            case "sessionleave":
+                if (BuildInfo.Channel != "beta" || string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DCCM_SAVE_SLOT")))
+                    return "ERR requires a pinned beta slot";
+                if (LobbySession._hostDisconnectCountdownActive)
+                    return "OK"; // already returning, let the normal countdown finish
+                var leaveRun = LobbySession.NeedsRunExit();
+                if (leaveRun)
+                {
+                    LobbySession.StopNetworkFromMenu("test_return");
+                    LobbySession.ForceExitToMainMenu();
+                }
+                else if (LobbySession.GetTitleScreen() is { } screen)
+                    LobbySession.ReturnFromMultiplayerHubToTitle(screen);
+                return "OK";
             case "textprobe":
                 return TextProbe();
             case "testhub":
@@ -184,6 +204,27 @@ internal static class TestHarness
         return new { x = t.x, y = t.y, w = t.textWidth * System.Math.Abs(t.scaleX),
             h = t.textHeight * System.Math.Abs(t.scaleY), parentScale = System.Math.Abs(t.parent.matD),
             renderedHeight = t.textHeight * System.Math.Abs(t.matD) };
+    }
+
+    private static readonly List<WeakReference> Retired = new(), Menus = new();
+    internal static void Retire(NetNode node) => Retired.Add(new WeakReference(node));
+    internal static void TrackMenu(object menu) => Menus.Add(new WeakReference(menu));
+
+    private static object SessionProbe()
+    {
+        Retired.RemoveAll(w => !w.IsAlive);
+        Menus.RemoveAll(w => !w.IsAlive);
+        var session = RunLaunchCoordinator.GetSessionSnapshot();
+        using var proc = System.Diagnostics.Process.GetCurrentProcess();
+        return new { generation = CoopSession.Generation, stop = CoopSession.LastStop,
+            phase = session.Phase.ToString(), reason = session.LastReason, sequence = session.TransitionSequence,
+            role = LobbySession.CurrentRole.ToString(), transport = CoopSession.Current != null,
+            ghosts = ModEntry.clients.Count(c => c != null), retired = Retired.Count, menus = Menus.Count,
+            ready = LobbySession.ReadSessionSnapshot().LocalReady, inRun = LobbySession.IsInActualRun(),
+            heap = GC.GetTotalMemory(false), memory = proc.PrivateMemorySize64, handles = proc.HandleCount,
+            threads = proc.Threads.Count, queues = MainThreadPump.PendingCounts(),
+            activeMenus = Menus.Count(w => w.Target is MultiplayerModUI.Connection.ConnectionUI ui && ui.IsLiveMenu),
+            countdown = LobbySession._hostDisconnectCountdownActive };
     }
 
     private static object TextProbe()
@@ -658,6 +699,10 @@ internal static class TestHarness
 
             case "revive":
                 output.AppendLine(ModEntry.TestReviveNearest());
+                break;
+
+            case "delayrevive":
+                output.AppendLine(ModEntry.TestDelayReviveReply());
                 break;
 
             case "droprevive":

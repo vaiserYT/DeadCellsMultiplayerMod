@@ -70,7 +70,17 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
         private ModEntry mod { get; set; }
         private dc.h2d.Flow toplib { get; set; } = null!;
         public static dc.h2d.Flow flowContainer = null!;
-        private static NetNode? _net;
+        internal static void ReleaseSession()
+        {
+            if (_instance is not { } ui) return;
+            ui._boundNet = null;
+            ui.ClearSlots();
+            lock (SystemMsgSync) PendingSystemMessages.Clear();
+            while (ActiveSystemMessages.Count > 0)
+                RemoveSystemMessageAt(ActiveSystemMessages.Count - 1);
+            try { flowContainer?.remove(); } catch { }
+            flowContainer = null!;
+        }
         private NetNode? _boundNet;
         public int SlotIndex { get; set; }
 
@@ -192,8 +202,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
                 return;
             _lastKingLifeUpdateTicks = nowTicks;
 
-            _net = ModEntry._net;
-            var net = _net;
+            var net = ModEntry._net;
             if (net == null)
             {
                 if (_boundNet != null)

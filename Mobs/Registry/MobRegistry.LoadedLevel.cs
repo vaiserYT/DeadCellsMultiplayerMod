@@ -61,7 +61,12 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             bool registered;
             lock (Sync)
             {
-                registered = _levelIdentityReady && ReferenceEquals(currentLevel, level);
+                // The hero and entitiesPostCreate can expose different Level wrappers.
+                // Rebuilding a committed registry here reassigns every host NetId without
+                // changing the wire generation. The client then retains the old bindings.
+                // Disposal clears identity readiness even when a restart reuses the seed.
+                registered = _levelIdentityReady && (ReferenceEquals(currentLevel, level) ||
+                    (currentLevel != null && trackedMobs.Count > 0 && IsLevelIdentityReadyLocked(level)));
             }
 
             if (registered)

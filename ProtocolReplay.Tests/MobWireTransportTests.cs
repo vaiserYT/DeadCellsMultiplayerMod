@@ -12,6 +12,49 @@ namespace DeadCellsMultiplayerMod.ProtocolReplay.Tests;
 /// </summary>
 public sealed class MobWireTransportTests
 {
+    [Fact]
+    public void RegistryRoundTripsBootstrapHealthAndEscapedTypes()
+    {
+        var line = MobWireCodec.BuildMobRegistryLine(9, new[]
+        {
+            new NetNode.MobRegistryEntry(1, 9, "Rat,rat;A", 12.25, -4, 23, 90),
+            new NetNode.MobRegistryEntry(2, 9, "Zombie", 0, 0)
+        });
+        Assert.True(NetNode.TryParseMobRegistryPayload(line.TrimEnd()["MOBREG|".Length..], out var entries));
+        Assert.Equal(2, entries.Count);
+        Assert.Equal(("Rat,rat;A", 23, 90), (entries[0].Type, entries[0].Life, entries[0].MaxLife));
+        Assert.True(entries[0].HasHealth);
+        Assert.False(entries[1].HasHealth);
+    }
+
+    [Fact]
+    public void RegistryPreservesOnePointHostRoundingOnContinue()
+    {
+        var line = MobWireCodec.BuildMobRegistryLine(1171725143, new[]
+        {
+            new NetNode.MobRegistryEntry(208, 1171725143, "Worm", 0, 0, 19214, 19213)
+        });
+        Assert.True(NetNode.TryParseMobRegistryPayload(line.TrimEnd()["MOBREG|".Length..], out var entries));
+        var worm = Assert.Single(entries);
+        Assert.True(worm.HasHealth);
+        Assert.Equal(19213, worm.MaxLife);
+        Assert.Equal(19214, ClientMobState.ReplicaLife(worm.Life, worm.MaxLife, fromHost: true));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(",10,8")]
+    [InlineData(",1,0")]
+    [InlineData(",10")]
+    [InlineData(",20,10")]
+    [InlineData(",0,10")]
+    [InlineData(",12,invalid")]
+    public void RegistryRejectsInvalidHealthWithoutLosingBinding(string suffix)
+    {
+        Assert.True(NetNode.TryParseMobRegistryPayload("4|3,Zombie,1,2" + suffix, out var entries));
+        Assert.False(Assert.Single(entries).HasHealth);
+    }
+
     /// <summary>Steam rejects an unreliable P2P send above this many bytes.</summary>
     private const int SteamUnreliableHardLimitBytes = 1200;
 

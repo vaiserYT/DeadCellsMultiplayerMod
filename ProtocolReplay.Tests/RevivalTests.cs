@@ -85,12 +85,42 @@ public sealed class RevivalTests
         Assert.Equal(None, r.Tick(6 * Second - 1));
         Assert.Equal(Refund, r.Tick(6 * Second));
         Assert.Equal(None, r.Cancel());
+        Assert.Equal(LateSpent, r.Observe(2, 100, false, 1, 1));
         Assert.Equal(None, r.Observe(2, 100, false, 1, 1));
         Assert.Equal(Refund, Waiting().Cancel());
         Assert.Equal(Refund, Waiting().Observe(2, 101, true, 0, 1));
         Assert.Equal(Refund, Waiting().Observe(2, 100, false, 3, 1));
         Assert.Equal(Refund, Waiting().Observe(2, 100, false, 0, 1));
         Assert.Equal(Spent, Waiting(0).Observe(2, 0, false, 0, 1));
+    }
+
+    [Fact]
+    public void DelayedConfirmationDoesNotStealANewReservation()
+    {
+        var r = Waiting();
+        Assert.Equal(Refund, r.Tick(7 * Second));
+        r.Hold(3, 200, 8 * Second);
+        Assert.True(r.Hold(3, 200, 9 * Second));
+        r.Reserve(9 * Second);
+        Assert.Equal(LateSpent, r.Observe(2, 100, false, 1, 1));
+        Assert.Equal(3, r.Pending);
+        Assert.Equal(Refund, r.Observe(3, 200, false, 2, 1));
+    }
+
+    [Fact]
+    public void TimeoutRetryChargesOnceAndDisconnectionForgetsOldReplies()
+    {
+        var r = Waiting();
+        r.Tick(7 * Second);
+        r.Hold(2, 100, 8 * Second);
+        r.Hold(2, 100, 9 * Second);
+        r.Reserve(9 * Second);
+        Assert.Equal(Spent, r.Observe(2, 100, false, 1, 1));
+        Assert.Equal(None, r.Observe(2, 100, false, 1, 1));
+        r = Waiting();
+        r.Tick(7 * Second);
+        r.Reset();
+        Assert.Equal(None, r.Observe(2, 100, false, 1, 1));
     }
 
     [Theory]

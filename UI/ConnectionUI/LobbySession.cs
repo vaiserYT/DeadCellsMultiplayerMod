@@ -149,8 +149,10 @@ namespace DeadCellsMultiplayerMod
             if (previous == NetRole.Client && role != NetRole.Client)
             {
                 GameDataSync.SwapToLocalSerializerSync();
+                var generation = CoopSession.Generation;
                 MainThreadPump.EnqueueCriticalMainThreadCoalesced("game:restore-original-user", () =>
                 {
+                    if (CoopSession.Generation != generation) return;
                     try
                     {
                         var main = dc.Main.Class.ME;
@@ -231,178 +233,12 @@ namespace DeadCellsMultiplayerMod
             _log?.Information("[NetMod] Client received same-run restart {Seed}", seed);
         }
 
-        internal static void QueueHostRestartFromDeath(string reason)
+        // Receiving a restart clears in-run before the replacement hero exists.
+        // A disconnect in that window must still leave the game, not close a lobby.
+        internal static bool NeedsRunExit()
         {
-            var now = DateTime.UtcNow;
             lock (Sync)
-            {
-                if (_role != NetRole.Host)
-                    return;
-                if (now < _deathRestartCooldownUntil)
-                    return;
-                _deathRestartCooldownUntil = now.AddMilliseconds(DeathRestartCooldownMs);
-            }
-
-            MainThreadPump.EnqueueCriticalMainThreadCoalesced("game:host-restart", () =>
-            {
-                ModEntry.ResetDownedPlayersForRestart();
-
-                var game = ModEntry.Instance?.game;
-                if (game?.user == null)
-                {
-                    _log?.Warning("[NetMod] Skipping host restart ({Reason}): game not ready", reason);
-                    return;
-                }
-
-                _log?.Information("[NetMod] Host restarting run ({Reason})", reason);
-                GameDataSync.ClearPendingBossRuneReloadState();
-                GameDataSync.SendBossRune(game.user, NetRef);
-
-                // Drop old generated-level cache before announcing the restart. Otherwise a client
-                // revisiting PrisonStart could consume the PREVIOUS run's cached LSEED/LGRAPH while
-                // the host was still generating the replacement.
-                try { NetRef?.ClearCachedGeneratedLevelStateForRestart(); } catch { }
-                GameDataSync.ResetGeneratedLevelSyncForRestart();
-                GameDataSync.BeginSameRunRestart(GameDataSync.Seed);
-                try { NetRef?.SendRunRestart(GameDataSync.Seed); } catch { }
-
-                var restartLaunch = GameDataSync.BuildSameRunRestartLaunchMode();
-                try
-                {
-                    // Use Dead Cells' normal loading path on the host too. Manually destroying the
-                    // Game and immediately calling User.newGame left skin/cine/runtime objects alive
-                    // during teardown and was a major source of restart/quit crashes.
-                    RestartCurrentWorldWithLoading(game, restartLaunch);
-                }
-                catch (Exception ex)
-                {
-                    GameDataSync.CancelSameRunRestart();
-                    _log?.Warning("[NetMod] Host loading restart failed: {Message}", ex.Message);
-                }
-            });
-        }
-
-        internal static void RestartCurrentWorldWithLoading(dc.pr.Game game, dc.LaunchMode launchMode)
-        {
-            var main = dc.Main.Class.ME;
-            if (main == null)
-                throw new InvalidOperationException("Main is unavailable for restart launch.");
-
-            PrepareCurrentWorldForRestartTransition(game);
-            main.launchGame(launchMode, null, null);
-        }
-
-        internal static void PrepareCurrentWorldForRestartTransition(dc.pr.Game game)
-        {
-            // A restart tears the world down exactly like a biome transition does, so it needs the
-            // same fence: freeze mob sync mutation before the old registries are destroyed, and let
-            // the new level's registry commit reopen it. Without this, packets addressed to the
-            // run being discarded were still applied while it was being disposed.
-            try { DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.QuiesceForLevelTransition(); } catch { }
-
-            try { ModEntry.Instance?.DisposeCoopGhostRuntimeForWorldTeardown(game); } catch { }
-
-            // Client same-run restart tears down PrisonStart via Level.onDispose. Pre-dispose
-            // Homunculi / heal hero.controller here so the later native GC pass cannot hit
-            // Homunculus.dispose's unconditional hero.controller.manualLock write.
-            try { ModEntry.PrepareLevelProcessTeardown(game.curLevel, "client_restart_prepare"); } catch { }
-
-            try
-            {
-                var cine = game.curCine;
-                if (cine != null)
-                {
-                    try { ModEntry.TryAssignProcessController(cine, game); } catch { }
-                    try { cine.destroyed = true; } catch { }
-                    try { cine.disposeImmediately(); } catch { }
-                    if (ReferenceEquals(game.curCine, cine))
-                        game.curCine = null;
-                }
-            }
-            catch
-            {
-            }
-
-            try
-            {
-                if (game.controller != null)
-                    game.controller.manualLock = false;
-            }
-            catch
-            {
-            }
-        }
-
-        internal static void QueueClientRestartFromHostSeed(int seed, string reason)
-        {
-            var connection = NetRef;
-            MarkClientRestartPending();
-            MainThreadPump.EnqueueCriticalMainThreadCoalesced("game:client-restart", () =>
-            {
-                if (connection == null || !ReferenceEquals(NetRef, connection) ||
-                    !connection.IsAlive || _role != NetRole.Client)
-                    return;
-                ModEntry.ResetDownedPlayersForRestart();
-
-                var game = ModEntry.Instance?.game;
-                if (game?.user == null)
-                {
-                    _log?.Warning("[NetMod] Skipping client restart ({Reason}): game not ready", reason);
-                    ClearClientRestartPending();
-                    lock (Sync)
-                    {
-                        _seedArrived = true;
-                        _autoStartTriggered = false;
-                        SignalClientLaunchProgressLocked();
-                    }
-                    return;
-                }
-
-                _log?.Information("[NetMod] Client restarting run from host seed {Seed} ({Reason})", seed, reason);
-                GameDataSync.ClearPendingBossRuneReloadState();
-                GameDataSync.RestoreRemoteUserData(game.user);
-                GameDataSync.ResetGeneratedLevelSyncForRestart();
-                GameDataSync.BeginSameRunRestart(seed);
-                var restartLaunch = GameDataSync.BuildSameRunRestartLaunchMode();
-                try
-                {
-                    RestartCurrentWorldWithLoading(game, restartLaunch);
-                }
-                catch (Exception ex)
-                {
-                    GameDataSync.CancelSameRunRestart();
-                    ClearClientRestartPending();
-                    _log?.Warning("[NetMod] Client loading restart failed: {Message}", ex.Message);
-                }
-            });
-        }
-
-        internal static void TryProcessPendingClientRestart()
-        {
-            int seed;
-            string reason;
-            lock (Sync)
-            {
-                if (_role != NetRole.Client || !_pendingClientRestartSeed.HasValue)
-                    return;
-
-                if (!IsRemoteRunSyncReadyForLaunchLocked())
-                    return;
-
-                seed = _pendingClientRestartSeed.Value;
-                reason = string.IsNullOrWhiteSpace(_pendingClientRestartReason)
-                    ? "host_restart"
-                    : _pendingClientRestartReason;
-                // TickMenu runs the lobby auto-start check immediately after this method.
-                // Keep the restart claim until the replacement hero is ready.
-                MarkClientRestartPending();
-                _pendingClientRestartSeed = null;
-                _pendingClientRestartReason = string.Empty;
-                _pendingAutoStart = false;
-                _autoStartTriggered = false;
-            }
-
-            QueueClientRestartFromHostSeed(seed, reason);
+                return _inActualRun || _pendingClientRestartSeed.HasValue || IsClientRestartPending();
         }
 
         internal static bool HasPendingClientRestart()
@@ -500,6 +336,7 @@ namespace DeadCellsMultiplayerMod
 
         public static void TickMenu(double dt)
         {
+            CoopSession.Tick();
             UpdateHostDisconnectCountdown();
             TryProcessPendingClientRestart();
             if (DateTime.UtcNow < _autoStartRetryAt)
@@ -1393,33 +1230,16 @@ namespace DeadCellsMultiplayerMod
                 _worldExitHandled = true;
             }
 
-            var roleBefore = _role;
-            if (roleBefore == NetRole.Host)
-            {
-                try { NetRef?.SendControlAndFlush("KICK", 320); } catch { }
-            }
-
             try
             {
-                NetRef?.Dispose();
+                var client = _role == NetRole.Client;
+                StopNetworkFromMenu("world_exit");
+                _menuSelection = NetRole.None;
+                if (client) ForceExitToMainMenu();
             }
-            catch { }
-
-            SetRole(NetRole.None);
-            NetRef = null;
-            ResetClientConnectState();
-            ResetLobbyReadyState();
-            _menuSelection = NetRole.None;
-            ResetSteamState();
-
-            if (roleBefore == NetRole.Client)
+            finally
             {
-                ForceExitToMainMenu();
-            }
-
-            lock (Sync)
-            {
-                _worldExitHandled = false;
+                lock (Sync) _worldExitHandled = false;
             }
         }
     }

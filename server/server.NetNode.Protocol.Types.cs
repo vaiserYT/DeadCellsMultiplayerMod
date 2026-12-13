@@ -253,8 +253,18 @@ public sealed partial class NetNode
         public readonly double X;
         public readonly double Y;
 
-        public MobRegistryEntry(int netId, int generation, string type, double x, double y)
+        // Optional trailing fields keep legacy protocol-28 registry rows readable.
+        public readonly int Life;
+        public readonly int MaxLife;
+        // Match ClientMobState.ReplicaLife: native scaling sometimes leaves a
+        // full-health enemy one point over its nominal max (e.g. Worm on Continue).
+        public bool HasHealth => Life > 0 && MaxLife > 0 && Life - MaxLife <= 1;
+
+        public MobRegistryEntry(int netId, int generation, string type, double x, double y,
+            int life = 0, int maxLife = 0)
         {
+            Life = life;
+            MaxLife = maxLife;
             NetId = netId;
             Generation = generation;
             Type = type ?? string.Empty;

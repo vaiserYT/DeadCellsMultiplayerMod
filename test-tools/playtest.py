@@ -160,22 +160,26 @@ class Suite:
                          x["run"] == a["run"] and x["frame"] > a["frame"] and y["frame"] > b["frame"],
                          "both game loops to advance")
 
-    def run(self, case):
+    def preflight(self, case):
         h, c = self.both("probe")
         require(h["pid"] != c["pid"], "both endpoints refer to one process")
         for peer, state in zip(self.peers, (h, c)):
             peer.pid = state["pid"]
         require(all(h[k] == c[k] for k in ("protocol", "channel", "version")), "incompatible builds")
-        if case == "inspect":
-            for name, p in zip(("host", "client"), (h, c)):
-                print(name, json.dumps(p, ensure_ascii=False))
-            return
-        if case not in ("smoke", "perf"):
+        if case not in ("inspect", "smoke", "perf"):
             require(self.args.mutate, "use --mutate only for disposable beta runs")
             require(h["channel"] == "beta" and h["slot"] != c["slot"] and
                     all(str(p["slot"]) == p["pinnedSlot"] and p["slot"] == p["activeSlot"]
                         and 0 <= p["slot"] <= 5 for p in (h, c)),
                     "need beta builds and different DCCM_SAVE_SLOT values (0..5)")
+        return h, c
+
+    def run(self, case):
+        h, c = self.preflight(case)
+        if case == "inspect":
+            for name, p in zip(("host", "client"), (h, c)):
+                print(name, json.dumps(p, ensure_ascii=False))
+            return
         if case == "text":
             require(all(p["title"] and not p["inRun"] and p["role"] == "None" for p in (h, c)),
                     "need two idle title screens")
@@ -192,9 +196,14 @@ class Suite:
                     "need two idle title screens")
             if case == "continue":
                 original = self.both("progress")
-            self.call(0, f"menu host {self.args.port}")
-            self.wait(lambda a, b: a["role"] == "Host" and a["listening"] == self.args.port, "listener")
-            self.call(1, f"menu join {self.args.port}")
+            if getattr(self.args, "loopback_steam", False):
+                for i, command in enumerate(("menu hoststeam", "menu joinsteam")):
+                    reply = self.call(i, command)
+                    require("loopback Steam" in reply and reply.startswith("OK"), f"{command}: {reply}")
+            else:
+                self.call(0, f"menu host {self.args.port}")
+                self.wait(lambda a, b: a["role"] == "Host" and a["listening"] == self.args.port, "listener")
+                self.call(1, f"menu join {self.args.port}")
             self.wait(lambda a, b: a["connected"] and b["connected"] and b["role"] == "Client", "connection")
             self.both("menu ready")
             self.wait(lambda a, b: a["allReady"] and b["ready"], "lobby ready")
@@ -265,12 +274,13 @@ class Suite:
         elif case == "head":
             self.head()
         elif case.startswith("revive-"):
-            self.revive(before, 0 if case.endswith("-host") else 1, case.startswith("revive-guard-"))
+            self.revive(before, 0 if case.endswith("-host") else 1, case.startswith("revive-guard-"),
+                        case.startswith("revive-late-"))
         after = self.check_world()
         for key in ("session", "run", "runSeed") + (() if case == "exit" else ("level", "branch", "mapSeed")):
             require(before[0][key] == after[0][key], f"unexpected change of {key}")
 
-    def revive(self, states, victim, guard=False):
+    def revive(self, states, victim, guard=False, late=False):
         helper = 1 - victim
         target, sender = states[victim], states[helper]
         flasks = sender["revival"]["flasks"]
@@ -300,7 +310,15 @@ class Suite:
                       p[helper]["revival"]["flasks"] == flasks-1, "one reserved charge")
             self.wait(lambda *p: not p[helper]["revival"]["pending"] and p[victim]["downed"] and
                       p[helper]["revival"]["flasks"] == flasks, "timeout returned the charge")
+        if late:
+            require(self.call(helper, "delayrevive") == "OK", "cannot delay revive receipt")
         self.call(helper, "holdrevive")
+        if late:
+            self.wait(lambda *p: p[helper]["revival"]["pending"] == target["player"] and
+                      p[helper]["revival"]["flasks"] == flasks-1 and not p[victim]["downed"],
+                      "helper waiting for delayed receipt")
+            self.wait(lambda *p: not p[helper]["revival"]["pending"] and
+                      p[helper]["revival"]["flasks"] == flasks, "temporary refund")
         self.wait(lambda *p: paired(*p) and not p[victim]["downed"] and p[victim]["life"] > 0 and
                   target["player"] not in p[helper]["revival"]["remote"] and
                   not p[helper]["revival"].get("pending") and
@@ -377,10 +395,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", nargs="?", default="inspect",
                         choices=["inspect", "smoke", "newgame", "continue", "runes", "mob", "head", "text",
-                                 "revive-host", "revive-client", "revive-guard-host", "revive-guard-client", "exit", "perf"])
+                                 "revive-host", "revive-client", "revive-guard-host", "revive-guard-client",
+                                 "revive-late-host", "revive-late-client", "exit", "perf"])
     transport = parser.add_mutually_exclusive_group()
     transport.add_argument("--pids", type=int, nargs=2, metavar=("HOST", "CLIENT"))
     transport.add_argument("--http", type=int, nargs=2, default=(8790, 8791), metavar=("HOST", "CLIENT"))
+    parser.add_argument("--loopback-steam", action="store_true", help="newgame/continue via test Steam bridge")
     parser.add_argument("--port", type=int, default=1234)
     parser.add_argument("--dest", help="exit scenario only: choose a specific destination")
     parser.add_argument("--first", choices=["host", "client"], help="activate one side 2.5 s earlier")

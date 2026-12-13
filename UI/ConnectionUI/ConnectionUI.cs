@@ -19,14 +19,12 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 {
     /// <summary>
     /// Visual hub for the multiplayer menu. LobbySession keeps all networking/state logic; this
-    /// Process renders the pretty button screens (host/join LAN &amp; Steam, lobby status, errors).
+    /// view renders the pretty button screens (host/join LAN &amp; Steam, lobby status, errors).
     /// LobbySession feeds it through <see cref="BeginMenu"/>/<see cref="AddPendingButton"/>/
     /// <see cref="AddPendingInfo"/>/<see cref="CommitMenu"/>, and toggles the lobby display via
     /// <see cref="ShowLobbyMode"/>.
     /// </summary>
-    public partial class ConnectionUI :
-    Process,
-    IEventReceiver
+    public partial class ConnectionUI
     {
         // ---------------------------------------------------------------- palette
         private static readonly int PanelInner = 0x14161F;
@@ -108,7 +106,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private dc.h2d.Object? _menuHitRoot;
         // Custom styled panel root (replaces UIBox for hub + other menus).
         private dc.h2d.Object? _panelRoot;
-        private readonly List<(double X, double Y, double W, double H, Action Cb)> _menuHitRects = new();
         private bool _menuVisible;
         private int _layoutW = 255;
         private int _layoutH = 720;
@@ -122,6 +119,33 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         /// <summary>Same callback as the screen's Back/Disconnect button; fired on Escape.</summary>
         private Action? _menuEscapeAction;
 
+        // HashLink can retain a native Interactive after its screen has been removed.
+        // Only capture an index and the binding table in native callbacks. Clearing
+        // the table releases the screen and invalidates clicks from earlier layouts.
+        private sealed class HitBindings
+        {
+            private readonly List<Action<Event>> _actions = new();
+            private long _generation;
+
+            public HlAction<Event> Bind(Action<Event> action)
+            {
+                var generation = _generation;
+                var index = _actions.Count;
+                _actions.Add(action);
+                return new HlAction<Event>(e =>
+                {
+                    if (_generation == generation) _actions[index](e);
+                });
+            }
+
+            public void Clear()
+            {
+                _generation++;
+                _actions.Clear();
+            }
+        }
+
+        private readonly HitBindings _menuHits = new(), _panelHits = new(), _promptHits = new();
         private static ConnectionUI? Instance;
 
         internal static object? LobbyTextMetrics() =>
@@ -140,15 +164,23 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private HSprite? spriteui;
         private readonly LifecycleTracker _lifecycle = new("ConnectionUI");
         private readonly long _lifecycleGeneration;
+        internal bool IsLiveMenu => _lifecycle.IsCurrent(_lifecycleGeneration);
 
-        public ConnectionUI(Process parent) : base(parent)
+        // A managed subclass of Process is rooted by HashLink even after disposal.
+        // Attach only a display object to the native screen. Its callbacks below
+        // are static, so a former screen never owns the managed menu.
+        private readonly TitleScreen parent;
+        internal readonly dc.h2d.Object root;
+
+        private ConnectionUI(TitleScreen parent)
         {
+            this.parent = parent;
             _lifecycleGeneration = _lifecycle.Start();
             Instance = this;
-            this.createRoot(parent.root);
+            root = new dc.h2d.Object(parent.root);
             MainPageLightingInitializer mainPage = new MainPageLightingInitializer(this);
             this.BuildUI();
-            EventSystem.AddReceiver(this);
+            if (TestHarness.Enabled) TestHarness.TrackMenu(this);
             this.root.visible = set_visible;
         }
 
@@ -189,7 +221,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             try
             {
                 if (!instance._lifecycle.IsCurrent(instance._lifecycleGeneration) ||
-                    instance.root == null || instance.destroyed)
+                    instance.root == null || instance.parent.destroyed)
                 {
                     Instance = null;
                     return null;
@@ -314,7 +346,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             this.rootFlow.set_verticalAlign(new FlowAlign.Middle());
             this.rootFlow.set_horizontalAlign(new FlowAlign.Right());
 
-            base.root.addChild(this.rootFlow);
+            this.root.addChild(this.rootFlow);
             this.onResize();
         }
 
@@ -349,6 +381,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             var host = this._panelRoot;
             if (host == null)
                 return;
+            _menuHits.Clear();
             this._menuRoot?.remove();
             this._menuRoot = new dc.h2d.Object(null);
             host.addChild(this._menuRoot);
@@ -356,7 +389,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             this._menuHoverRoot = new dc.h2d.Object(this._menuRoot);
             this._menuLabelRoot = new dc.h2d.Object(this._menuRoot);
             this._menuHitRoot = new dc.h2d.Object(this._menuRoot);
-            this._menuHitRects.Clear();
             ClearHoverBorder();
             this._menuEscapeAction = null;
             // Lobby-created screens (host status / client waiting): Escape must not fire Back/Disconnect.
@@ -801,22 +833,25 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             hit.x = x;
             hit.y = y;
             var cb = btn.OnClick;
+            var generation = CoopSession.Generation;
             double hx = x, hy = y, hw = w, hh = h;
-            hit.onOver = new HlAction<Event>(_ =>
+            hit.onOver = _menuHits.Bind(_ =>
             {
                 if (fieldHover)
                     SetFieldHoverBorder(hx, hy, hw, hh);
                 else
                     SetHoverBorder(hx, hy, hw, hh);
             });
-            hit.onOut = new HlAction<Event>(_ => ClearHoverBorder());
-            hit.onClick = new HlAction<Event>(_ =>
+            hit.onOut = _menuHits.Bind(_ => ClearHoverBorder());
+            hit.onClick = _menuHits.Bind(_ =>
             {
+                if (!ReferenceEquals(Instance, this) || !ReferenceEquals(_menuHitRoot, hitParent) ||
+                    generation != CoopSession.Generation || !_menuVisible || _promptOpen)
+                    return;
                 ClearHoverBorder();
                 try { cb(); }
                 catch (Exception ex) { Log.Debug("[ConnectionUI] Button callback failed: {Message}", ex.Message); }
             });
-            this._menuHitRects.Add((x, y, w, h, cb));
         }
 
         private void SetHoverBorder(double x, double y, double w, double h)
@@ -868,6 +903,8 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 
         private void DismissMenuUi()
         {
+            _menuHits.Clear();
+            _panelHits.Clear();
             this._menuVisible = false;
             this._hubLayout = false;
             this._mode = UiMode.Lobby;
@@ -885,7 +922,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             ClearLobbyPanel();
             try { this._panelRoot?.remove(); } catch { }
             this._panelRoot = null;
-            this._menuHitRects.Clear();
         }
 
         private static void CenterMenuText(dc.ui.Text text, string label, double regionX, double regionW, double customScale)
@@ -1193,6 +1229,15 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 
         private void clean()
         {
+            _menuHits.Clear();
+            _panelHits.Clear();
+            _promptHits.Clear();
+            if (ReferenceEquals(Instance, this))
+            {
+                PendingButtons.Clear();
+                PendingInfos.Clear();
+            }
+            _menuEscapeAction = null;
             ClearLobbyCodeUi();
             ClearLobbyPanel();
             ClearHoverBorder();
@@ -1207,6 +1252,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             this._panelRoot = null;
             this.rootFlow?.remove();
             this.inter?.remove();
+            this.inter = null;
             this.sprites.Clear();
         }
 
@@ -1214,10 +1260,9 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private const int SideContentWidth = 560;
         private const double NavButtonClusterWidth = 780.0;
         private const double MenuTextScaleBoost = 1.15;
-        public override void onResize()
+        private void onResize()
         {
-            base.onResize();
-            if (this.rootFlow == null || base.root == null)
+            if (this.rootFlow == null || this.root == null)
                 return;
 
             var win = dc.hxd.Window.Class.getInstance();
@@ -1307,7 +1352,8 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             this._panelRoot.set_visible(true);
 
             this.inter = new dc.h2d.Interactive(panelW, panelH, this._panelRoot, null);
-            this.inter.onClick = new HlAction<Event>(this.OnClick);
+            _panelHits.Clear();
+            this.inter.onClick = _panelHits.Bind(this.OnClick);
         }
 
         private void BGtext()
@@ -1316,11 +1362,10 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             EnsureLobbyPanel();
         }
 
-        public override void update()
+        private void update()
         {
             var perfEnabled = RuntimeHitchWatch.Enabled;
             var perfStart = perfEnabled ? RuntimeHitchWatch.Start() : 0L;
-            base.update();
 
             // Some display-mode changes do not dispatch Process.onResize. Detect them from the
             // live window and rebuild after the game has applied the new metrics, otherwise text
@@ -1385,13 +1430,9 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             }
         }
 
-        public override void onDispose()
+        private void onDispose()
         {
-            if (!_lifecycle.TryBeginStop())
-            {
-                base.onDispose();
-                return;
-            }
+            if (!_lifecycle.TryBeginStop()) return;
 
             try
             {
@@ -1405,13 +1446,12 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 _lifecycle.MarkDisposed();
                 if (ReferenceEquals(Instance, this))
                     Instance = null;
-                base.onDispose();
+                try { root.remove(); } catch { }
             }
         }
 
-        public override void postUpdate()
+        private void postUpdate()
         {
-            base.postUpdate();
             // Title-screen processes can overwrite DirLighted globals after our update().
             // Push them again so ColorMap stays in the linked shader while the lobby is up.
             if (this._lobbyBeheadedRoot != null)
@@ -1446,23 +1486,8 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 
         private void OnClick(Event e)
         {
-            // Menu buttons (hit rects relative to the styled panel Interactive).
-            if (this._menuVisible && this._menuRoot != null && this._menuRoot.visible)
-            {
-                var x = e.relX;
-                var y = e.relY;
-                for (int i = 0; i < this._menuHitRects.Count; i++)
-                {
-                    var r = this._menuHitRects[i];
-                    if (x >= r.X && x <= r.X + r.W && y >= r.Y && y <= r.Y + r.H)
-                    {
-                        try { r.Cb(); }
-                        catch (Exception ex) { Log.Debug("[ConnectionUI] Button callback failed: {Message}", ex.Message); }
-                        return;
-                    }
-                }
-            }
-
+            // Buttons own their hit events. Replaying the same click against a rebuilt
+            // panel can otherwise activate Back on the newly opened lobby.
             // Lobby card click → copy Steam lobby code when present.
             if (this._lobbyPanelRoot == null || !this._lobbyPanelRoot.visible)
                 return;
@@ -1484,8 +1509,37 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 MultiplayerUI.PushSystemMessage("Lobby id copied to clipboard");
         }
 
+        private static ConnectionUI? ForScreen(TitleScreen screen)
+        {
+            var ui = Instance;
+            if (ui == null || !ui.IsLiveMenu) return null;
+            return ReferenceEquals(ui.parent, screen) ||
+                (screen.HashlinkPointer != 0 && screen.HashlinkPointer == ui.parent.HashlinkPointer)
+                ? ui : null;
+        }
+
         public static void Initialize(ModEntry entry)
         {
+            Hook_TitleScreen.update += static (orig, screen) =>
+            {
+                orig(screen);
+                ForScreen(screen)?.update();
+            };
+            Hook_TitleScreen.postUpdate += static (orig, screen) =>
+            {
+                orig(screen);
+                ForScreen(screen)?.postUpdate();
+            };
+            Hook_TitleScreen.onResize += static (orig, screen) =>
+            {
+                orig(screen);
+                ForScreen(screen)?.onResize();
+            };
+            Hook_TitleScreen.onDispose += static (orig, screen) =>
+            {
+                try { ForScreen(screen)?.onDispose(); }
+                finally { orig(screen); }
+            };
             entry.Logger.Information("\x1b[32m[[ModEntry.ConnectionUI] Initializing ConnectionUI...]\x1b[0m ");
         }
 
@@ -1494,13 +1548,9 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         /// </summary>
         public static void EnsureCreated(TitleScreen screen)
         {
-            var live = TryGetLiveInstance();
-            if (live != null && ReferenceEquals(live.parent, screen))
-                return;
-
-            Instance = null;
+            if (ForScreen(screen) != null) return;
+            Instance?.onDispose();
             var connectionUI = new ConnectionUI(screen);
-            screen.addChild(connectionUI);
             try
             {
                 connectionUI.root?.set_visible(false);

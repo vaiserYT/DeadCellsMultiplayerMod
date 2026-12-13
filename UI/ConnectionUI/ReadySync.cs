@@ -24,6 +24,7 @@ namespace DeadCellsMultiplayerMod
         internal static void ResetLobbyLaunchStateLocked()
         {
             StopHostRunLaunchBeacon("lobby_launch_state_reset");
+            ClearClientRestartPending();
             _clientLevelGraphWaitStartedTicks = 0;
             _clientLevelGraphWaitExpired = false;
             // A pending join spawn belongs to the session that observed the host playing; it must

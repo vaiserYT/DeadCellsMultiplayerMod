@@ -729,10 +729,12 @@ namespace DeadCellsMultiplayerMod
                         !string.Equals(clientLastHeadAnims[index], remote.HeadAnim, StringComparison.Ordinal))
                     {
                         var headAnimStart = RuntimeHitchWatch.Start();
-                        PlayGhostHeadAnim(client, remote.HeadAnim);
-                        clientLastHeadAnims[index] = remote.HeadAnim;
-                        playedHeadAnims++;
-                        headDirty = true;
+                        if (TryPlayGhostHeadAnim(client, remote.HeadAnim))
+                        {
+                            clientLastHeadAnims[index] = remote.HeadAnim;
+                            playedHeadAnims++;
+                            headDirty = true;
+                        }
                         if (perfEnabled)
                             LogGhostRuntimeStepIfSlow(
                                 "ModEntry.ReceiveGhostCoords.PlayGhostHeadAnim",
@@ -1815,13 +1817,17 @@ namespace DeadCellsMultiplayerMod
             return false;
         }
 
-        private void PlayGhostHeadAnim(GhostKing client, string anim)
+        private static bool TryPlayGhostHeadAnim(GhostKing client, string anim)
         {
-            if (client == null || client?.head == null || client?.head?.customHeadSpr._animManager == null) return;
-            if (string.IsNullOrWhiteSpace(anim)) return;
-            var animManager = client.head.customHeadSpr._animManager;
-            animManager.play(anim.AsHaxeString(), null, null).loop(null);
-            animManager.genSpeed = 0.4;
+            // Default heads have no custom sprite. During Continue a custom sprite
+            // may also arrive after its animation. Only cache a successful play.
+            var manager = client?.head?.customHeadSpr?._animManager;
+            if (manager == null || string.IsNullOrWhiteSpace(anim)) return false;
+            var playback = manager.play(anim.AsHaxeString(), null, null);
+            if (playback == null) return false;
+            playback.loop(null);
+            manager.genSpeed = 0.4;
+            return true;
         }
 
         private void SendHeroAnim(string anim, int? queueAnim, bool? g, bool force = false)

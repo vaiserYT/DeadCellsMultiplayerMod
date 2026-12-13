@@ -254,6 +254,13 @@ internal static class MobWireCodec
                 AppendInvariant(sb, e.X);
                 sb.Append(',');
                 AppendInvariant(sb, e.Y);
+                if (e.HasHealth)
+                {
+                    sb.Append(',');
+                    AppendInvariant(sb, e.Life);
+                    sb.Append(',');
+                    AppendInvariant(sb, e.MaxLife);
+                }
             }
         }
         sb.Append('\n');

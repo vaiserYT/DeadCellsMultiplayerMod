@@ -6,7 +6,10 @@ namespace DeadCellsMultiplayerMod;
 // reservation until the victim reports who actually revived them.
 internal sealed class RevivalCoordinator
 {
-    internal enum Result { None, Spent, Refund }
+    internal enum Result { None, Spent, Refund, LateSpent }
+    // A lost request must not lock the flask. After a timeout keep only the
+    // down identity, never a reference to the player, flask or transport.
+    private readonly Dictionary<int, long> _refunded = new();
     private const double HoldSeconds = Core.Constants.GameConstants.ReviveHoldSeconds;
     private const double ReplySeconds = 4;
     private long _holdStart, _holdDownId, _deadline, _pendingDownId;
@@ -53,12 +56,23 @@ internal sealed class RevivalCoordinator
             throw new InvalidOperationException("A revive requires one completed hold.");
         Pending = Holding;
         _pendingDownId = _holdDownId;
+        _refunded.Remove(Pending);
         _deadline = now + (long)(Stopwatch.Frequency * ReplySeconds);
         CancelHold();
     }
 
     internal Result Observe(int target, long downId, bool down, int revivedBy, int helper)
     {
+        if (_refunded.TryGetValue(target, out var expired))
+        {
+            if (down && downId > expired)
+                _refunded.Remove(target);
+            if (!down && downId == expired)
+            {
+                _refunded.Remove(target);
+                return helper > 0 && revivedBy == helper ? Result.LateSpent : Result.None;
+            }
+        }
         if (Pending == 0 || target != Pending)
             return Result.None;
         if (downId != _pendingDownId)
@@ -70,7 +84,21 @@ internal sealed class RevivalCoordinator
         return downId == 0 || revivedBy == helper ? Result.Spent : Result.Refund;
     }
 
-    internal Result Tick(long now) => Pending != 0 && now >= _deadline ? Cancel() : Result.None;
+    internal Result Tick(long now)
+    {
+        if (Pending == 0 || now < _deadline) return Result.None;
+        if (_pendingDownId > 0) _refunded[Pending] = _pendingDownId;
+        return Cancel();
+    }
+
+    internal void Forget(int target) => _refunded.Remove(target);
+
+    internal Result Reset()
+    {
+        _refunded.Clear();
+        CancelHold();
+        return Cancel();
+    }
 
     internal Result Cancel()
     {

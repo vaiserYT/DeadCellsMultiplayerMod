@@ -158,10 +158,12 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
                 double x;
                 double y;
+                int life, maxLife;
                 try
                 {
-                    if (mob.destroyed || mob.life <= 0)
+                    if (mob.destroyed || (life = mob.life) <= 0)
                         continue;
+                    maxLife = mob.maxLife;
                     x = GetWorldX(mob);
                     y = GetWorldY(mob);
                 }
@@ -171,8 +173,21 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 }
 
                 var type = BuildMobStateTypeSignature(mob);
-                dst.Add(new NetNode.MobRegistryEntry(netId, generation, type, x, y));
+                dst.Add(new NetNode.MobRegistryEntry(netId, generation, type, x, y, life, maxLife));
             }
+        }
+
+        // Sleeping mobs may not receive a full state until a player approaches.
+        // Never replay the initial HP on heartbeat, after a hit, or over an active target.
+        private readonly HashSet<int> _seededHealth = new();
+
+        private void SeedHealthLocked(Mob mob, NetNode.MobRegistryEntry entry)
+        {
+            if (!entry.HasHealth || !_seededHealth.Add(entry.NetId) ||
+                session.Replication.TryGetTargetLocked(mob, out _) || mob.destroyed ||
+                mob.life <= 0 || mob.life < mob.maxLife)
+                return;
+            session.Lifecycle.ApplyAuthoritativeLifeState(mob, entry.Life, entry.MaxLife);
         }
 
         internal void ConsumeIncomingMobRegistry(NetNode net)
@@ -208,6 +223,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                             already != null &&
                             DoesMobMatchStateType(already, entry.Type))
                         {
+                            SeedHealthLocked(already, entry);
                             continue;
                         }
 
@@ -222,6 +238,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                             bound != null)
                         {
                             _registryBindReservedScratch.Add(bound);
+                            SeedHealthLocked(bound, entry);
                             MobSyncTrace.LogBindSyncId(
                                 "mobreg_bind",
                                 entry.NetId,
@@ -275,6 +292,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                                 trackedMobIndices[spawned] = trackedMobs.Count - 1;
                             }
                             _registryBindReservedScratch.Add(spawned);
+                            SeedHealthLocked(spawned, entry);
 
                             MobSyncTrace.LogBindSyncId(
                                 "mobreg_spawn",

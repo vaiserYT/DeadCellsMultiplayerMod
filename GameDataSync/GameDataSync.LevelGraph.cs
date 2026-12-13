@@ -539,6 +539,16 @@ namespace DeadCellsMultiplayerMod
 
         internal static void ResetTransientNetworkState()
         {
+            // A new peer has never received the last session's boss-cell value.
+            // Continue can enter graph generation without a live title-screen user.
+            lock (_bossRuneLock)
+            {
+                _hostBossRune = null;
+                _remoteBossRune = null;
+                _hasRemoteBossRune = false;
+            }
+            _lastHeroSkinSyncNet = _lastHeroHeadSkinSyncNet = null;
+            _lastHeroSkinSyncPayload = _lastHeroHeadSkinSyncPayload = null;
             lock (_levelSeedLock)
             {
                 _remoteLevelSeedsByLevelId.Clear();

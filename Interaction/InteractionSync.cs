@@ -124,8 +124,20 @@ public partial class InteractionSync :
 
     private long _nextPressurePlateSequence = SequenceClock.Start();
 
+    private static InteractionSync? s_instance;
+
+    internal static void ReleaseSession()
+    {
+        if (s_instance is not { } sync) return;
+        sync._ledgerRequestedNet = sync._ledgerSession = null;
+        sync._ledgerRequestedLevel = null;
+        sync._worldLedger.Clear();
+        sync.EnsureInteractionRuntimeLevel(null);
+    }
+
     public InteractionSync(ModEntry entry)
     {
+        s_instance = this;
         _log = entry.Logger;
         EventSystem.AddReceiver(this);
     }

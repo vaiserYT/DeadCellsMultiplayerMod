@@ -147,11 +147,21 @@ public partial class LevelExitSync :
     private long _firstMissTicks;
     private long _nextLookupTicks;
 
+    // Proxies can change while a native level is still in use. A map name or
+    // seed alone cannot distinguish a replacement created by a same-seed restart.
+    private static bool SameLevel(Level? left, Level? right)
+    {
+        if (ReferenceEquals(left, right)) return true;
+        if (left == null || right == null) return false;
+        var ptr = left.HashlinkPointer;
+        return ptr != 0 && ptr == right.HashlinkPointer;
+    }
+
     internal static bool IsIndexedForDiagnostics(Exit exit)
     {
         var self = s_instance;
         var level = ModEntry.me?._level;
-        if (self == null || level == null || !ReferenceEquals(level, self._exitCandidatesLevel) ||
+        if (self == null || level == null || !SameLevel(level, self._exitCandidatesLevel) ||
             !IsTrackedExitTargetCandidate(level, exit))
             return false;
 
@@ -369,10 +379,10 @@ public partial class LevelExitSync :
     private void Hook_Level_onDispose(Hook_Level.orig_onDispose orig, Level self)
     {
         var localLevel = ModEntry.me?._level;
-        if (localLevel != null && ReferenceEquals(localLevel, self))
+        if (localLevel != null && SameLevel(localLevel, self))
             ModEntry.PrepareRemoteKingsForLevelTransition("level-onDispose-current");
 
-        if (ReferenceEquals(_exitCandidatesLevel, self))
+        if (SameLevel(_exitCandidatesLevel, self))
         {
             _exitCandidatesLevel = null;
             _exitTargetCandidates.Clear();
@@ -484,7 +494,7 @@ public partial class LevelExitSync :
         EnsureExitSession(net);
 
         var currentLevel = hero._level;
-        if (!ReferenceEquals(_lastLevel, currentLevel))
+        if (!SameLevel(_lastLevel, currentLevel))
             ResetLevelState(currentLevel);
 
         ReleaseStuckTransition();
@@ -567,6 +577,14 @@ public partial class LevelExitSync :
 
         ReportStalledExitRendezvous(net);
         UpdateExitPointer(net);
+    }
+
+    internal static void ReleaseSession()
+    {
+        if (s_instance is not { } exits) return;
+        exits._exitSessionNet = null;
+        exits.ResetLevelState(null);
+        exits.ResetTeamCatchUp();
     }
 
     private void EnsureExitSession(NetNode net)
@@ -1907,18 +1925,20 @@ public partial class LevelExitSync :
             return;
         }
 
-        if (ReferenceEquals(_exitCandidatesLevel, level))
+        if (SameLevel(_exitCandidatesLevel, level))
         {
             // The list can be filled while the level is still being populated (some rooms are
             // activated in two steps), and an exit created afterwards under another level object
             // never reaches the add hook. A door missing from this list is invisible to the
-            // rendezvous and made the host's commit look like a world desync, stranding the
-            // client. Re-check at most once a second, and only when the entity count moved.
+            // rendezvous. A partially loaded level can also discard all candidates
+            // before their owner is assigned without changing either entity count.
+            // Retry an empty index at most once a second.
             var now = Stopwatch.GetTimestamp();
             if (now < _exitCandidatesRecheckTicks)
                 return;
             _exitCandidatesRecheckTicks = now + Stopwatch.Frequency;
-            if ((level.entities?.length ?? 0) == _exitCandidatesEntityCount &&
+            if (_exitTargetCandidates.Count != 0 &&
+                (level.entities?.length ?? 0) == _exitCandidatesEntityCount &&
                 (level.qTreeEntities?.length ?? 0) == _exitCandidatesTreeCount)
                 return;
         }
@@ -1957,7 +1977,7 @@ public partial class LevelExitSync :
 
     private void TryTrackExitTargetCandidate(Level? level, Entity? entity)
     {
-        if (!ReferenceEquals(_exitCandidatesLevel, level) || !IsSupportedExitTarget(entity))
+        if (!SameLevel(_exitCandidatesLevel, level) || !IsSupportedExitTarget(entity))
             return;
 
         if (_exitTargetCandidates.Contains(entity))
@@ -1972,7 +1992,7 @@ public partial class LevelExitSync :
 
     private void TryUntrackExitTargetCandidate(Level? level, Entity? entity)
     {
-        if (!ReferenceEquals(_exitCandidatesLevel, level) || entity == null)
+        if (!SameLevel(_exitCandidatesLevel, level) || entity == null)
             return;
 
         var removed = false;
@@ -1998,7 +2018,7 @@ public partial class LevelExitSync :
     {
         if (!IsSupportedExitTarget(entity))
             return false;
-        if (!ReferenceEquals(entity!._level, level))
+        if (!SameLevel(entity!._level, level))
             return false;
         if (SafeRead(() => entity.destroyed, false))
             return false;
@@ -2207,7 +2227,7 @@ public partial class LevelExitSync :
             var remove = door == null || currentLevel == null;
             if (!remove && door != null)
             {
-                remove = !ReferenceEquals(door._level, currentLevel) || SafeRead(() => door.destroyed, true);
+                remove = !SameLevel(door._level, currentLevel) || SafeRead(() => door.destroyed, true);
             }
 
             if (!remove)
@@ -2314,7 +2334,7 @@ public partial class LevelExitSync :
         target = null;
         insideCircle = false;
         if (!_nearestExitCacheHasValue ||
-            !ReferenceEquals(_nearestExitCacheLevel, level) ||
+            !SameLevel(_nearestExitCacheLevel, level) ||
             _nearestExitCacheCandidatesVersion != _exitTargetCandidatesVersion)
         {
             return false;

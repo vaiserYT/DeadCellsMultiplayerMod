@@ -40,10 +40,11 @@ namespace DeadCellsMultiplayerMod
             if (CurrentRole != NetRole.Client)
                 return;
 
+            var connection = NetRef;
             var safeReason = string.IsNullOrWhiteSpace(reason) ? "authoritative world sync failed" : reason.Trim();
             MainThreadPump.EnqueueCriticalMainThreadCoalesced("game:abort-world-desync", () =>
             {
-                if (CurrentRole != NetRole.Client)
+                if (CurrentRole != NetRole.Client || !ReferenceEquals(connection, NetRef))
                     return;
 
                 _log?.Error("[NetMod][LevelSync] Aborting client session instead of continuing a divergent world: {Reason}", safeReason);
@@ -147,8 +148,7 @@ namespace DeadCellsMultiplayerMod
                 UiButton(GetText.Instance.GetString("Back"), () =>
                 {
                     var transport = _menuTransport;
-                    StopNetworkFromMenu();
-                    SetRole(NetRole.None);
+                    StopNetworkFromMenu("host_back_button");
                     _menuSelection = NetRole.None;
                     // Return to the setup screen that led here — never hide ConnectionUI after Show*.
                     if (transport == ConnectionTransport.Lan)
@@ -299,21 +299,20 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
-        internal static void StopNetworkFromMenu()
+        internal static void StopNetworkFromMenu([System.Runtime.CompilerServices.CallerMemberName] string reason = "")
         {
+            // The receive loop may have already won the disconnect race. A duplicate
+            // stop must not cancel the pending return to title or its save guard.
+            if (NetRef == null && _hostDisconnectCountdownActive)
+                return;
             ResetHostDisconnectCountdown();
-            try
-            {
-                ModEntry.Instance?.StopNetworkFromMenu();
-            }
-            catch { }
-            lock (Sync)
-            {
-                ResetLobbyLaunchStateLocked();
-                ResetRemoteCoopStateLocked();
-            }
+            try { ModEntry.Instance?.ReleaseNetworkSession(reason); }
+            catch (Exception ex) { _log?.Error(ex, "[CoopSession] Failed to release {Reason}", reason); }
+            ClearNetworkCaches();
+            ResetContinueWorldTransfer();
             ResetLobbyReadyState();
             ResetSteamState();
+            _inHostStatusMenu = _inClientWaitingMenu = false;
         }
 
         internal static void EditUsername(TitleScreen screen)
@@ -347,7 +346,7 @@ namespace DeadCellsMultiplayerMod
                 }
                 ConnectionUI.NotifyConnectionsChanged();
 
-                if (_menuSelection == NetRole.Host)
+                if (!_inActualRun && _menuSelection == NetRole.Host)
                 {
                     var ts = GetTitleScreen();
                     if (ts != null) ShowHostStatusMenu(ts);
@@ -356,7 +355,7 @@ namespace DeadCellsMultiplayerMod
             else if (role == NetRole.Client)
             {
                 ConnectionUI.NotifyConnectionsChanged();
-                if (_menuSelection == NetRole.Client)
+                if (!_inActualRun && _menuSelection == NetRole.Client)
                 {
                     var ts = GetTitleScreen();
                     if (ts != null) ShowClientWaitingMenu(ts);
@@ -411,7 +410,7 @@ namespace DeadCellsMultiplayerMod
             // Clear launch ACK/queued/ready state before any reconnect can reuse this NetNode.
             // This matters when one peer restarts its process while the other peer stays alive.
             try { RunLaunchCoordinator.OnRemoteDisconnected(role); } catch { }
-            try { ModEntry.Instance?.HandleNetworkDisconnectGhostCleanup(role); } catch { }
+            if (role == NetRole.Host) ModEntry.Instance?.HandleNetworkDisconnectGhostCleanup(role);
 
             if (role == NetRole.Host)
             {
@@ -425,7 +424,7 @@ namespace DeadCellsMultiplayerMod
                 }
                 _genArrived = false;
                 _seedArrived = false;
-                if (_menuSelection == NetRole.Host)
+                if (!_inActualRun && _menuSelection == NetRole.Host)
                 {
                     var ts = GetTitleScreen();
                     if (ts != null) ShowHostStatusMenu(ts);
@@ -436,10 +435,11 @@ namespace DeadCellsMultiplayerMod
                 return;
             }
 
-            bool wasInRun;
+            bool wasInRun, needsExit;
             lock (Sync)
             {
                 wasInRun = _inActualRun;
+                needsExit = NeedsRunExit();
                 ResetLobbyLaunchStateLocked();
             }
 
@@ -447,8 +447,7 @@ namespace DeadCellsMultiplayerMod
             if (wasInRun)
                 saved = TrySaveClientWorldBeforeHostAutoExit("host_disconnect");
 
-            SetRole(NetRole.None);
-            NetRef = null;
+            ModEntry.Instance?.ReleaseNetworkSession("remote_disconnect", notify: false);
             _menuSelection = NetRole.None;
             ResetSteamState();
             ClearNetworkCaches();
@@ -458,7 +457,7 @@ namespace DeadCellsMultiplayerMod
             ResetLobbyReadyState();
             _genArrived = false;
             MultiplayerUI.PushSystemMessage(Localize("Host disconnected from server."));
-            if (wasInRun)
+            if (needsExit)
                 StartHostDisconnectCountdown(savePending: !saved);
 
             MainThreadPump.EnqueueMainThreadCoalesced("ui:refresh-layout-after-disconnect", () => ConnectionUI.RefreshLayoutAfterDisconnect());

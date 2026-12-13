@@ -44,6 +44,9 @@ namespace DeadCellsMultiplayerMod
 
         private static readonly ConditionalWeakTable<dc.User, object> s_foreignWorldUsers = new();
         private static readonly object s_foreignWorldTag = new();
+        // Native gameplay may outlive an unrooted managed User proxy. Keep the
+        // deserialized proxy alive through game disposal, including disconnect saves.
+        private static dc.User? s_loadedForeignUser;
 
         // ---------------------------------------------------------------- host
 
@@ -308,6 +311,7 @@ namespace DeadCellsMultiplayerMod
 
             try
             {
+                s_loadedForeignUser = user;
                 s_foreignWorldUsers.AddOrUpdate(user, s_foreignWorldTag);
             }
             catch
@@ -317,7 +321,20 @@ namespace DeadCellsMultiplayerMod
 
         internal static bool IsForeignWorldUser(dc.User? user)
         {
-            return user != null && s_foreignWorldUsers.TryGetValue(user, out _);
+            if (user == null) return false;
+            if (s_foreignWorldUsers.TryGetValue(user, out _)) return true;
+            var loaded = s_loadedForeignUser;
+            if (loaded == null || loaded.HashlinkPointer == 0 ||
+                loaded.HashlinkPointer != user.HashlinkPointer) return false;
+            s_foreignWorldUsers.AddOrUpdate(user, s_foreignWorldTag);
+            return true;
+        }
+
+        internal static void ReleaseForeignWorldUser(dc.User? user)
+        {
+            if (user != null && s_loadedForeignUser is { } loaded &&
+                (ReferenceEquals(user, loaded) || user.HashlinkPointer == loaded.HashlinkPointer))
+                s_loadedForeignUser = null;
         }
     }
 }

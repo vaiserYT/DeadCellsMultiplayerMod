@@ -332,7 +332,13 @@ namespace DeadCellsMultiplayerMod
                     UpdateLocalSafeReviveAnchor(me);
 
                 ConsumeRemoteDownedStates(net);
-                SettleRevival(_revival.Tick(Stopwatch.GetTimestamp()));
+                var replyTime = Stopwatch.GetTimestamp();
+                SettleRevival(_revival.Tick(replyTime));
+                if (_testLateReply is { } late && replyTime >= late.Due)
+                {
+                    _testLateReply = null;
+                    SettleRevival(_revival.Observe(late.Target, late.Down, false, late.By, net.id));
+                }
                 var leaving = MultiplayerModUI.LevelExit.LevelExitSync.TransitionInProgress;
                 if (!leaving)
                     ConsumeReviveRequests(net);
@@ -381,7 +387,15 @@ namespace DeadCellsMultiplayerMod
                     if (_remoteDowned.TryGetValue(state.UserId, out var current) &&
                         current.DownId > 0 && state.DownId > 0 && state.DownId < current.DownId)
                         continue;
-                    SettleRevival(_revival.Observe(state.UserId, state.DownId, state.IsDowned, state.RevivedBy, localId));
+                    if (_testDelayReply && Tools.TestHarness.Enabled && !state.IsDowned &&
+                        state.UserId == _revival.Pending && state.RevivedBy == localId)
+                    {
+                        _testDelayReply = false;
+                        _testLateReply = (state.UserId, state.DownId, state.RevivedBy,
+                            Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency);
+                    }
+                    else
+                        SettleRevival(_revival.Observe(state.UserId, state.DownId, state.IsDowned, state.RevivedBy, localId));
 
                     if (!state.IsDowned)
                     {
@@ -595,6 +609,7 @@ namespace DeadCellsMultiplayerMod
             for (int i = 0; i < _scratchStaleRemoteIds.Count; i++)
             {
                 var staleId = _scratchStaleRemoteIds[i];
+                _revival.Forget(staleId);
                 if (_revival.Pending == staleId)
                     SettleRevival(_revival.Cancel());
                 if (TryGetClientIndex(localId, staleId, out var staleIdx))
@@ -1032,8 +1047,18 @@ namespace DeadCellsMultiplayerMod
             return $"localDowned={(self._localFakeDead ? 1 : 0)} remoteDowned={self._remoteDowned.Count}";
         }
 
-        // Synthetic input is scoped to one target and ends on the first attempt or reset.
+        // Synthetic input stays on one target until a request, timeout or reset.
         private long _testDropForDownId;
+        private bool _testDelayReply;
+        private (int Target, long Down, int By, long Due)? _testLateReply;
+
+        internal static string TestDelayReviveReply()
+        {
+            if (!Tools.TestHarness.Enabled || Instance is not { } entry) return "ERR no test session";
+            entry._testDelayReply = true;
+            return "OK";
+        }
+
         internal static string TestDropNextRevive()
         {
             var self = Instance;
@@ -1044,7 +1069,7 @@ namespace DeadCellsMultiplayerMod
         }
 
         private int _testHoldTarget;
-        private long _testHoldDeadline;
+        private long _testHoldDeadline, _testHoldDownId;
 
         internal static object TestRevivalProbe()
         {
@@ -1073,6 +1098,7 @@ namespace DeadCellsMultiplayerMod
             if (target == null) return "ERR no downed player in reach";
             self.ResetReviveHold();
             self._testHoldTarget = target.UserId;
+            self._testHoldDownId = target.DownId;
             self._testHoldDeadline = Stopwatch.GetTimestamp() + 3 * Stopwatch.Frequency;
             return $"OK holding revive for user {target.UserId}";
         }
@@ -1087,7 +1113,8 @@ namespace DeadCellsMultiplayerMod
             }
 
             var isHoldPressed = _testHoldTarget != 0
-                ? Stopwatch.GetTimestamp() < _testHoldDeadline
+                ? Stopwatch.GetTimestamp() < _testHoldDeadline &&
+                  _remoteDowned.TryGetValue(_testHoldTarget, out var held) && held.DownId == _testHoldDownId
                 : ReviveInput.IsReviveHoldInputDown(me);
 
             if (!isHoldPressed)
@@ -1099,7 +1126,12 @@ namespace DeadCellsMultiplayerMod
             var nearest = FindNearestReviveTarget();
             if (!HasReviveCharge() || nearest == null || (_testHoldTarget != 0 && nearest.UserId != _testHoldTarget))
             {
-                ResetReviveHold();
+                // A physically held key remains pressed after a brief loss of
+                // range. Mirror it for tests, but always restart the 0.7 s timer.
+                if (_testHoldTarget != 0 && nearest == null)
+                    _revival.CancelHold();
+                else
+                    ResetReviveHold();
                 return;
             }
 
@@ -1232,6 +1264,25 @@ namespace DeadCellsMultiplayerMod
         {
             if (result == RevivalCoordinator.Result.None)
                 return;
+            if (result == RevivalCoordinator.Result.LateSpent)
+            {
+                // A different revive may already own _reservedFlask.
+                var currentFlask = me == null ? null : GetFlask(me);
+                try
+                {
+                    var count = currentFlask?.get_healings() ?? 0;
+                    if (count > 0 && currentFlask != null)
+                    {
+                        currentFlask.set_healings(count - 1);
+                        RefreshFlaskHud(currentFlask);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Serilog.Log.Warning("[Revival] Cannot settle delayed flask: {Message}", ex.Message);
+                }
+                return;
+            }
             var heal = _reservedFlask;
             _reservedFlask = null;
             if (result != RevivalCoordinator.Result.Refund || heal == null)
@@ -1314,7 +1365,9 @@ namespace DeadCellsMultiplayerMod
             bool clearDownedAnnouncements = true)
         {
             ResetAllDownedGameOverState();
-            SettleRevival(_revival.Cancel());
+            _testDelayReply = false;
+            _testLateReply = null;
+            SettleRevival(_revival.Reset());
             var wasFakeDead = _localFakeDead;
             var hadRemoteDowned = _remoteDowned.Count > 0;
             var downId = _revival.StandUp();

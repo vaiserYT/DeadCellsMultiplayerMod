@@ -211,9 +211,9 @@ public sealed partial class NetNode
     }
 
     /// <summary>
-    /// MOBREG payload: generation|netId,escapedType,x,y;...
+    /// MOBREG payload: generation|netId,escapedType,x,y[,life,maxLife];...
     /// </summary>
-    private static bool TryParseMobRegistryPayload(string payload, out List<MobRegistryEntry> entries)
+    internal static bool TryParseMobRegistryPayload(string payload, out List<MobRegistryEntry> entries)
     {
         entries = new List<MobRegistryEntry>();
         if (string.IsNullOrWhiteSpace(payload))
@@ -253,7 +253,13 @@ public sealed partial class NetNode
                 type = parts[1] ?? string.Empty;
             }
 
-            entries.Add(new MobRegistryEntry(netId, generation, type, x, y));
+            int life = 0, maxLife = 0;
+            if (parts.Length >= 6)
+            {
+                int.TryParse(parts[4], NumberStyles.None, CultureInfo.InvariantCulture, out life);
+                int.TryParse(parts[5], NumberStyles.None, CultureInfo.InvariantCulture, out maxLife);
+            }
+            entries.Add(new MobRegistryEntry(netId, generation, type, x, y, life, maxLife));
         }
 
         return true;

@@ -22,7 +22,7 @@ namespace DeadCellsMultiplayerMod
         internal static int? _pendingClientRestartSeed;
         internal static string _pendingClientRestartReason = string.Empty;
         internal const int MaxSeed = 999_999;
-        public static NetNode? NetRef { get; set; }
+        public static NetNode? NetRef => CoopSession.Current;
 
         internal static bool _menuHooksAttached;
         internal static bool _addMenuHookRegistered;

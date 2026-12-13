@@ -410,7 +410,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // Registration can run before the native constructor sets _level. In that
             // case preUpdate is our first opportunity to expose a real spawn to MOBREG.
             // Track it without publishing a placeholder id or queueing an initial sync.
-            if (!hasId && LobbySession.NetRef?.IsHost != true)
+            if (!hasId)
             {
                 if (IsClient(LobbySession.NetRef) && IsStateRebindCandidateLocked(mob))
                     TrackUnboundClientMobLocked(mob);
@@ -492,6 +492,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             _mobSyncAliases = new ConditionalWeakTable<Mob, MobSyncAlias>();
             ResetBossIdentityStateLocked();
             _clientMobTombstonesBySyncId.Clear();
+            _seededHealth.Clear();
             _lastHostMobRegistryToken = 0;
             _lastHostMobRegistrySendFrame = -99999.0;
             _hostMobRegistryResendsRemaining = 0;
@@ -500,6 +501,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             _trackedMobValidationPending = true;
             _syncMobTypeCache.Clear();
             currentLevel = null;
+            _loadedLevelCandidate = null;
             _levelIdentityReady = false;
             _levelIdentityToken = 0;
             _lastIgnoredDuplicateLevelId = string.Empty;
@@ -1256,6 +1258,16 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 session.Replication.QueueInitialMobSync(mob);
         }
 
+        // A read-only probe must not create missing bindings. Level.entities can
+        // expose a fresh managed wrapper for a native enemy already in the registry.
+        internal int ReadNativeMobIdLocked(Mob mob)
+        {
+            if (MobToId.TryGetValue(mob, out var id))
+                return id;
+            var index = FindTrackedMobIndexLocked(mob);
+            return index >= 0 && MobToId.TryGetValue(trackedMobs[index], out id) ? id : -1;
+        }
+
         internal bool TryGetMobSyncId(Mob mob, out int syncId)
         {
             syncId = -1;
@@ -1305,6 +1317,16 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
                 // Clients never invent NetIds — host is the sole authority (native ids diverge).
                 if (LobbySession.NetRef?.IsHost != true)
+                    return false;
+
+                // A second native copy of a biome can register its entities while the
+                // committed copy is live. Its seed and level token are identical, but
+                // those entities do not belong to the live registry. Compare native
+                // levels only on first admission; proxy wrappers can differ.
+                var owner = mob._level;
+                if (currentLevel == null || owner == null ||
+                    (!ReferenceEquals(owner, currentLevel) &&
+                     (owner.HashlinkPointer == 0 || owner.HashlinkPointer != currentLevel.HashlinkPointer)))
                     return false;
 
                 // Never mint a second NetId for another HaxeProxy wrapper of the same native enemy.

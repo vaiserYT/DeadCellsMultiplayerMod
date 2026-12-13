@@ -73,7 +73,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private bool _promptOpen;
         private Action<string>? _promptOnOk;
         private Action? _promptOnCancel;
-        private HlAction<Event>? _promptWindowHandler;
+        private static HlAction<Event>? _promptWindowHandler;
         private double _promptCaretBlink;
         private bool _promptBackspaceHandledFrame;
         private bool _promptCharFromEventFrame;
@@ -163,6 +163,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             this._promptFieldParent = null;
             this._promptRenderedBuffer = "\u0001";
 
+            _promptHits.Clear();
             try { this._promptRoot?.remove(); } catch { }
             this._promptRoot = null;
 
@@ -290,15 +291,17 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 
         private void EnsurePromptWindowHook()
         {
-            if (this._promptWindowHandler != null)
+            if (_promptWindowHandler != null)
                 return;
             try
             {
                 var win = Window.Class.getInstance();
                 if (win == null)
                     return;
-                this._promptWindowHandler = new HlAction<Event>(OnPromptWindowEvent);
-                win.addEventTarget(this._promptWindowHandler);
+                // One window subscription for the process. Never capture a retired menu.
+                var handler = new HlAction<Event>(e => Instance?.OnPromptWindowEvent(e));
+                win.addEventTarget(handler);
+                _promptWindowHandler = handler;
             }
             catch
             {
@@ -653,6 +656,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 
         private void RebuildTextPromptUi()
         {
+            _promptHits.Clear();
             try { this._promptRoot?.remove(); } catch { }
             this._promptRoot = new dc.h2d.Object(null);
             this.root.addChild(this._promptRoot);
@@ -843,7 +847,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             hit.x = x;
             hit.y = y;
             Graphics? hover = null;
-            hit.onOver = new HlAction<Event>(_ =>
+            hit.onOver = _promptHits.Bind(_ =>
             {
                 try { hover?.remove(); } catch { }
                 hover = new Graphics(parent);
@@ -863,12 +867,12 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                     textIndex = 0;
                 parent.addChildAt(hover, textIndex);
             });
-            hit.onOut = new HlAction<Event>(_ =>
+            hit.onOut = _promptHits.Bind(_ =>
             {
                 try { hover?.remove(); } catch { }
                 hover = null;
             });
-            hit.onClick = new HlAction<Event>(_ =>
+            hit.onClick = _promptHits.Bind(_ =>
             {
                 try { hover?.remove(); } catch { }
                 onClick();

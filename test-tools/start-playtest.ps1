@@ -1,9 +1,10 @@
 # Launch one interactive game from an already installed test build. Never installs or copies files.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet("host","client")][string]$Role,
+    [Parameter(Mandatory)][ValidateSet("host","client","guest")][string]$Role,
     [Parameter(Mandatory)][ValidateRange(0,5)][int]$Slot,
     [string]$GameRoot,
+    [switch]$LoopbackSteam,
     [string]$NetSim = ""
 )
 $ErrorActionPreference = "Stop"
@@ -28,7 +29,11 @@ $start.UseShellExecute = $false
 $start.EnvironmentVariables["DCCM_TEST_HARNESS"] = "1"
 $start.EnvironmentVariables["DCCM_CONTROL_API"] = "1"
 $start.EnvironmentVariables["DCCM_CONTROL_API_BIND_ANY"] = "0"
-$start.EnvironmentVariables["DCCM_CONTROL_API_PORT"] = if ($Role -eq "host") { "8790" } else { "8791" }
+$start.EnvironmentVariables["DCCM_CONTROL_API_PORT"] = @{ host="8790"; client="8791"; guest="8792" }[$Role]
+$start.EnvironmentVariables["DCCM_TEST_STEAM"] = if ($LoopbackSteam) { "1" } else { "0" }
+if ($LoopbackSteam) {
+    $start.EnvironmentVariables["DCCM_TEST_STEAM_ID"] = if ($Role -eq "guest") { "76561190000000003" } else { "76561190000000002" }
+}
 $start.EnvironmentVariables["DCCM_SAVE_SLOT"] = [string]$Slot
 $start.EnvironmentVariables["DCCM_GAME_TRACE"] = "1"
 $start.EnvironmentVariables["DCCM_NET_SIM"] = $NetSim

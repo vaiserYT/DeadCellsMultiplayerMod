@@ -53,7 +53,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             lock (Sync)
             {
-                return session.Registry.TryGetMappedIdLocked(mob, out var id) ? id : -1;
+                return session.Registry.ReadNativeMobIdLocked(mob);
             }
         }
 

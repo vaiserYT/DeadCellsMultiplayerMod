@@ -57,33 +57,25 @@ namespace DeadCellsMultiplayerMod
             StartClientWithSteamTransport(hostSteamId);
         }
 
-        private void StartHostCore(Action createHost)
+        private void StartHostCore(Func<NetNode> createHost)
         {
-            if (_netRole == NetRole.Client)
-            {
-                var localUser = dc.Main.Class.ME?.user ?? game?.user;
-                if (localUser != null)
-                    GameDataSync.RestoreOriginalUserState(localUser, clearRemote: true);
-                GameDataSync.SwapToLocalSerializerSync();
-            }
-
-            _net?.Dispose();
-            LobbySession.NetRef = null;
-            ResetNetworkState();
-            createHost();
-            // Publish the newly-created node immediately. Its accept/connect loops start inside the
-            // factory, so delaying NetRef until after other setup left a small window where valid
-            // early callbacks were treated as belonging to no/currently-superseded session.
-            LobbySession.NetRef = _net;
-            _netRole = NetRole.Host;
+            BeginNetworkSession(createHost);
             _net?.SendHpMultipliers();
-            LobbySession.SetRole(_netRole);
+        }
+
+        private void BeginNetworkSession(Func<NetNode> create)
+        {
+            if (CoopSession.Current != null)
+                ReleaseNetworkSession("replace", notify: false);
+            else
+                ResetNetworkState();
+            CoopSession.Open(create());
             ConnectionUI.NotifyConnectionsChanged();
         }
 
         private void StartHostWithEndpoint(IPEndPoint ep)
         {
-            StartHostCore(() => _net = NetNode.CreateHost(Logger, ep));
+            StartHostCore(() => NetNode.CreateHost(Logger, ep));
             var lep = _net?.ListenerEndpoint;
             if (lep != null)
                 Logger.Information($"[NetMod] Host listening at {lep.Address}:{lep.Port}");
@@ -132,26 +124,17 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
-        private void StartClientCore(Action createClient)
+        private void StartClientCore(Func<NetNode> createClient)
         {
-            _net?.Dispose();
-            LobbySession.NetRef = null;
             var main = dc.Main.Class.ME;
             if (main?.user != null)
                 GameDataSync.RestoreOriginalUserState(main.user, true);
-            ResetNetworkState();
-            createClient();
-            // Publish before UI setup for the same reason as the host path: the background
-            // connection loop is already active when the factory returns.
-            LobbySession.NetRef = _net;
-            _netRole = NetRole.Client;
-            LobbySession.SetRole(_netRole);
-            ConnectionUI.NotifyConnectionsChanged();
+            BeginNetworkSession(createClient);
         }
 
         private void StartClientWithEndpoint(IPEndPoint ep)
         {
-            StartClientCore(() => _net = NetNode.CreateClient(Logger, ep));
+            StartClientCore(() => NetNode.CreateClient(Logger, ep));
             Logger.Information($"[NetMod] Client connecting to {ep.Address}:{ep.Port}");
         }
 
@@ -164,7 +147,7 @@ namespace DeadCellsMultiplayerMod
                 Logger.Warning("[NetMod] Steam host start rejected: OnGameEndInit not yet run");
                 return;
             }
-            StartHostCore(() => _net = NetNode.CreateSteamHost(Logger, hostPort, visibility));
+            StartHostCore(() => NetNode.CreateSteamHost(Logger, hostPort, visibility));
             var lobby = _net?.HostLobbyResult;
             if (lobby?.Success == true)
             {
@@ -187,38 +170,47 @@ namespace DeadCellsMultiplayerMod
                 Logger.Warning("[NetMod] Steam client start rejected: OnGameEndInit not yet run");
                 return;
             }
-            StartClientCore(() => _net = NetNode.CreateSteamClient(Logger, hostSteamId));
+            StartClientCore(() => NetNode.CreateSteamClient(Logger, hostSteamId));
             Logger.Information("[NetMod] Client connecting via Steam P2P to hostSteamId={HostSteamId}", hostSteamId);
         }
 
-        public void StopNetworkFromMenu()
-        {
-            var roleBeforeStop = _netRole;
-            if (roleBeforeStop == NetRole.Client)
-            {
-                Logger.Information("[NetMod] Disconnecting client from host...");
-                _net?.SendControlAndFlush("BYE", 500);
-                var localUser = dc.Main.Class.ME?.user ?? game?.user;
-                if (localUser != null)
-                    GameDataSync.RestoreOriginalUserState(localUser, clearRemote: true);
-                GameDataSync.SwapToLocalSerializerSync();
-            }
-            else if (roleBeforeStop == NetRole.Host)
-            {
-                Logger.Information("[NetMod] Disposing host server...");
-                _net?.SendControlAndFlush("KICK", 500);
-            }
+        public void StopNetworkFromMenu() => LobbySession.StopNetworkFromMenu("external");
 
-            _net?.Dispose();
-            // Invalidate the public session reference before draining/resetting queues. Otherwise
-            // a late callback from the disposed node can still pass IsCurrentNetworkSession and
-            // repopulate the just-cleared state.
-            LobbySession.NetRef = null;
-            ResetNetworkState();
-            _net = null;
-            _netRole = NetRole.None;
-            LobbySession.SetRole(_netRole);
-            ConnectionUI.NotifyConnectionsChanged();
+        internal void ReleaseNetworkSession(string reason, bool notify = true)
+        {
+            var node = CoopSession.Detach(reason);
+            if (node == null) return;
+            try
+            {
+                if (notify && node.IsAlive)
+                    node.SendControlAndFlush(node.IsHost ? "KICK" : "BYE", 500);
+            }
+            catch (Exception ex) { Logger.Warning(ex, "[CoopSession] Could not flush disconnect"); }
+            finally
+            {
+                try { node.Dispose(); }
+                catch (Exception ex) { Logger.Warning(ex, "[CoopSession] Transport disposal failed"); }
+                if (!node.IsHost)
+                {
+                    try
+                    {
+                        var localUser = dc.Main.Class.ME?.user ?? game?.user;
+                        if (localUser != null)
+                            GameDataSync.RestoreOriginalUserState(localUser, clearRemote: true);
+                    }
+                    catch (Exception ex) { Logger.Warning(ex, "[CoopSession] User restore failed"); }
+                }
+                LobbySession.SetRole(NetRole.None);
+                try { MultiplayerModUI.lifeUI.MultiplayerUI.ReleaseSession(); }
+                catch (Exception ex) { Logger.Warning(ex, "[CoopSession] HUD cleanup failed"); }
+                try { MultiplayerModUI.LevelExit.LevelExitSync.ReleaseSession(); }
+                catch (Exception ex) { Logger.Warning(ex, "[CoopSession] Door cleanup failed"); }
+                try { Interaction.InteractionSync.ReleaseSession(); }
+                catch (Exception ex) { Logger.Warning(ex, "[CoopSession] Interaction cleanup failed"); }
+                ResetNetworkState();
+                DisposeCoopGhostRuntimeForWorldTeardown();
+                ConnectionUI.NotifyConnectionsChanged();
+            }
         }
     }
 }

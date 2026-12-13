@@ -416,8 +416,8 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         {
             try
             {
-                if (this.tmod > 0.0)
-                    return this.tmod;
+                if (this.parent.tmod > 0.0)
+                    return this.parent.tmod;
             }
             catch
             {

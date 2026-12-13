@@ -62,6 +62,12 @@ internal static class MainThreadPump
     private const int MainThreadQueueBurstBacklogThreshold = 96;
     private static long _lastMainThreadCoalescedDropLogTicks;
 
+    internal static object PendingCounts() => new
+    {
+        critical = _criticalCoalescedKeys.Count, ui = _mainThreadQueue.Count,
+        network = _networkMainThreadQueue.Reader.CanCount ? _networkMainThreadQueue.Reader.Count : -1
+    };
+
     internal static void ResetMainThreadQueuesLocked()
     {
         while (_networkMainThreadQueue.Reader.TryRead(out _)) { }
@@ -210,7 +216,7 @@ internal static class MainThreadPump
             }
             catch (Exception ex)
             {
-                LobbySession.Log?.Warning("[NetMod] Main thread task failed: {Message}", ex.Message);
+                LobbySession.Log?.Warning(ex, "[NetMod] Main thread task failed in {Task}", action.Method.Name);
             }
         }
 
@@ -269,7 +275,7 @@ internal static class MainThreadPump
             }
             catch (Exception ex)
             {
-                LobbySession.Log?.Warning("[NetMod] Main thread task failed: {Message}", ex.Message);
+                LobbySession.Log?.Warning(ex, "[NetMod] Main thread task failed in {Task}", action.Method.Name);
             }
             finally
             {
