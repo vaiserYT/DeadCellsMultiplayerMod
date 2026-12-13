@@ -176,7 +176,8 @@ namespace DeadCellsMultiplayerMod
 
         public InventItem inventItem = null!;
         private bool _inventorySyncGuard;
-        private bool _localFakeDead;
+        private readonly RevivalCoordinator _revival = new();
+        private bool _localFakeDead => _revival.Downed;
         private bool _localDeathConversionInProgress;
         private bool _localExitPenaltyApplied;
         private long _localFakeDeadStartedTicks;
@@ -186,16 +187,11 @@ namespace DeadCellsMultiplayerMod
         private double _localHeldX;
         private double _localHeldY;
         private string _localDownedLevelId = string.Empty;
-        private long _nextReviveAttemptTicks;
         private long _nextDownedStateSendTicks;
         private long _postReviveLockUntilTicks;
         private double _postReviveLockX;
         private double _postReviveLockY;
-        private int _reviveHoldTargetId;
-        private long _reviveHoldStartedTicks;
         private const double ReviveUseDistancePx = 48.0;
-        private const double ReviveAttemptCooldownSeconds = 0.2;
-        private const double ReviveHoldSeconds = 0.7;
         private const double ReviveHomunculusBodyMaxDistancePx = 64.0;
         private const double ReviveRemotePositionValidationPx = 96.0;
         private const double RemoteDownedStateStaleSeconds = 6.0;
@@ -212,6 +208,7 @@ namespace DeadCellsMultiplayerMod
 
         private sealed class RemoteDownedState
         {
+            public long DownId;
             public int UserId;
             public double X;
             public double Y;

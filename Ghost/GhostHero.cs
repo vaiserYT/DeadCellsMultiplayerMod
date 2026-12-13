@@ -24,6 +24,8 @@ namespace DeadCellsMultiplayerMod
         private static readonly IGhostRenderer _labelManager =
             new GhostLabelManager(new DisplayScaleProvider());
 
+        internal static object? LabelMetrics() => (_labelManager as GhostLabelManager)?.TextMetrics();
+
         private readonly Hero _me;
         private static ILogger? _log;
 

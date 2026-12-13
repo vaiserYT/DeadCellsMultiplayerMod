@@ -10,13 +10,12 @@ public sealed class GhostLabelState
 {
     public dc.ui.Text Label { get; }
     public string TextValue { get; set; }
-    public int TextLength { get; set; }
+    internal double AppliedScale { get; set; }
 
     public GhostLabelState(dc.ui.Text label, string textValue)
     {
         Label = label ?? throw new ArgumentNullException(nameof(label));
         TextValue = textValue ?? throw new ArgumentNullException(nameof(textValue));
-        TextLength = textValue.Length;
     }
 
     public bool IsAttached => Label.parent != null;
@@ -30,7 +29,7 @@ public sealed class GhostLabelState
         {
             Label.set_text(newText.AsHaxeString());
             TextValue = newText;
-            TextLength = newText.Length;
+            AppliedScale = 0;
         }
         catch
         {

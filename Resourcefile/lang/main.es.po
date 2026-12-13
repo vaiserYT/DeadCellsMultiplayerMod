@@ -337,3 +337,6 @@ msgstr "Unirse"
 #: Multiplayer online sync hardening
 msgid "Level failed to synchronize with the host. Return to the menu and rejoin."
 msgstr "No se pudo sincronizar el nivel con el anfitrión. Vuelve al menú y únete de nuevo."
+
+msgid "Reviving requires a flask charge."
+msgstr "Necesitas una carga del frasco para revivir."

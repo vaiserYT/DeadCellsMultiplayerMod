@@ -55,17 +55,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             Menu
         }
 
-        // Dead Cells renders menu text smaller in windowed mode (the game's own pixelScale drops
-        // below 1.0). GhostHero compensates nicknames with a ~1.6x boost in windowed mode; we do
-        // the same so button labels stay as readable in a window as in fullscreen.
-        private const double WindowedTextBoost = 1.6;
-        private const int WindowedDisplayMode = 0;
-        private const int FullscreenDisplayMode = 1;
-        private const int BorderlessDisplayMode = 2;
-        private static int _cachedDisplayMode = int.MinValue;
-        private static int _cachedFullScreenMode = int.MinValue;
-        private static double _cachedTextBoost = 1.0;
-
         internal sealed class PendingButton
         {
             public string Label = string.Empty;
@@ -124,7 +113,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private int _layoutW = 255;
         private int _layoutH = 720;
         private double _lastLayoutUiScale = double.NaN;
-        private double _lastLayoutTextBoost = double.NaN;
+        private double _lastLayoutPixelScale = double.NaN;
         private int _layoutMetricProbeCountdown;
         private const int LayoutMetricProbeIntervalFrames = 10;
         private int _lobbyCodeProbeCountdown;
@@ -134,6 +123,20 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private Action? _menuEscapeAction;
 
         private static ConnectionUI? Instance;
+
+        internal static object? LobbyTextMetrics() =>
+            TryGetLiveInstance()?.connectionLabels.Select(TestHarness.LabelMetric).ToArray();
+
+        internal static object? TextMetrics()
+        {
+            var children = TryGetLiveInstance()?._menuLabelRoot?.children;
+            if (children == null) return null;
+            var result = new List<object?>();
+            for (int i = 0; i < children.length; i++)
+                if (children.getDyn(i) is dc.ui.Text label)
+                    result.Add(TestHarness.LabelMetric(label));
+            return result;
+        }
         private HSprite? spriteui;
         private readonly LifecycleTracker _lifecycle = new("ConnectionUI");
         private readonly long _lifecycleGeneration;
@@ -199,48 +202,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             }
 
             return instance;
-        }
-
-        /// <summary>
-        /// Windowed mode makes the game shrink all UI (including baked text) more than fullscreen;
-        /// returns a multiplier that keeps menu text legible in a window. Mirrors the proven
-        /// GhostHero nickname-scaling logic (same display-mode detection, ~1.6x in windowed).
-        /// </summary>
-        private static double GetWindowedTextBoost()
-        {
-            try
-            {
-                var win = dc.hxd.Window.Class.getInstance();
-                if (win == null)
-                    return _cachedTextBoost;
-
-                var displayMode = int.MinValue;
-                var sdlWin = win.window;
-                if (sdlWin != null)
-                    displayMode = sdlWin.displayMode;
-
-                var mode = win.fullScreenMode;
-                if (_cachedDisplayMode == displayMode && _cachedFullScreenMode == mode)
-                    return _cachedTextBoost;
-
-                _cachedDisplayMode = displayMode;
-                _cachedFullScreenMode = mode;
-
-                if (displayMode == FullscreenDisplayMode || displayMode == BorderlessDisplayMode)
-                    _cachedTextBoost = 1.0;
-                else if (displayMode == WindowedDisplayMode)
-                    _cachedTextBoost = WindowedTextBoost;
-                else if (mode == FullscreenDisplayMode || mode == BorderlessDisplayMode)
-                    _cachedTextBoost = 1.0;
-                else
-                    _cachedTextBoost = WindowedTextBoost;
-
-                return _cachedTextBoost;
-            }
-            catch
-            {
-                return _cachedTextBoost;
-            }
         }
 
         /// <summary>After gamepad connect/disconnect, window metrics can change; re-run layout.</summary>
@@ -360,15 +321,29 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private void RebuildMenuScreen()
         {
             var uiScale = UiScale.GetResolutionScale();
-            // Text must never shrink below its fullscreen size: windowed mode lowers uiScale below
-            // 1.0, which previously made button labels tiny and blurry while the panel stayed large.
-            // Windowed mode also shrinks the whole game UI on top of that, so boost text further
-            // there (same ~1.6x that GhostHero applies to nicknames).
-            var textUi = System.Math.Max(uiScale, 1.0) * GetWindowedTextBoost();
             double bgWidth = this._layoutW;
             double bgHeight = this._layoutH;
             // Hub layout = first Host/Join screen only. All other menus use the left column.
             bool hubLayout = this._hubLayout && !this._keepLobbyVisible;
+
+            var actions = new List<PendingButton>();
+            var backs = new List<PendingButton>();
+            if (hubLayout)
+            {
+                for (int i = 0; i < PendingButtons.Count; i++)
+                {
+                    var btn = PendingButtons[i];
+                    if (IsBackButton(btn))
+                        backs.Add(btn);
+                    else
+                        actions.Add(btn);
+                }
+            }
+
+            // Constrain the column to the actual stack, including the outer card padding.
+            double stack = EstimateMenuStackHeight(hubLayout, actions, backs, 1, 16);
+            uiScale = System.Math.Min(uiScale, bgHeight / (stack + 52));
+            var textUi = UiScale.ScreenText(uiScale);
 
             // Rebuild the absolute-positioned menu list container.
             var host = this._panelRoot;
@@ -400,7 +375,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             // When the lobby card is up, leave room on the right so columns don't collide.
             double lobbyReserve = 0.0;
             if (this._keepLobbyVisible)
-                lobbyReserve = GetLobbyPanelWidth(uiScale) + 24.0 * uiScale;
+                lobbyReserve = GetLobbyPanelWidth(UiScale.GetResolutionScale()) + 24.0 * uiScale;
             double listW = hubLayout
                 ? bgWidth - padX * 2.0
                 : System.Math.Min(bgWidth - padX * 2.0 - lobbyReserve, SideContentWidth * uiScale);
@@ -425,20 +400,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 cursorY = hubLayout ? 0.0 : 22.0 * uiScale;
             }
 
-            var actions = new List<PendingButton>();
-            var backs = new List<PendingButton>();
-            if (hubLayout)
-            {
-                for (int i = 0; i < PendingButtons.Count; i++)
-                {
-                    var btn = PendingButtons[i];
-                    if (IsBackButton(btn))
-                        backs.Add(btn);
-                    else
-                        actions.Add(btn);
-                }
-            }
-
             // Hub only: button cluster at top-center of the LARGE background panel.
             double clusterW = listW;
             double clusterX = padX;
@@ -452,7 +413,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             // Soft content card behind the button stack so the full-screen panel feels less empty.
             {
                 double cardPad = 18.0 * uiScale;
-                double contentH = EstimateMenuStackHeight(hubLayout, actions, backs, uiScale, rowGap);
+                double contentH = stack * uiScale;
                 double cardX = (hubLayout ? clusterX : padX) - cardPad;
                 double cardY = cursorY - cardPad;
                 double cardW = (hubLayout ? clusterW : listW) + cardPad * 2.0;
@@ -480,6 +441,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 double infoScale = 0.42 * menuText;
                 line.customScale = infoScale;
                 line.onResize();
+                UiScale.FitWidth(line, clusterW - 8 * uiScale);
                 line.textColor = info.Color;
                 if (hubLayout)
                     CenterMenuText(line, info.Text, clusterX, clusterW, infoScale);
@@ -667,18 +629,19 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 this._menuLabelRoot ?? this._menuRoot);
             label.customScale = labelScale;
             label.onResize();
+            UiScale.FitWidth(label, w - 28 * uiScale);
             label.textColor = btn.Enabled ? (btn.Color == 0xFFFFFF ? TextColor : btn.Color) : DisabledColor;
 
             bool hasHelp = showHelp && !string.IsNullOrWhiteSpace(btn.Help);
             if (centerText)
             {
                 CenterMenuText(label, btn.Label, x, w, labelScale);
-                label.y = hasHelp ? y + (styled ? 16.0 : 8.0) * uiScale : y + (h - 18.0 * uiScale) * 0.5;
+                label.y = hasHelp ? y + (styled ? 16.0 : 8.0) * uiScale : GetFieldGlyphY(y, h, label, labelScale);
             }
             else
             {
                 label.x = x + 14.0 * uiScale;
-                label.y = hasHelp ? y + 14.0 * uiScale : y + 16.0 * uiScale;
+                label.y = hasHelp ? y + 14.0 * uiScale : GetFieldGlyphY(y, h, label, labelScale);
             }
 
             if (hasHelp)
@@ -691,6 +654,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                     this._menuLabelRoot ?? this._menuRoot);
                 help.customScale = helpScale;
                 help.onResize();
+                UiScale.FitWidth(help, w - 28 * uiScale);
                 help.textColor = btn.Enabled ? HelpColor : DisabledHelpColor;
                 if (centerText)
                 {
@@ -729,6 +693,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 this._menuLabelRoot ?? this._menuRoot);
             captionText.customScale = captionScale;
             captionText.onResize();
+            UiScale.FitWidth(captionText, w - 4 * uiScale);
             captionText.textColor = btn.Enabled ? 0x8A93A6 : DisabledHelpColor;
             captionText.x = x + 2.0 * uiScale;
             captionText.y = y;
@@ -745,6 +710,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 this._menuLabelRoot ?? this._menuRoot);
             valueText.customScale = valueScale;
             valueText.onResize();
+            UiScale.FitWidth(valueText, w - 52 * uiScale);
             valueText.textColor = btn.Enabled ? 0xE8EEF7 : DisabledColor;
             valueText.x = x + 14.0 * uiScale;
             // DC bitmap fonts report a tall box with empty ascent; visible pixels hug the
@@ -1070,8 +1036,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 return;
 
             var uiScale = UiScale.GetResolutionScale();
-            var textBoost = GetWindowedTextBoost();
-            double textUi = System.Math.Max(uiScale, 1.0) * textBoost * 1.35;
+            double textUi = UiScale.ScreenText(uiScale) * 1.35;
             double panelW = GetLobbyPanelWidth(uiScale);
             double pad = 20.0 * uiScale;
             double screenPad = 28.0 * uiScale;
@@ -1117,6 +1082,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                     this._lobbyPanelRoot);
                 codeCaption.customScale = 0.42 * textUi;
                 codeCaption.onResize();
+                UiScale.FitWidth(codeCaption, panelW - 2 * pad);
                 codeCaption.textColor = 0x8A93A6;
                 codeCaption.x = pad;
                 codeCaption.y = pad;
@@ -1128,6 +1094,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                     this._lobbyPanelRoot);
                 codeValue.customScale = 0.62 * textUi;
                 codeValue.onResize();
+                UiScale.FitWidth(codeValue, panelW - 2 * pad);
                 codeValue.textColor = AccentColor;
                 codeValue.x = pad;
                 codeValue.y = pad + 26.0 * uiScale;
@@ -1256,6 +1223,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             var win = dc.hxd.Window.Class.getInstance();
             double screenWidth = win.get_width();
             double screenHeight = win.get_height();
+            if (screenWidth <= 0 || screenHeight <= 0) return;
 
             ClearLobbyCodeUi();
             this.inter?.remove();
@@ -1269,7 +1237,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             // Panel is always absolute full screen — never a short/cropped box.
             BuildFullScreenPanel(screenWidth, screenHeight);
             this._lastLayoutUiScale = UiScale.GetResolutionScale();
-            this._lastLayoutTextBoost = GetWindowedTextBoost();
+            this._lastLayoutPixelScale = UiScale.PixelScale;
             this._layoutMetricProbeCountdown = LayoutMetricProbeIntervalFrames;
             this._lobbyCodeProbeCountdown = LayoutMetricProbeIntervalFrames;
 
@@ -1368,13 +1336,13 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 {
                     var win = dc.hxd.Window.Class.getInstance();
                     var liveUiScale = UiScale.GetResolutionScale();
-                    var liveTextBoost = GetWindowedTextBoost();
+                    var livePixelScale = UiScale.PixelScale;
                     if (win != null &&
                         (win.get_width() != this._layoutW ||
                          win.get_height() != this._layoutH ||
                          double.IsNaN(this._lastLayoutUiScale) ||
                          System.Math.Abs(liveUiScale - this._lastLayoutUiScale) > 0.001 ||
-                         System.Math.Abs(liveTextBoost - this._lastLayoutTextBoost) > 0.001))
+                         System.Math.Abs(livePixelScale - this._lastLayoutPixelScale) > 0.001))
                     {
                         this.onResize();
                     }

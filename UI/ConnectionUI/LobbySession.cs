@@ -335,15 +335,20 @@ namespace DeadCellsMultiplayerMod
 
         internal static void QueueClientRestartFromHostSeed(int seed, string reason)
         {
+            var connection = NetRef;
             MarkClientRestartPending();
             MainThreadPump.EnqueueCriticalMainThreadCoalesced("game:client-restart", () =>
             {
+                if (connection == null || !ReferenceEquals(NetRef, connection) ||
+                    !connection.IsAlive || _role != NetRole.Client)
+                    return;
                 ModEntry.ResetDownedPlayersForRestart();
 
                 var game = ModEntry.Instance?.game;
                 if (game?.user == null)
                 {
                     _log?.Warning("[NetMod] Skipping client restart ({Reason}): game not ready", reason);
+                    ClearClientRestartPending();
                     lock (Sync)
                     {
                         _seedArrived = true;
@@ -366,6 +371,7 @@ namespace DeadCellsMultiplayerMod
                 catch (Exception ex)
                 {
                     GameDataSync.CancelSameRunRestart();
+                    ClearClientRestartPending();
                     _log?.Warning("[NetMod] Client loading restart failed: {Message}", ex.Message);
                 }
             });
@@ -387,6 +393,9 @@ namespace DeadCellsMultiplayerMod
                 reason = string.IsNullOrWhiteSpace(_pendingClientRestartReason)
                     ? "host_restart"
                     : _pendingClientRestartReason;
+                // TickMenu runs the lobby auto-start check immediately after this method.
+                // Keep the restart claim until the replacement hero is ready.
+                MarkClientRestartPending();
                 _pendingClientRestartSeed = null;
                 _pendingClientRestartReason = string.Empty;
                 _pendingAutoStart = false;

@@ -139,6 +139,14 @@ internal static class TestHarness
         {
             case "probe":
                 return Probe();
+            case "textprobe":
+                return TextProbe();
+            case "testhub":
+                if (LobbySession.GetTitleScreen() is not { } title || LobbySession.NetRef?.IsAlive == true ||
+                    LobbySession.ReadSessionSnapshot().InActualRun)
+                    return "ERR requires an offline title screen";
+                LobbySession.ShowMultiplayerMenu(title);
+                return "OK";
             case "progress":
                 return ProgressProbe();
             case "testrune LadderKey":
@@ -168,6 +176,41 @@ internal static class TestHarness
         var output = new StringBuilder();
         Execute(command, output);
         return output.ToString().TrimEnd();
+    }
+
+    internal static object? LabelMetric(dc.ui.Text? t)
+    {
+        if (t?.parent == null) return null;
+        return new { x = t.x, y = t.y, w = t.textWidth * System.Math.Abs(t.scaleX),
+            h = t.textHeight * System.Math.Abs(t.scaleY), parentScale = System.Math.Abs(t.parent.matD),
+            renderedHeight = t.textHeight * System.Math.Abs(t.matD) };
+    }
+
+    private static object TextProbe()
+    {
+        var window = dc.hxd.Window.Class.getInstance();
+        var text = Assets.Class.makeText("Multiplayer 123".AsHaxeString(), 0xffffff, false, null);
+        try
+        {
+            var samples = new List<object>();
+            foreach (var factor in new[] { 0.5, 0.8, 1.0, 1.6 })
+            {
+                text.customScale = factor;
+                text.onResize();
+                samples.Add(new { factor, x = text.scaleX, y = text.scaleY,
+                    w = text.textWidth, h = text.textHeight, high = text.highResFont });
+            }
+            return new { pid = Environment.ProcessId, width = window.get_width(), height = window.get_height(),
+                mode = window.window.displayMode, fullScreen = window.fullScreenMode,
+                pixelScale = Main.Class.ME.pixelScale, textScale = text.get_pixelScale.Invoke(), samples,
+                layout = UiScale.GetResolutionScale(), fontFactor = UiScale.FontFactor,
+                menu = MultiplayerModUI.Connection.ConnectionUI.TextMetrics(),
+                lobby = MultiplayerModUI.Connection.ConnectionUI.LobbyTextMetrics(),
+                hud = MultiplayerModUI.lifeUI.MultiplayerUI.TextMetrics(),
+                nickname = GhostHero.LabelMetrics(),
+                counter = MultiplayerModUI.LevelExit.LevelExitSync.CounterMetrics() };
+        }
+        finally { text.remove(); }
     }
 
     private static object CycleHeadVisibility()
@@ -615,6 +658,10 @@ internal static class TestHarness
 
             case "revive":
                 output.AppendLine(ModEntry.TestReviveNearest());
+                break;
+
+            case "droprevive":
+                output.AppendLine(ModEntry.TestDropNextRevive());
                 break;
 
             case "holdrevive":

@@ -114,6 +114,17 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             const double boxOffsetY = -95.0;
             const double headOffsetY = -48.0;
 
+            int slotCount = System.Math.Max(slots.Count, _ConnectionUI.LobbySlotCount);
+            // On narrower aspect ratios the four seats are wider than the lobby code card.
+            // Keep the left menu clear, fitting the sprites before fitting individual nicks.
+            double rowUnits = (approxTileWidth * beheadedScale + 2 * boxPadX) * slotCount
+                + gapBetweenBeheaded * (slotCount - 1);
+            double space = this._layoutW - (SideContentWidth + 84) * uiScale;
+            if (this._keepLobbyVisible && space > 0 && space < rowUnits * uiScale)
+            {
+                uiScale = space / rowUnits;
+                textUi = UiScale.ScreenText(uiScale) * 1.35;
+            }
             double scale = beheadedScale * uiScale;
             double bodyW = approxTileWidth * scale;
             double bodyH = approxTileHeight * scale;
@@ -128,7 +139,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             this._lobbyBeheadedRoot = new dc.h2d.Object(null);
             this._panelRoot.addChild(this._lobbyBeheadedRoot);
 
-            int slotCount = System.Math.Max(slots.Count, _ConnectionUI.LobbySlotCount);
             double rowW = step * slotCount - gapBetweenBeheaded * uiScale;
             this._lobbyBeheadedRoot.x = this._layoutW - System.Math.Max(panelW, rowW) - screenPad + rootXNudge;
 
@@ -220,7 +230,8 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 nickText.textColor = slot.IsConnecting ? HelpColor : (slot.IsYou ? 0xE8EEF7 : TextColor);
                 try
                 {
-                    double textW = nickText.textWidth;
+                    Tools.UiScale.FitWidth(nickText, slotW - 4.0 * uiScale);
+                    double textW = nickText.textWidth * System.Math.Abs(nickText.scaleX);
                     nickText.x = plateX + (slotW - textW) * 0.5;
                 }
                 catch

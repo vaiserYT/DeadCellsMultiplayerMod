@@ -58,7 +58,9 @@ public partial class LevelExitSync :
     private const double ExitCircleRadiusPx = 84.0;
     private const double ExitCounterYOffsetPx = 126.0;
     private const double ExitStateResendSeconds = 0.20;
-    private const double CounterScale = 1.10;
+    // 22 world units high at every font resolution.
+    private const double CounterScale = 22.0 / 30;
+    private double _counterPixelScale;
     private const double CounterPlatePaddingX = 7.0;
     private const double CounterPlatePaddingY = 0.0;
     private const int CounterColor = 0xFFFFFF;
@@ -167,6 +169,12 @@ public partial class LevelExitSync :
     private const int TransitionStuckRetryHeroUpdates = 600;
 
     private static LevelExitSync? s_instance;
+
+    internal static object? CounterMetrics() => Tools.TestHarness.LabelMetric(
+        s_instance?._doorVisuals.Values.FirstOrDefault(v => v.Counter?.parent != null)?.Counter);
+
+    internal static bool TransitionInProgress =>
+        !string.IsNullOrEmpty(s_instance?._transitionDoorKey);
 
     /// <summary>Test harness: what the door counters of this level look like right now.</summary>
     internal static string DescribeDoorVisuals()
@@ -512,7 +520,6 @@ public partial class LevelExitSync :
             {
                 // Never transfer a press to an adjacent door with an overlapping circle.
                 _localPressed = false;
-                _transitionDoorKey = string.Empty;
                 MarkExitUiStateDirty();
             }
         }
@@ -524,7 +531,6 @@ public partial class LevelExitSync :
         if (_localPressed && (!_localInsideCircle || string.IsNullOrEmpty(_localDoorKey)))
         {
             _localPressed = false;
-            _transitionDoorKey = string.Empty;
             MarkExitUiStateDirty();
         }
 
@@ -710,6 +716,9 @@ public partial class LevelExitSync :
     /// </remarks>
     private bool TryBeginCoordinatedTransition(NetNode net, Entity target, Hero hero)
     {
+        if (!string.IsNullOrEmpty(_transitionDoorKey))
+            return false;
+
         if (!net.IsAlive)
             return true;
 
@@ -979,7 +988,8 @@ public partial class LevelExitSync :
 
     private void TryDelayedDownedExitFollow(Hero hero, Level? level, NetNode net)
     {
-        if (hero == null || level == null || net == null || !net.IsAlive)
+        if (hero == null || level == null || net == null || !net.IsAlive || !net.IsHost ||
+            !string.IsNullOrEmpty(_transitionDoorKey))
             return;
         if (!ModEntry.IsLocalPlayerDowned() || (_localPressed && _localInsideCircle))
         {
@@ -1037,8 +1047,11 @@ public partial class LevelExitSync :
             // the host can authorize and activate this transition.
             if (TryBeginCoordinatedTransition(net, target, hero))
             {
-                TriggerExitTransition(target, hero, null);
+                // Consume the timer before invoking native callbacks. A zero timestamp
+                // with the old door key otherwise fires again on every hero update.
+                _downedExitFollowDoorKey = string.Empty;
                 _downedExitFollowStartedTicks = 0;
+                TriggerExitTransition(target, hero, null);
             }
         }
         catch (Exception ex)
@@ -1049,7 +1062,7 @@ public partial class LevelExitSync :
 
     private void TriggerExitTransition(Entity target, Hero hero, Action? origActivate)
     {
-        if (target == null || hero == null)
+        if (target == null || hero == null || !string.IsNullOrEmpty(_transitionDoorKey))
             return;
 
         // Protocol 17 Boss Rush barrier: never begin a fresh Boss Rush native load until the launch
@@ -1059,12 +1072,12 @@ public partial class LevelExitSync :
         if (target is BossRushDoor && !TryPassBossRushLaunchGate(target))
             return;
 
-        if (ModEntry.IsLocalPlayerDowned())
-            ModEntry.ApplyLocalDownedExitPenaltyIfNeeded();
-
         _transitionDoorKey = BuildDoorKey(target.cx, target.cy);
         _transitionStartedTicks = Stopwatch.GetTimestamp();
         _transitionHeroUpdates = 0;
+
+        if (ModEntry.IsLocalPlayerDowned())
+            ModEntry.PrepareDownedExit(target);
 
         // A client only gets here on the host's say-so (a transition commit, or the host already
         // being on the other side). If this client's copy of the exit is still locked - its boss
@@ -1727,8 +1740,6 @@ public partial class LevelExitSync :
             var initialLabel = BuildCounterLabel(0, expected);
             visual.Plate = new Graphics(parent);
             visual.Counter = Assets.Class.makeText(initialLabel.AsHaxeString(), dc.ui.Text.Class.COLORS.get("WO".AsHaxeString()), false, parent);
-            visual.Counter.customScale = CounterScale;
-            visual.Counter.onResize();
             visual.Counter.textColor = CounterColor;
             visual.Counter.alpha = 1.0;
             visual.Counter.y = -ExitCounterYOffsetPx;
@@ -1805,6 +1816,14 @@ public partial class LevelExitSync :
             return;
         }
 
+        var pixelScale = Tools.UiScale.PixelScale;
+        if (_counterPixelScale != pixelScale)
+        {
+            _counterPixelScale = pixelScale;
+            foreach (var visual in _doorVisuals.Values)
+                visual.LastReadyCount = -1;
+            _doorVisualRefreshDirty = true;
+        }
         if (!_doorVisualRefreshDirty)
             return;
 
@@ -1833,6 +1852,8 @@ public partial class LevelExitSync :
         {
             var label = BuildCounterLabel(ready, expected);
             counter.set_text(label.AsHaxeString());
+            counter.customScale = CounterScale * Tools.UiScale.FontFactor;
+            counter.onResize();
             visual.LastReadyCount = ready;
             visual.LastExpectedCount = expected;
             visual.LastTextWidth = SafeRead(() => counter.textWidth, label.Length * 10);

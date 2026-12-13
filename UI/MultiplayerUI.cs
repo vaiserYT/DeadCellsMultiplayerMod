@@ -1,4 +1,5 @@
 using dc;
+using DeadCellsMultiplayerMod.Tools;
 using dc.en;
 using dc.en.mob;
 using dc.h2d;
@@ -51,6 +52,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
             public bool UsesArt => ArtFill != null;
             public bool Downed { get; set; }
             public int UserId { get; set; }
+            public double LayoutScale, FontFactor;
             public double FillRatio { get; set; } = 1.0;
             public double TrailRatio { get; set; } = 1.0;
             public long TrailHoldUntilTicks { get; set; }
@@ -88,6 +90,13 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
             System.Diagnostics.Stopwatch.Frequency / 30;
 
         private static MultiplayerUI? _instance;
+
+        internal static object? TextMetrics()
+        {
+            var slot = _instance?._slots.FirstOrDefault(s => s?.LabelText?.parent != null);
+            return slot == null ? null : new { name = Tools.TestHarness.LabelMetric(slot.LabelText),
+                hp = Tools.TestHarness.LabelMetric(slot.StatusText) };
+        }
 
         // Party plate layout (panel-local units), matching the mockup: bronze name plate on the
         // left, long dark bar plate with a segmented HP fill extending to the right.
@@ -243,6 +252,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
             {
                 System.Array.Clear(_slotActive, 0, _slotActive.Length);
                 var localId = net.id;
+                var layout = UiScale.GetResolutionScale();
                 foreach (var remote in snapshots)
                 {
                     if (!ModEntry.TryGetClientIndex(localId, remote.Id, out var slotIndex))
@@ -280,6 +290,14 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
                     if (string.IsNullOrWhiteSpace(displayName))
                         displayName = "Guest";
                     slot.UserId = remote.Id;
+                    var font = UiScale.FontFactor;
+                    if (layout != slot.LayoutScale || font != slot.FontFactor)
+                    {
+                        slot.LayoutScale = layout;
+                        slot.FontFactor = font;
+                        slot.LabelBox.scaleX = slot.LabelBox.scaleY = layout;
+                        slot.LastLabel = slot.LastStatus = null;
+                    }
                     UpdateSlotLabel(slot, displayName);
                     if (slot.UsesArt)
                     {
@@ -339,10 +357,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
                 panel);
             nameText.y = 11;
             nameText.textColor = 0xF2D98C;
-            nameText.customScale = 0.8;
-            nameText.onResize();
-            CenterText(nameText, displayName, 0.0, NamePlateW);
-
             dc.ui.Text statusText = Assets.Class.makeText(
                 "0%".AsHaxeString(),
                 dc.ui.Text.Class.COLORS.get("WO".AsHaxeString()),
@@ -350,10 +364,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
                 panel);
             statusText.y = BarPlateY + 5.0;
             statusText.textColor = 0xF4F8FF;
-            statusText.customScale = 0.6;
-            statusText.onResize();
-            CenterText(statusText, "0%", PartyBarX, PartyBarW);
-
             try { kinglifeui.visible = false; } catch { }
 
             this.toplib.addChild(owner);
@@ -380,12 +390,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
             }
             else
             {
-                nameText.customScale = 0.75;
-                nameText.onResize();
-                statusText.customScale = 0.6;
-                statusText.onResize();
-                PlaceName(slot, displayName);
-                PlaceStatus(slot, "0%");
                 SetArtFill(slot, 0.0);
             }
             return slot;
@@ -513,6 +517,9 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
         {
             if (slot.LabelText == null)
                 return;
+            slot.LabelText.customScale = (slot.UsesArt ? 0.75 : 0.8) * slot.FontFactor;
+            slot.LabelText.onResize();
+            UiScale.FitWidth(slot.LabelText, slot.UsesArt ? ArtStatusRegionW : NamePlateW - 8);
             if (slot.UsesArt)
             {
                 slot.LabelText.x = ArtNameX;
@@ -528,6 +535,9 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
         {
             if (slot.StatusText == null)
                 return;
+            slot.StatusText.customScale = 0.6 * slot.FontFactor;
+            slot.StatusText.onResize();
+            UiScale.FitWidth(slot.StatusText, slot.UsesArt ? ArtStatusRegionW : PartyBarW);
             if (slot.UsesArt)
             {
                 CenterText(slot.StatusText, status, ArtStatusRegionX, ArtStatusRegionW);
@@ -626,7 +636,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
                 if (slot.LastLabel != null)
                 {
                     slot.LabelText.set_text(slot.LastLabel.AsHaxeString());
-                    slot.LabelText.onResize();
+                    PlaceName(slot, slot.LastLabel);
                 }
             }
             ApplyLowLifeLook(slot, 1.0);
@@ -706,7 +716,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
             if (slot.LabelText != null && slot.LastLabel != displayName)
             {
                 slot.LabelText.set_text(displayName.AsHaxeString());
-                slot.LabelText.onResize();
                 PlaceName(slot, displayName);
                 slot.LastLabel = displayName;
             }
@@ -744,7 +753,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
                 // The colour is taken when the text is rebuilt, so it has to be set first.
                 slot.StatusText.textColor = slot.Downed ? 0xFF6B5E : percent <= 25 ? 0xFF9B8A : percent <= 50 ? 0xFFE0A6 : 0xF4F8FF;
                 slot.StatusText.set_text(status.AsHaxeString());
-                slot.StatusText.onResize();
                 PlaceStatus(slot, status);
                 slot.LastStatus = status;
             }
@@ -920,7 +928,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
 
         private sealed class SystemMessageEntry
         {
-            public dc.h2d.Text Text = null!;
+            public dc.ui.Text Text = null!;
             public double LifetimeSeconds;
             public double FadeSeconds;
             public double ElapsedSeconds;
@@ -943,6 +951,14 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
         private const double SystemMsgXOffsetPx = 20.0;
         private const double SystemMsgYOffsetPx = 250.0;
         private const double SystemMsgScale = 1.2;
+        private static double _messageScale, _messageWidth;
+
+        private static void ScaleMessage(dc.ui.Text text)
+        {
+            text.customScale = _messageScale;
+            text.onResize();
+            UiScale.FitWidth(text, _messageWidth);
+        }
 
         public static void PushSystemMessage(string message, double lifetimeSeconds = DefaultSystemMsgLifetimeSeconds, double fadeSeconds = DefaultSystemMsgFadeSeconds)
         {
@@ -1022,8 +1038,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
                 dc.ui.Text.Class.COLORS.get("WO".AsHaxeString()),
                 false,
                 flowContainer);
-            text.customScale = SystemMsgScale;
-            text.onResize();
+            ScaleMessage(text);
             text.textColor = 0xFFFFFF;
             text.alpha = 1;
 
@@ -1046,6 +1061,17 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
 
             lock (SystemMsgSync)
             {
+                if (ActiveSystemMessages.Count == 0 && PendingSystemMessages.Count == 0)
+                    return;
+                var scale = SystemMsgScale * UiScale.ScreenText(UiScale.GetResolutionScale());
+                var width = dc.hxd.Window.Class.getInstance().get_width() - flowContainer.x - 20;
+                if (scale != _messageScale || width != _messageWidth)
+                {
+                    _messageScale = scale;
+                    _messageWidth = width;
+                    foreach (var entry in ActiveSystemMessages)
+                        ScaleMessage(entry.Text);
+                }
                 while (PendingSystemMessages.Count > 0)
                     EnqueueSystemMessageInternal(PendingSystemMessages.Dequeue());
             }

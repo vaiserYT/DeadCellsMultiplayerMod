@@ -16,8 +16,9 @@ public sealed class GhostLabelManager : IGhostRenderer
     private readonly List<dc.Entity> _staleLabels = new();
     private readonly IDisplayScaleProvider _scaleProvider;
 
+    internal object? TextMetrics() => Tools.TestHarness.LabelMetric(_labels.Values.FirstOrDefault()?.Label);
+
     private const double LabelYOffset = -80.0;
-    private const double LabelXOffsetPerChar = 2.5;
     private const double LabelAlpha = 0.8;
 
     public GhostLabelManager(IDisplayScaleProvider scaleProvider)
@@ -90,14 +91,11 @@ public sealed class GhostLabelManager : IGhostRenderer
             var label = Assets.Class.makeText(text.AsHaxeString(), nicknameColor, null, entity.spr);
             var targetScale = _scaleProvider.GetNicknameScale();
 
-            label.y = LabelYOffset;
-            label.x = -LabelXOffsetPerChar * text.Length;
             label.alpha = LabelAlpha;
-            label.customScale = targetScale;
-            label.onResize();
             label.textColor = nicknameColor;
-
-            _labels[entity] = new GhostLabelState(label, text);
+            var state = new GhostLabelState(label, text);
+            UpdateLabelPosition(entity, state, label, targetScale);
+            _labels[entity] = state;
         }
         catch
         {
@@ -105,24 +103,21 @@ public sealed class GhostLabelManager : IGhostRenderer
         }
     }
 
-    private void UpdateLabelPosition(dc.Entity entity, GhostLabelState state, dc.ui.Text label, double targetScale)
+    private static void UpdateLabelPosition(dc.Entity entity, GhostLabelState state, dc.ui.Text label, double targetScale)
     {
-        var targetX = -LabelXOffsetPerChar * state.TextLength;
-
-        label.customScale = targetScale;
-        label.onResize();
-
-        if (entity.dir < 0)
+        if (state.AppliedScale != targetScale)
         {
-            label.scaleX = -label.scaleX;
-            label.x = -targetX;
+            label.customScale = targetScale;
+            label.onResize();
+            Tools.UiScale.FitWidth(label, 144);
+            label.y = LabelYOffset;
+            state.AppliedScale = targetScale;
         }
-        else
-        {
-            label.x = targetX;
-        }
-
-        label.y = LabelYOffset;
+        // The sprite flips when turning. Centre the actual glyph run, including its sign.
+        var scale = System.Math.Abs(label.scaleX) * (entity.dir < 0 ? -1 : 1);
+        var left = -0.5 * label.textWidth * scale;
+        if (label.scaleX != scale) label.scaleX = scale;
+        if (label.x != left) label.x = left;
     }
 
     private static bool IsValidLabel(dc.Entity? entity, dc.ui.Text? label)

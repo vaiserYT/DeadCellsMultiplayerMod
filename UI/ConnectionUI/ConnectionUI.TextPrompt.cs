@@ -661,7 +661,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             double screenW = win?.get_width() ?? 1280;
             double screenH = win?.get_height() ?? 720;
             var uiScale = UiScale.GetResolutionScale();
-            var textUi = System.Math.Max(uiScale, 1.0) * GetWindowedTextBoost();
+            var textUi = UiScale.ScreenText(uiScale);
             this._promptTextUi = textUi;
             this._promptValueScale = 0.92 * textUi;
 
@@ -725,6 +725,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 card);
             title.customScale = 0.58 * textUi;
             title.onResize();
+            UiScale.FitWidth(title, panelW - 2 * pad);
             title.textColor = 0xF7FC65;
             CenterMenuText(title, this._promptTitle, pad, panelW - pad * 2, 0.58 * textUi);
             title.y = pad;
@@ -751,6 +752,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 card);
             this._promptPlaceholderText.customScale = this._promptValueScale;
             this._promptPlaceholderText.onResize();
+            UiScale.FitWidth(this._promptPlaceholderText, fieldW - 32.0 * uiScale);
             this._promptPlaceholderText.textColor = PromptPlaceholderColor;
             this._promptPlaceholderText.x = this._promptFieldTextX;
             this._promptPlaceholderText.y = this._promptFieldTextY;
@@ -832,9 +834,10 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             double scale = 0.78 * textUi;
             text.customScale = scale;
             text.onResize();
+            UiScale.FitWidth(text, w - 16 * uiScale);
             text.textColor = TextColor;
             CenterMenuText(text, label, x, w, scale);
-            text.y = y + (h - 22.0 * uiScale) * 0.5;
+            text.y = GetFieldGlyphY(y, h, text, scale);
 
             var hit = new dc.h2d.Interactive(w, h, parent, null);
             hit.x = x;
@@ -879,7 +882,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private double GetPromptTextY()
         {
             // Same empty-ascent compensation as menu textblocks.
-            double boxH = 30.0 * System.Math.Max(this._promptValueScale, 0.4);
+            double boxH = 30.0 * this._promptValueScale / UiScale.FontFactor;
             const double emptyAscentFrac = 0.38;
             double inkTopInBox = boxH * emptyAscentFrac;
             double inkH = boxH * (1.0 - emptyAscentFrac);
@@ -925,11 +928,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             {
                 try
                 {
-                    this._promptFieldTextY = GetPromptTextY();
-                    this._promptPlaceholderText.customScale = this._promptValueScale;
-                    this._promptPlaceholderText.onResize();
-                    this._promptPlaceholderText.x = this._promptFieldTextX;
-                    this._promptPlaceholderText.y = this._promptFieldTextY;
                     this._promptPlaceholderText.set_visible(empty && !PromptHasSelection);
                 }
                 catch
@@ -947,6 +945,13 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             if (!bufferChanged && !caretChanged && !selChanged && this._promptValueText != null)
                 return;
 
+            if (bufferChanged)
+            {
+                // Apply the same fitted scale to the text, selection and caret measurements.
+                this._promptValueScale = 0.92 * this._promptTextUi;
+                double available = this._promptFieldW - 2 * (this._promptFieldTextX - this._promptFieldX);
+                this._promptValueScale = UiScale.Fit(this._promptValueScale, MeasurePromptTextWidth(buffer), available - 2);
+            }
             this._promptRenderedBuffer = buffer;
             this._promptRenderedCaret = this._promptCaret;
             this._promptRenderedSelStart = this._promptSelStart;
@@ -975,31 +980,22 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 
             if (bufferChanged || this._promptValueText == null)
             {
-                try { this._promptValueText?.remove(); } catch { }
-                this._promptValueText = Assets.Class.makeText(
-                    buffer.AsHaxeString(),
-                    Tools.MultiColor.ColorFromHex("#e8eef7"),
-                    false,
-                    this._promptFieldParent);
-                this._promptValueText.customScale = this._promptValueScale;
-                this._promptValueText.onResize();
-                this._promptValueText.textColor = PromptValueColor;
-                this._promptValueText.x = this._promptFieldTextX;
-                this._promptValueText.y = this._promptFieldTextY;
-            }
-
-            try
-            {
-                this._promptFieldTextY = GetPromptTextY();
-                this._promptValueText!.set_text(buffer.AsHaxeString());
+                if (this._promptValueText == null)
+                {
+                    this._promptValueText = Assets.Class.makeText(
+                        buffer.AsHaxeString(), Tools.MultiColor.ColorFromHex("#e8eef7"), false, this._promptFieldParent);
+                }
+                else
+                {
+                    this._promptValueText.set_text(buffer.AsHaxeString());
+                }
                 this._promptValueText.customScale = this._promptValueScale;
                 this._promptValueText.textColor = PromptValueColor;
                 this._promptValueText.onResize();
                 this._promptValueText.x = this._promptFieldTextX;
-                this._promptValueText.y = this._promptFieldTextY;
+                this._promptValueText.y = GetPromptTextY();
                 this._promptValueText.set_visible(!empty);
             }
-            catch { }
 
             // Keep value under caret; selection gfx was created earlier so it stays behind.
             try { if (this._promptValueText != null) this._promptFieldParent.addChild(this._promptValueText); } catch { }

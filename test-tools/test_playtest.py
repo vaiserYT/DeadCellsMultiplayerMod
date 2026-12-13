@@ -7,7 +7,7 @@ from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-from playtest import Failure, Peer, Suite, paired, same_registry
+from playtest import Failure, Peer, Suite, paired, same_registry, check_text_metrics
 
 
 class World:
@@ -85,6 +85,15 @@ class RunnerTests(unittest.TestCase):
                  for i in range(2)]
         self.suite = Suite(peers, SimpleNamespace(timeout=3, port=1234, mutate=True, dest=None, first=None),
                            self.pool, [])
+
+    def test_hub_rejects_overlapping_clipped_and_oversized_text(self):
+        labels = [dict(x=50, y=40*i, w=240, h=27, renderedHeight=27) for i in range(6)]
+        snapshot = dict(layout=.81, menu=labels, width=1280, height=720)
+        check_text_metrics(snapshot)
+        for change in (dict(y=20), dict(w=1240), dict(renderedHeight=36)):
+            bad = [labels[0], labels[1] | change, *labels[2:]]
+            with self.subTest(change=change), self.assertRaises(Failure):
+                check_text_metrics(snapshot | dict(menu=bad))
 
     def test_full_scenario_sequence(self):
         for p in self.world.players:
@@ -201,6 +210,29 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(Failure, "no common"):
             self.suite.run("exit")
         self.assertNotIn((0, "exit 2 3"), self.world.commands)
+
+    def test_guard_refuses_to_down_a_peer_if_the_helper_has_no_charge(self):
+        for victim, case in enumerate(("revive-guard-host", "revive-guard-client")):
+            self.world.players[1-victim]["revival"]["flasks"] = 0
+            with self.assertRaisesRegex(Failure, "need flask"):
+                self.suite.run(case)
+            self.assertNotIn((victim, "die"), self.world.commands)
+            self.world.players[1-victim]["revival"]["flasks"] = 2
+
+    @patch("playtest.time.sleep")
+    def test_guard_stops_if_interruption_cost_a_charge(self, sleep):
+        helper = self.world.players[1]["revival"]
+        def respond(cmd, timeout):
+            if cmd == "holdrevive":
+                helper.update(holding=1, flasks=1)
+                return "OK"
+            if cmd == "tp 10 1":
+                helper.update(holding=0, nearest=None)
+            return self.world.execute(1, cmd)
+        self.suite.peers[1].request = respond
+        with self.assertRaisesRegex(Failure, "interrupted hold"):
+            self.suite.run("revive-guard-host")
+        self.assertNotIn((0, "droprevive"), self.world.commands)
 
     @patch("playtest.time.sleep")
     def test_staggered_exit_waits_for_second_player(self, sleep):

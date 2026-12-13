@@ -117,7 +117,7 @@ public sealed partial class NetNode
             $"EXITREADY|{state.UserId}|{state.DoorCx}|{state.DoorCy}|{(state.Pressed ? 1 : 0)}|{(state.InsideCircle ? 1 : 0)}|{(state.IsOutOfGame ? 1 : 0)}|{(state.IsOnScreen ? 1 : 0)}|{safeLevelId}\n");
     }
 
-    private static string BuildPlayerDownLine(PlayerDownState state)
+    internal static string BuildPlayerDownLine(PlayerDownState state)
     {
         var safeLevelId = (state.LevelId ?? string.Empty)
             .Replace("|", "/", StringComparison.Ordinal)
@@ -127,6 +127,16 @@ public sealed partial class NetNode
             .Replace("|", "/", StringComparison.Ordinal)
             .Replace("\r", string.Empty, StringComparison.Ordinal)
             .Replace("\n", string.Empty, StringComparison.Ordinal);
+
+        // Optional trailing fields leave the original protocol 28 positions intact.
+        if (state.DownId > 0)
+        {
+            if (state.HasHeadPosition)
+                return string.Create(CultureInfo.InvariantCulture,
+                    $"PDOWN|{state.UserId}|{(state.IsDowned ? 1 : 0)}|{state.X}|{state.Y}|{safeLevelId}|{state.HeadX}|{state.HeadY}|{safeHeadAnim}|{state.DownId}|{state.RevivedBy}\n");
+            return string.Create(CultureInfo.InvariantCulture,
+                $"PDOWN|{state.UserId}|{(state.IsDowned ? 1 : 0)}|{state.X}|{state.Y}|{safeLevelId}||||{state.DownId}|{state.RevivedBy}\n");
+        }
 
         if (state.HasHeadPosition)
         {
@@ -147,8 +157,11 @@ public sealed partial class NetNode
             $"PDOWN|{state.UserId}|{(state.IsDowned ? 1 : 0)}|{state.X}|{state.Y}|{safeLevelId}\n");
     }
 
-    private static string BuildPlayerReviveLine(PlayerReviveRequest request)
+    internal static string BuildPlayerReviveLine(PlayerReviveRequest request)
     {
+        if (request.DownId > 0)
+            return string.Create(CultureInfo.InvariantCulture,
+                $"PREVIVE|{request.ReviverId}|{request.TargetId}|{request.DownId}\n");
         return string.Create(
             CultureInfo.InvariantCulture,
             $"PREVIVE|{request.ReviverId}|{request.TargetId}\n");

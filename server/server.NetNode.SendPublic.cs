@@ -846,7 +846,7 @@ public sealed partial class NetNode
         _log.Information("[NetNode] Sent hero death");
     }
 
-    public void SendPlayerDownState(bool isDowned, double x, double y, string? levelId, double? headX = null, double? headY = null, string? headAnim = null)
+    public void SendPlayerDownState(bool isDowned, double x, double y, string? levelId, double? headX = null, double? headY = null, string? headAnim = null, long downId = 0, int revivedBy = 0)
     {
         if (!HasAnyConnection())
             return;
@@ -855,19 +855,19 @@ public sealed partial class NetNode
 
         var hasHead = isDowned && headX.HasValue && headY.HasValue;
         var hasAnim = hasHead && !string.IsNullOrWhiteSpace(headAnim);
-        var state = new PlayerDownState(ID, isDowned, x, y, levelId ?? string.Empty, hasHead, headX ?? 0, headY ?? 0, hasAnim, headAnim);
+        var state = new PlayerDownState(ID, isDowned, x, y, levelId ?? string.Empty, hasHead, headX ?? 0, headY ?? 0, hasAnim, headAnim, downId, revivedBy);
         var line = BuildPlayerDownLine(state);
         _ = SendLineSafe(line);
     }
 
-    public void SendPlayerReviveRequest(int targetId)
+    public void SendPlayerReviveRequest(int targetId, long downId = 0)
     {
         if (!HasAnyConnection())
             return;
         if (ID <= 0 || targetId <= 0)
             return;
 
-        var request = new PlayerReviveRequest(ID, targetId);
+        var request = new PlayerReviveRequest(ID, targetId, downId);
         var line = BuildPlayerReviveLine(request);
         _ = SendLineSafe(line);
     }

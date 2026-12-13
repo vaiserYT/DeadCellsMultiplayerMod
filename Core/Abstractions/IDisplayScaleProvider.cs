@@ -1,12 +1,12 @@
 namespace DeadCellsMultiplayerMod.Core.Abstractions;
 
 /// <summary>
-/// Provides display scaling information based on window mode.
+/// Provides display scaling information based on the game font scale.
 /// </summary>
 public interface IDisplayScaleProvider
 {
     /// <summary>
-    /// Gets the appropriate nickname scale for the current display mode.
+    /// Gets the appropriate nickname scale for the current font atlas.
     /// </summary>
     double GetNicknameScale();
 

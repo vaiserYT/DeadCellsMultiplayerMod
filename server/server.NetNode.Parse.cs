@@ -730,7 +730,7 @@ public sealed partial class NetNode
         return true;
     }
 
-    private static bool TryParsePlayerDownPayload(string payload, int? senderId, bool forceSenderId, out PlayerDownState state)
+    internal static bool TryParsePlayerDownPayload(string payload, int? senderId, bool forceSenderId, out PlayerDownState state)
     {
         state = default;
         if (string.IsNullOrWhiteSpace(payload))
@@ -784,11 +784,21 @@ public sealed partial class NetNode
             }
         }
 
-        state = new PlayerDownState(parsedUserId, isDowned, x, y, levelId, hasHeadPosition, headX, headY, hasHeadAnim, headAnim);
+        long downId = 0;
+        int revivedBy = 0;
+        if (parts.Length > 8 && (parts.Length != 10 ||
+            !long.TryParse(parts[8], NumberStyles.Integer, CultureInfo.InvariantCulture, out downId) || downId <= 0 ||
+            !int.TryParse(parts[9], NumberStyles.Integer, CultureInfo.InvariantCulture, out revivedBy) ||
+            revivedBy < 0 || revivedBy == parsedUserId || (isDowned && revivedBy != 0)))
+            return false;
+        if (!double.IsFinite(x) || !double.IsFinite(y) ||
+            (hasHeadPosition && (!double.IsFinite(headX) || !double.IsFinite(headY))))
+            return false;
+        state = new PlayerDownState(parsedUserId, isDowned, x, y, levelId, hasHeadPosition, headX, headY, hasHeadAnim, headAnim, downId, revivedBy);
         return true;
     }
 
-    private static bool TryParsePlayerRevivePayload(string payload, int? senderId, bool forceSenderId, out PlayerReviveRequest request)
+    internal static bool TryParsePlayerRevivePayload(string payload, int? senderId, bool forceSenderId, out PlayerReviveRequest request)
     {
         request = default;
         if (string.IsNullOrWhiteSpace(payload))
@@ -811,7 +821,11 @@ public sealed partial class NetNode
         if (targetId <= 0)
             return false;
 
-        request = new PlayerReviveRequest(reviverId, targetId);
+        long downId = 0;
+        if (targetId == reviverId || (parts.Length > 2 && (parts.Length != 3 ||
+            !long.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out downId) || downId <= 0)))
+            return false;
+        request = new PlayerReviveRequest(reviverId, targetId, downId);
         return true;
     }
 

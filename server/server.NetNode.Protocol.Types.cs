@@ -363,6 +363,8 @@ public sealed partial class NetNode
 
     public readonly struct PlayerDownState
     {
+        public readonly long DownId;
+        public readonly int RevivedBy;
         public readonly int UserId;
         public readonly bool IsDowned;
         public readonly double X;
@@ -374,8 +376,10 @@ public sealed partial class NetNode
         public readonly bool HasHeadAnim;
         public readonly string? HeadAnim;
 
-        public PlayerDownState(int userId, bool isDowned, double x, double y, string levelId, bool hasHeadPosition = false, double headX = 0, double headY = 0, bool hasHeadAnim = false, string? headAnim = null)
+        public PlayerDownState(int userId, bool isDowned, double x, double y, string levelId, bool hasHeadPosition = false, double headX = 0, double headY = 0, bool hasHeadAnim = false, string? headAnim = null, long downId = 0, int revivedBy = 0)
         {
+            DownId = downId;
+            RevivedBy = revivedBy;
             UserId = userId;
             IsDowned = isDowned;
             X = x;
@@ -423,11 +427,13 @@ public sealed partial class NetNode
 
     public readonly struct PlayerReviveRequest
     {
+        public readonly long DownId;
         public readonly int ReviverId;
         public readonly int TargetId;
 
-        public PlayerReviveRequest(int reviverId, int targetId)
+        public PlayerReviveRequest(int reviverId, int targetId, long downId = 0)
         {
+            DownId = downId;
             ReviverId = reviverId;
             TargetId = targetId;
         }

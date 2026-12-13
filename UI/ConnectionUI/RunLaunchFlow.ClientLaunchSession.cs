@@ -75,7 +75,7 @@ internal static partial class LobbySession
             return;
         }
 
-        if (_pendingClientRestartSeed.HasValue)
+        if (_pendingClientRestartSeed.HasValue || IsClientRestartPending())
         {
             SetClientLaunchPhaseLocked(ClientLaunchPhase.RestartPending);
             return;
@@ -127,7 +127,7 @@ internal static partial class LobbySession
     {
         if (_role != NetRole.Client ||
             _inActualRun ||
-            _pendingClientRestartSeed.HasValue ||
+            _pendingClientRestartSeed.HasValue || IsClientRestartPending() ||
             !_pendingAutoStart ||
             _autoStartTriggered ||
             !IsPendingLaunchReadyForAutoStartLocked())

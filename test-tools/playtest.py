@@ -102,6 +102,25 @@ def same_registry(a, b):
             signature(a) == signature(b))
 
 
+def check_text_metrics(snapshot):
+    scale = snapshot["layout"]
+    labels = snapshot["menu"]
+    require(scale > 0 and labels and len(labels) >= 6, "multiplayer hub was not rendered")
+    for label in labels:
+        require(0 <= label["x"] < label["x"] + label["w"] <= snapshot["width"] and
+                0 <= label["y"] < label["y"] + label["h"] <= snapshot["height"],
+                "text outside viewport")
+    ordered = sorted(labels, key=lambda item: item["y"])
+    for i, a in enumerate(ordered):
+        for b in ordered[i + 1:]:
+            if b["y"] >= a["y"] + a["h"] - .25:
+                break
+            require(a["x"] + a["w"] <= b["x"] or b["x"] + b["w"] <= a["x"],
+                    "overlapping hub labels")
+    require(abs(max(t["renderedHeight"] for t in labels) / scale - 33.48) < 1,
+            "unexpected button height relative to its panel")
+
+
 class Suite:
     def __init__(self, peers, args, pool, log):
         self.peers, self.args, self.pool, self.log = peers, args, pool, log
@@ -157,6 +176,17 @@ class Suite:
                     all(str(p["slot"]) == p["pinnedSlot"] and p["slot"] == p["activeSlot"]
                         and 0 <= p["slot"] <= 5 for p in (h, c)),
                     "need beta builds and different DCCM_SAVE_SLOT values (0..5)")
+        if case == "text":
+            require(all(p["title"] and not p["inRun"] and p["role"] == "None" for p in (h, c)),
+                    "need two idle title screens")
+            require(self.both("testhub") == ("OK", "OK"), "cannot open multiplayer hub")
+            first = self.wait(lambda a, b: a.get("menu") and b.get("menu"), "hub labels", "textprobe")
+            time.sleep(.4)
+            for old, state in zip(first, self.both("textprobe")):
+                check_text_metrics(state)
+                require([t["h"] for t in old["menu"]] == [t["h"] for t in state["menu"]],
+                        "hub typography changed after opening")
+            return
         if case in ("newgame", "continue"):
             require(all(p["title"] and not p["inRun"] and p["role"] == "None" for p in (h, c)),
                     "need two idle title screens")
@@ -235,12 +265,12 @@ class Suite:
         elif case == "head":
             self.head()
         elif case.startswith("revive-"):
-            self.revive(before, 0 if case == "revive-host" else 1)
+            self.revive(before, 0 if case.endswith("-host") else 1, case.startswith("revive-guard-"))
         after = self.check_world()
         for key in ("session", "run", "runSeed") + (() if case == "exit" else ("level", "branch", "mapSeed")):
             require(before[0][key] == after[0][key], f"unexpected change of {key}")
 
-    def revive(self, states, victim):
+    def revive(self, states, victim, guard=False):
         helper = 1 - victim
         target, sender = states[victim], states[helper]
         flasks = sender["revival"]["flasks"]
@@ -252,9 +282,28 @@ class Suite:
         self.call(victim, "die")
         self.wait(lambda *p: p[victim]["downed"] and p[helper]["revival"]["nearest"] == target["player"],
                   "downed body visible and in range")
+        if guard:
+            self.call(helper, "holdrevive")
+            self.wait(lambda *p: p[helper]["revival"]["holding"] == target["player"], "hold started")
+            self.call(helper, f"tp {target['cx']+5} {target['cy']}")
+            self.wait(lambda *p: p[helper]["revival"]["nearest"] is None and
+                      not p[helper]["revival"]["holding"], "hold cancelled after leaving")
+            time.sleep(.8)
+            cancelled = self.both("probe")
+            require(cancelled[victim]["downed"] and cancelled[helper]["revival"]["flasks"] == flasks,
+                    "interrupted hold spent a charge or revived the player")
+            self.call(helper, f"tp {target['cx']} {target['cy']}")
+            self.wait(lambda *p: p[helper]["revival"]["nearest"] == target["player"], "back in reach")
+            self.call(victim, "droprevive")
+            self.call(helper, "holdrevive")
+            self.wait(lambda *p: p[helper]["revival"]["pending"] == target["player"] and
+                      p[helper]["revival"]["flasks"] == flasks-1, "one reserved charge")
+            self.wait(lambda *p: not p[helper]["revival"]["pending"] and p[victim]["downed"] and
+                      p[helper]["revival"]["flasks"] == flasks, "timeout returned the charge")
         self.call(helper, "holdrevive")
         self.wait(lambda *p: paired(*p) and not p[victim]["downed"] and p[victim]["life"] > 0 and
                   target["player"] not in p[helper]["revival"]["remote"] and
+                  not p[helper]["revival"].get("pending") and
                   p[helper]["revival"]["flasks"] == flasks-1, "revival and exactly one spent flask")
 
     def head(self):
@@ -327,7 +376,8 @@ class Suite:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", nargs="?", default="inspect",
-                        choices=["inspect", "smoke", "newgame", "continue", "runes", "mob", "head", "revive-host", "revive-client", "exit", "perf"])
+                        choices=["inspect", "smoke", "newgame", "continue", "runes", "mob", "head", "text",
+                                 "revive-host", "revive-client", "revive-guard-host", "revive-guard-client", "exit", "perf"])
     transport = parser.add_mutually_exclusive_group()
     transport.add_argument("--pids", type=int, nargs=2, metavar=("HOST", "CLIENT"))
     transport.add_argument("--http", type=int, nargs=2, default=(8790, 8791), metavar=("HOST", "CLIENT"))
