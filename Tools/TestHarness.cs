@@ -139,17 +139,155 @@ internal static class TestHarness
         {
             case "probe":
                 return Probe();
+            case "progress":
+                return ProgressProbe();
+            case "testrune LadderKey":
+            case "testrune TeleportKey":
+                var meta = AdvancedCoop.CoopAdvancedHardening.LiveUser()?.itemMeta;
+                if (BuildInfo.Channel != "beta" || LobbySession.NetRef is not { IsAlive: true, HasRemote: true }
+                    || meta == null || Environment.GetEnvironmentVariable("DCCM_SAVE_SLOT") !=
+                        LobbySession.ResolveSaveSlotNumber(null).ToString(CultureInfo.InvariantCulture))
+                    return "ERR requires a pinned beta co-op run";
+                var rune = command["testrune ".Length..].AsHaxeString();
+                return !meta.hasPermanentItem(rune) && meta.addPermanentItem(rune);
             case "mobhealth":
                 return MobSync.BuildSyncHealthSnapshot() ?? "ERR no session";
+            case "headprobe":
+                return HeadProbe();
+            case "headlist":
+                return HeadCatalog();
+            case "headcycle":
+                return CycleHeadVisibility();
             case "exitmap":
                 return LevelEntityScan.OfType<Exit>(ModEntry.me?._level)
                     .Where(e => !e.destroyed && !e.locked)
-                    .Select(e => new { x = e.cx, y = e.cy, dest = e.destLevel?.ToString() })
+                    .Select(e => new { x = e.cx, y = e.cy, dest = e.destLevel?.ToString(),
+                        indexed = MultiplayerModUI.LevelExit.LevelExitSync.IsIndexedForDiagnostics(e) })
                     .ToArray();
         }
         var output = new StringBuilder();
         Execute(command, output);
         return output.ToString().TrimEnd();
+    }
+
+    private static object CycleHeadVisibility()
+    {
+        for (int slot = 0; slot < ModEntry.clients.Length; slot++)
+        {
+            var ghost = ModEntry.clients[slot];
+            var head = ModEntry.clientHeads[slot];
+            if (ghost == null || head == null || !ghost.visible)
+                continue;
+            var before = HeadProbe();
+            object hidden;
+            try
+            {
+                ghost.visible = false;
+                head.updateHeadFx(0);
+                hidden = HeadProbe();
+            }
+            finally
+            {
+                ghost.visible = true;
+                head.updateHeadFx(0);
+            }
+            return new { before, hidden, restored = HeadProbe() };
+        }
+        return "ERR no visible peer";
+    }
+
+    private static object HeadProbe()
+    {
+        var peers = new List<object>();
+        for (int i = 0; i < ModEntry.clientHeads.Length; i++)
+        {
+            var head = ModEntry.clientHeads[i];
+            var ghost = ModEntry.clients[i];
+            if (head == null || ghost == null)
+                continue;
+            peers.Add(new {
+                player = ModEntry.clientIds[i], requested = ghost.RemoteHeadSkinId,
+                applied = head.forcedCustomHead?.item?.ToString(),
+                effects = head.forcedCustomHead?.particleEffects?.length,
+                active = head.pool?.nalloc, visible = ghost.visible, color = head.headBlack,
+                normal = head.headNormalSb?.visible, additive = head.headAddSb?.visible,
+                normalAlpha = head.headNormalSb?.alpha, additiveAlpha = head.headAddSb?.alpha,
+                attached = head.headNormalSb?.parent != null && head.headAddSb?.parent != null,
+                fxAtlas = ReferenceEquals(head.headNormalSb?.tile, Assets.Class.fx.pages.getDyn(0)),
+                eye = head.eye?.visible, custom = head.customHead, position = head.forcedPos != null
+            });
+        }
+        return new { local = Main.Class.ME?.user?.heroHeadSkin?.ToString(),
+                     localActive = ModEntry.me?.heroHead?.pool?.nalloc, peers };
+    }
+
+    private static List<object> HeadCatalog()
+    {
+        var rows = ModEntry.customHeads;
+        var result = new List<object>();
+        for (int i = 0; i < rows.array.length; i++)
+        {
+            var row = rows.getDyn(i);
+            result.Add(new { id = row.item.ToString(), atlas = row.atlas?.ToString(),
+                effects = Count(row.particleEffects), parts = Count(row.properties) });
+        }
+        return result;
+
+        static int Count(object? values) => values switch {
+            dc.hl.types.ArrayDyn dyn => dyn.get_length(),
+            dc.hl.types.ArrayObj array => array.length,
+            _ => 0
+        };
+    }
+
+    private static object ProgressProbe()
+    {
+        var live = AdvancedCoop.CoopAdvancedHardening.LiveUser();
+        // The title screen may not have a User yet, or may still refer to the
+        // single-player store. Read the pinned slot through the native slot picker.
+        var user = live;
+        if (user == null && LobbySession.GetTitleScreen() != null)
+        {
+            var previous = LobbySession._forceMultiplayerSaveStore;
+            try
+            {
+                LobbySession._forceMultiplayerSaveStore = true;
+                bool includeUser = true;
+                var slots = dc.tool.Save.Class.listSlots.Invoke(HaxeProxy.Runtime.Ref<bool>.From(ref includeUser));
+                int slot = LobbySession.ResolveSaveSlotNumber(null);
+                for (int i = 0; i < slots.length; i++)
+                {
+                    var info = slots.getDyn(i);
+                    if (info.index == slot)
+                    {
+                        user = info.user;
+                        break;
+                    }
+                }
+            }
+            finally { LobbySession._forceMultiplayerSaveStore = previous; }
+        }
+        var meta = user?.itemMeta;
+        if (user == null || meta?.permanentItems == null || meta.itemProgress == null)
+            return "ERR no player progress loaded";
+        var permanent = new SortedSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < meta.permanentItems.length; i++)
+            if (meta.permanentItems.getDyn(i)?.ToString() is string id)
+                permanent.Add(id);
+        var unlocked = new SortedSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < meta.itemProgress.length; i++)
+        {
+            var entry = meta.itemProgress.getDyn(i) as dc.tool.ItemProgress;
+            if (entry is not null && entry.unlocked && entry.itemId?.ToString() is string itemId)
+                unlocked.Add(itemId);
+        }
+        return new {
+            live = live != null, slot = LobbySession.ResolveSaveSlotNumber(null),
+            foreign = LobbySession.IsForeignWorldUser(user),
+            runs = user.userStats?.runs, completed = user.userStats?.runsCompleted,
+            bossCells = user.bossRuneActivated, permanent, unlocked,
+            unlockedCount = meta.countUnlockedItems(), skins = user.countUnlockedSkin()
+        };
     }
 
     private static object Probe()
@@ -177,6 +315,9 @@ internal static class TestHarness
             ready = lobby.LocalReady, allReady = !lobby.InActualRun && net is { IsHost: true, IsAlive: true } && LobbySession.AllPlayersReady(),
             inRun = lobby.InActualRun, phase = RunLaunchCoordinator.GetSessionSnapshot().Phase.ToString(),
             session = descriptor?.SessionId, run = descriptor?.RunId, runSeed = descriptor?.RunSeed,
+            // Continue uses LoadSave, without a new-game launch descriptor.
+            foreign = LobbySession.IsForeignWorldUser(hero?._level?.game?.user),
+            gameSeed = Safe(() => hero?._level?.game?.data?.gameSeed, null),
             level = Safe(() => map?.id?.ToString(), null), mapSeed = Safe(() => map?.seed, null),
             branch = hasRoom ? branch : (int?)null,
             cx = Safe(() => hero?.cx, null), cy = Safe(() => hero?.cy, null),
@@ -199,6 +340,16 @@ internal static class TestHarness
 
         switch (parts[0].ToLowerInvariant())
         {
+            case "sendhead":
+                if (parts.Length != 2 || ModEntry._net is not { IsAlive: true } net)
+                {
+                    output.AppendLine("ERR need a session and a head id");
+                    break;
+                }
+                // Exercise the real HEAD message without changing the local save.
+                net.SendHeroHeadSkin(parts[1]);
+                output.AppendLine("OK head sent");
+                break;
             case "state":
                 WriteState(output, hero, level);
                 break;
@@ -213,6 +364,15 @@ internal static class TestHarness
 
             case "boss":
                 WriteMobs(output, level, bossesOnly: true);
+                break;
+
+            case "mobbuckets":
+                output.AppendLine(MobSync.TestMobBuckets());
+                break;
+
+            case "mobperf":
+                output.AppendLine(parts.Length == 1 ? MobFrameProbe.Report() :
+                    MobFrameProbe.Start(int.Parse(parts[1], CultureInfo.InvariantCulture)));
                 break;
 
             case "perf":
@@ -238,6 +398,11 @@ internal static class TestHarness
                 output.AppendLine(MobSync.TestStrandClientMob(
                     int.Parse(parts[1], CultureInfo.InvariantCulture),
                     parts.Length > 2 && parts[2] == "zero"));
+                break;
+
+            case "bursthit":
+                output.AppendLine(MobSync.TestClientHit(
+                    int.Parse(parts[1], CultureInfo.InvariantCulture), 5, burst: true));
                 break;
 
             case "hitmob":

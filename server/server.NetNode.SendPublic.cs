@@ -1326,12 +1326,12 @@ public sealed partial class NetNode
     }
 
     /// <summary>
-    /// Client only: report permanent unlocks this player earned DURING the session (a rune picked
-    /// up in the run), so the host's save and every other player receive them too.
+    /// A client reports a pickup to the host. The host awards it to currently connected
+    /// players only. Never cache these events for late joiners alongside RUNEPROG.
     /// </summary>
     public void SendRuneGain(string csvPermanentIds)
     {
-        if (_role != NetRole.Client || string.IsNullOrWhiteSpace(csvPermanentIds))
+        if (string.IsNullOrWhiteSpace(csvPermanentIds))
             return;
         if (!HasAnyConnection())
             return;

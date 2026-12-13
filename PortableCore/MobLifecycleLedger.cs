@@ -8,6 +8,18 @@ internal sealed class MobLifecycleLedger
 {
     private readonly Dictionary<long, MobLifecycleState> _states = new();
 
+    private int _generation;
+
+    // A rebuild of the same map still needs the old death fences. A different map
+    // or a new connection (possibly the same seed and NetIds) must start clean.
+    public void BeginGeneration(int generation)
+    {
+        if (_generation == generation)
+            return;
+        _states.Clear();
+        _generation = generation;
+    }
+
     public bool IsDead(int generation, int netId)
     {
         return netId > 0 &&

@@ -141,6 +141,24 @@ public partial class LevelExitSync :
     /// every commit as "already applied" and never pass a door again.
     /// </summary>
     private NetNode? _exitSessionNet;
+    private NetNode.ExitTransitionCommit? _unresolvedCommit;
+    private long _firstMissTicks;
+    private long _nextLookupTicks;
+
+    internal static bool IsIndexedForDiagnostics(Exit exit)
+    {
+        var self = s_instance;
+        var level = ModEntry.me?._level;
+        if (self == null || level == null || !ReferenceEquals(level, self._exitCandidatesLevel) ||
+            !IsTrackedExitTargetCandidate(level, exit))
+            return false;
+
+        // A fresh scan can return another proxy for the same game door. Check the
+        // entry that gameplay can actually resolve, without populating the cache.
+        return self._exitTargetsByDoorKey.TryGetValue(BuildDoorKey(exit.cx, exit.cy), out var candidate) &&
+               candidate is Exit indexed && indexed.cx == exit.cx && indexed.cy == exit.cy &&
+               self._exitTargetCandidates.Contains(indexed) && IsTrackedExitTargetCandidate(level, indexed);
+    }
 
     /// <summary>When the local native door activation was last invoked, for the stuck-transition watchdog.</summary>
     private long _transitionStartedTicks;
@@ -211,6 +229,7 @@ public partial class LevelExitSync :
 
     private Level? _exitCandidatesLevel;
     private int _exitCandidatesEntityCount = -1;
+    private int _exitCandidatesTreeCount = -1;
     private long _exitCandidatesRecheckTicks;
     private int _exitTargetCandidatesVersion;
     private Level? _nearestExitCacheLevel;
@@ -413,15 +432,14 @@ public partial class LevelExitSync :
         }
 
         var targetDoorKey = BuildDoorKey(target.cx, target.cy);
+        var wasReadyHere = _localPressed && _localInsideCircle &&
+                           string.Equals(_localDoorKey, targetDoorKey, StringComparison.Ordinal);
         _localDoorKey = targetDoorKey;
         _localDoorCx = target.cx;
         _localDoorCy = target.cy;
         _localDoorOutOfGame = SafeRead(() => target.isOutOfGame, false);
         _localDoorOnScreen = SafeRead(() => target.isOnScreen, false);
         _localInsideCircle = true;
-        var wasReadyHere = _localPressed &&
-                           string.Equals(_localDoorKey, targetDoorKey, StringComparison.Ordinal) &&
-                           _localInsideCircle;
         _localPressed = true;
 
         UpdateLocalPlayerState(net!, forceSend: true);
@@ -478,6 +496,26 @@ public partial class LevelExitSync :
             MarkExitUiStateDirty();
 
         var nearestTarget = FindNearestExitTarget(hero, currentLevel, out var insideCircle);
+        if (_localPressed && !IsPressedDoor(nearestTarget))
+        {
+            // A register/unregister cycle can empty the nearest-door cache even while
+            // the hero stands still. Resolve the original coordinates once (including
+            // the forced rescan on a miss) before dropping the player's ready state.
+            var pressed = FindExitTargetByDoorKey(currentLevel, _localDoorKey);
+            if (IsPressedDoor(pressed) && IsAvailableExitTarget(pressed) &&
+                IsEntityInsideExitCircle(hero, pressed!))
+            {
+                nearestTarget = pressed;
+                insideCircle = true;
+            }
+            else
+            {
+                // Never transfer a press to an adjacent door with an overlapping circle.
+                _localPressed = false;
+                _transitionDoorKey = string.Empty;
+                MarkExitUiStateDirty();
+            }
+        }
         if (ApplyNearestExitSelection(nearestTarget, insideCircle))
             MarkExitUiStateDirty();
         if (nearestTarget != null)
@@ -531,6 +569,7 @@ public partial class LevelExitSync :
             return;
 
         _exitSessionNet = net;
+        _unresolvedCommit = null;
         _nextExitTransitionSequence = 0;
         _lastAppliedExitTransitionSequence = 0;
         _clientAwaitingCommitSinceTicks = 0;
@@ -731,12 +770,15 @@ public partial class LevelExitSync :
     /// <summary>Client: apply the host's authoritative transition decision.</summary>
     private void ConsumeExitTransitionCommits(NetNode net, Hero hero, Level? currentLevel)
     {
-        if (!net.TryConsumeExitTransitionCommits(out var commits))
+        if (currentLevel == null)
+            return;
+        var received = net.TryConsumeExitTransitionCommits(out var commits);
+        if (!received && (!_unresolvedCommit.HasValue || Stopwatch.GetTimestamp() < _nextLookupTicks))
             return;
 
         try
         {
-            if (net.IsHost || currentLevel == null)
+            if (net.IsHost)
                 return;
 
             var localLevelId = SafeRead(() => currentLevel.map?.id?.ToString() ?? string.Empty, string.Empty);
@@ -744,8 +786,12 @@ public partial class LevelExitSync :
             // Act on the NEWEST valid commit in the batch, not the first. Applying a commit performs
             // a level transition, so acting on an older one and dropping a newer would send this
             // peer through a door the host has already superseded.
-            var hasSelected = false;
-            var selected = default(NetNode.ExitTransitionCommit);
+            var selected = _unresolvedCommit.GetValueOrDefault();
+            var hasSelected = _unresolvedCommit.HasValue &&
+                              selected.Sequence > _lastAppliedExitTransitionSequence &&
+                              (selected.FromLevelId.Length == 0 || selected.FromLevelId == localLevelId);
+            if (!hasSelected)
+                _unresolvedCommit = null;
             for (var i = 0; i < commits.Count; i++)
             {
                 var candidate = commits[i];
@@ -777,6 +823,10 @@ public partial class LevelExitSync :
             if (hasSelected)
             {
                 var commit = selected;
+                var retry = _unresolvedCommit?.Sequence == commit.Sequence;
+                if (retry && Stopwatch.GetTimestamp() < _nextLookupTicks)
+                    return;
+                _unresolvedCommit = null;
 
                 // Already going through this very door (this player followed on its own a moment
                 // before the commit landed). Activating it again mid-transition would start a
@@ -790,6 +840,17 @@ public partial class LevelExitSync :
                 var target = FindExitTargetByCoordinates(currentLevel, commit.DoorCx, commit.DoorCy);
                 if (target == null)
                 {
+                    // A room can finish activating after the network commit. Retry
+                    // only this level's newest decision, without rescanning every frame.
+                    var now = Stopwatch.GetTimestamp();
+                    if (!retry)
+                        _firstMissTicks = now;
+                    if (now - _firstMissTicks < 2 * Stopwatch.Frequency)
+                    {
+                        _unresolvedCommit = commit;
+                        _nextLookupTicks = now + Stopwatch.Frequency / 8;
+                        return;
+                    }
                     // The host committed to a door this peer does not have. That is a world
                     // divergence, and silently ignoring it would strand this player behind.
                     _log.Error(
@@ -833,7 +894,8 @@ public partial class LevelExitSync :
         }
         finally
         {
-            NetNode.ReleaseConsumedList(commits);
+            if (received)
+                NetNode.ReleaseConsumedList(commits);
         }
     }
 
@@ -1815,7 +1877,7 @@ public partial class LevelExitSync :
 
     private void EnsureExitTargetCandidates(Level? level)
     {
-        if (level == null || level.entities == null)
+        if (level == null)
         {
             _exitTargetCandidates.Clear();
             _exitTargetsByDoorKey.Clear();
@@ -1824,7 +1886,6 @@ public partial class LevelExitSync :
             return;
         }
 
-        var entities = level.entities;
         if (ReferenceEquals(_exitCandidatesLevel, level))
         {
             // The list can be filled while the level is still being populated (some rooms are
@@ -1836,28 +1897,41 @@ public partial class LevelExitSync :
             if (now < _exitCandidatesRecheckTicks)
                 return;
             _exitCandidatesRecheckTicks = now + Stopwatch.Frequency;
-            var count = entities.length;
-            if (count == _exitCandidatesEntityCount)
+            if ((level.entities?.length ?? 0) == _exitCandidatesEntityCount &&
+                (level.qTreeEntities?.length ?? 0) == _exitCandidatesTreeCount)
                 return;
         }
 
         _exitCandidatesLevel = level;
-        _exitCandidatesEntityCount = entities.length;
+        var entities = level.entities;
+        var tree = level.qTreeEntities;
+        _exitCandidatesEntityCount = entities?.length ?? 0;
+        _exitCandidatesTreeCount = tree?.length ?? 0;
         _exitCandidatesRecheckTicks = Stopwatch.GetTimestamp() + Stopwatch.Frequency;
         _exitTargetCandidates.Clear();
         _exitTargetsByDoorKey.Clear();
+        // Sleeping doors can live only in the spatial tree. A forced rescan on
+        // commit must search the same two collections as the gameplay harness.
+        CollectExitTargets(entities);
+        CollectExitTargets(tree);
+        _exitTargetCandidatesVersion++;
+        InvalidateNearestExitCache();
+        _exitPointerDirty = true;
+    }
+
+    private void CollectExitTargets(dc.hl.types.ArrayObj? entities)
+    {
+        if (entities == null)
+            return;
         for (int i = 0; i < entities.length; i++)
         {
             var e = entities.getDyn(i) as Entity;
-            if (IsSupportedExitTarget(e))
+            if (IsSupportedExitTarget(e) && !_exitTargetCandidates.Contains(e))
             {
                 _exitTargetCandidates.Add(e);
                 IndexExitTargetCandidate(e);
             }
         }
-        _exitTargetCandidatesVersion++;
-        InvalidateNearestExitCache();
-        _exitPointerDirty = true;
     }
 
     private void TryTrackExitTargetCandidate(Level? level, Entity? entity)
@@ -2143,6 +2217,7 @@ public partial class LevelExitSync :
 
     private void ResetLevelState(Level? newLevel)
     {
+        _unresolvedCommit = null;
         _lastLevel = newLevel;
         _exitCandidatesLevel = null;
         _exitTargetCandidates.Clear();
@@ -2358,6 +2433,9 @@ public partial class LevelExitSync :
         _cachedExpectedPlayerCount = ComputeExpectedPlayerCount(net);
         _readyStateCacheDirty = false;
     }
+
+    private bool IsPressedDoor(Entity? target) =>
+        target != null && target.cx == _localDoorCx && target.cy == _localDoorCy;
 
     private bool ApplyNearestExitSelection(Entity? nearestTarget, bool insideCircle)
     {

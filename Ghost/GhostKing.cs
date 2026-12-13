@@ -26,6 +26,9 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
     {
         private const string DefaultBodySkinId = "PrisonerDefault";
         public StringMap? animationTracks;
+        private StringMap? _headTracks;
+        private dc.String? _headGroup;
+        private ArrayBytes_Int? _headBone;
 
         public Inventory? inventory;
         public HeroHead? head;
@@ -1317,7 +1320,9 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
             return y == 0.0 ? base.get_headY() : y;
         }
 
-        private ArrayBytes_Int? ResolveHeadSkeleton()
+        // Body coordinates and the particle anchor read the same track. Keep
+        // the bone, not its frame-dependent coordinates, local to this ghost.
+        internal ArrayBytes_Int? ResolveHeadSkeleton()
         {
             var tracks = animationTracks;
             var groupName = spr?.groupName;
@@ -1326,13 +1331,13 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
                 return null;
             }
 
-            var groupTracks = tracks.get(groupName) as StringMap;
-            if (groupTracks == null)
-            {
-                return null;
-            }
+            if (ReferenceEquals(_headTracks, tracks) && ReferenceEquals(_headGroup, groupName) && _headBone != null)
+                return _headBone;
 
-            return groupTracks.get("headBone".AsHaxeString()) as ArrayBytes_Int;
+            _headTracks = tracks;
+            _headGroup = groupName;
+            _headBone = (tracks.get(groupName) as StringMap)?.get("headBone".AsHaxeString()) as ArrayBytes_Int;
+            return _headBone;
         }
 
     }

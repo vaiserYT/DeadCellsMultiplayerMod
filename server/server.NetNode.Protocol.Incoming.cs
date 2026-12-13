@@ -823,8 +823,8 @@ public sealed partial class NetNode
             lock (_sync) _hasRemote = true;
             // Permanent progression belongs to the host's selected save. Clients receive that
             // state for the session, but their own save never imports unlocks into the host.
-            if (_role != NetRole.Host)
-                CoopAdvancedHardening.ReceiveRuneProgress(payload);
+            if (_role == NetRole.Client)
+                CoopAdvancedHardening.ReceiveRuneProgress(this, payload, earned: false);
             return true;
         }
 
@@ -843,10 +843,9 @@ public sealed partial class NetNode
         {
             var payload = line["RUNEGAIN|".Length..];
             lock (_sync) _hasRemote = true;
-            // Only the host owns the persistent save, so only the host adopts a reported gain; it
-            // then reaches every other player through the host's normal RUNEPROG broadcast.
-            if (_role == NetRole.Host)
-                CoopAdvancedHardening.ReceiveRuneGain(payload);
+            // The host applies a player's gain and broadcasts newly unlocked IDs.
+            // Only this explicit event can make a remote rune permanent on a client.
+            CoopAdvancedHardening.ReceiveRuneProgress(this, payload, earned: true);
             return true;
         }
 

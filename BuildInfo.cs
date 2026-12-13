@@ -80,6 +80,7 @@ internal static class BuildInfo
     //     keyed by their parent level. The host announces players who left ("LEFT|"), and lasting
     //     world changes are replayed on request (INTERFIX "sync"). A protocol 26 peer would build
     //     some levels from its own seed and reject every enemy update in them.
-    // These change how peers interpret the same exchange, so cross-version pairing is rejected.
-    public const int NetworkProtocolVersion = 27;
+    //   * Protocol 28: RUNEPROG grants temporary access only. RUNEGAIN now also goes from
+    //     host to clients for shared rewards. A protocol 27 client would save the full snapshot.
+    public const int NetworkProtocolVersion = 28;
 }

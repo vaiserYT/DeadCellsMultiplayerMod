@@ -3,10 +3,11 @@ import json
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-from playtest import Failure, Peer, Suite, paired
+from playtest import Failure, Peer, Suite, paired, same_registry
 
 
 class World:
@@ -15,10 +16,10 @@ class World:
         self.dead = False
         self.players = [
             dict(pid=100+i, player=i+1, role=role, slot=i, activeSlot=i, pinnedSlot=str(i),
-                 frame=1, protocol=27, channel="beta", version="v", connected=True,
+                 frame=1, protocol=28, channel="beta", version="v", connected=True,
                  session="s", run=9, runSeed=234, level="Prison", mapSeed=55, branch=0,
                  cx=5, cy=1, immortal=False, life=100, downed=False, phase="Playing",
-                 inRun=True, revival=dict(nearest=None, remote=[], flasks=2))
+                 inRun=True, runes=[], revival=dict(nearest=None, remote=[], flasks=2))
             for i, role in enumerate(("Host", "Client"))]
 
     def execute(self, i, cmd):
@@ -38,8 +39,8 @@ class World:
         elif cmd == "exit 2 3":
             me.update(level="Next", mapSeed=60)
         elif cmd == "mobhealth":
-            return dict(generation=11, quiesced=False,
-                        mobs=[dict(syncId=8, type="Bat", life=10, boss=False, destroyed=False)])
+            return dict(generation=11, quiesced=False, trackedCount=1,
+                        mobs=[dict(syncId=8, type="Bat", x=240, y=96, life=10, boss=False, destroyed=False)])
         elif cmd == "killmob 8" and i == 0:
             self.dead = True
         elif cmd == "deathcheck 8" and self.dead:
@@ -56,6 +57,20 @@ class World:
         elif cmd == "menu newgame":
             for p in self.players:
                 p.update(inRun=True, phase="Playing")
+        elif cmd == "menu continue":
+            for p in self.players:
+                p.update(inRun=True, phase="Lobby", session=None, run=None, runSeed=None,
+                         gameSeed=111, foreign=p["role"] == "Client")
+        elif cmd.startswith("testrune "):
+            for p in self.players:
+                p["runes"].append(cmd.split()[1])
+            return True
+        elif cmd == "progress":
+            advanced = i == 0 or me["inRun"]
+            return dict(live=me["inRun"], foreign=me.get("foreign", False),
+                        runs=100 if advanced else 1, completed=5 if advanced else 0,
+                        bossCells=2, skins=3, permanent=(["BossRune1"] if advanced else []) + me["runes"],
+                        unlocked=["TestItem"] if advanced else [], unlockedCount=int(advanced))
         elif not cmd.startswith(("perf start", "tp ")):
             raise Failure(cmd)
         return "OK"
@@ -68,7 +83,8 @@ class RunnerTests(unittest.TestCase):
         self.addCleanup(self.pool.shutdown)
         peers = [SimpleNamespace(request=lambda cmd, timeout, i=i: self.world.execute(i, cmd))
                  for i in range(2)]
-        self.suite = Suite(peers, SimpleNamespace(timeout=3, port=1234, mutate=True), self.pool, [])
+        self.suite = Suite(peers, SimpleNamespace(timeout=3, port=1234, mutate=True, dest=None, first=None),
+                           self.pool, [])
 
     def test_full_scenario_sequence(self):
         for p in self.world.players:
@@ -85,6 +101,153 @@ class RunnerTests(unittest.TestCase):
         for key in ("session", "run", "runSeed", "level", "mapSeed", "branch", "phase", "connected"):
             with self.subTest(key=key):
                 self.assertFalse(paired(a, b | {key: None}))
+
+    def test_continue_needs_foreign_user_and_live_world(self):
+        a, b = self.world.players
+        for p in (a, b):
+            p.update(session=None, run=None, runSeed=None, phase="Lobby", gameSeed=111, foreign=p is b)
+        self.assertTrue(paired(a, b))
+        for key, bad in (("foreign", False), ("gameSeed", 112), ("mapSeed", 56), ("inRun", False),
+                         ("phase", "Disconnected"), ("life", None), ("run", 1)):
+            with self.subTest(key=key):
+                self.assertFalse(paired(a, b | {key: bad}))
+        self.assertFalse(paired(a | {"foreign": True}, b))
+
+    def test_continue_loads_host_progress_then_transitions(self):
+        for p in self.world.players:
+            p.update(title=True, inRun=False, connected=False, role="None")
+        self.suite.run("continue")
+        self.suite.run("exit")
+        self.assertIn((1, "mobhealth"), self.world.commands)
+
+    def test_runes_exercises_both_directions_and_rejects_reuse(self):
+        self.suite.run("runes")
+        self.assertIn((0, "testrune LadderKey"), self.world.commands)
+        self.assertIn((1, "testrune TeleportKey"), self.world.commands)
+        with self.assertRaisesRegex(Failure, "disposable profiles"):
+            self.suite.run("runes")
+
+    def test_continue_rejects_changed_progress_even_if_both_match(self):
+        def reply(i, cmd):
+            result = self.world.execute(i, cmd)
+            if cmd == "progress" and result["live"]:
+                result["unlocked"] = ["DifferentItem"]
+            return result
+        for i, p in enumerate(self.world.players):
+            p.update(title=True, inRun=False, connected=False, role="None")
+            self.suite.peers[i].request = lambda cmd, timeout, i=i: reply(i, cmd)
+        with self.assertRaisesRegex(Failure, "wrong resumed unlocked"):
+            self.suite.run("continue")
+
+    def test_registry_rejects_incomplete_or_divergent_replicas(self):
+        a = self.world.execute(0, "mobhealth") | {"trackedCount": 1}
+        self.assertTrue(same_registry(a, a))
+        for update in (dict(quiesced=True), dict(generation=12), dict(trackedCount=2),
+                       dict(mobs=[dict(syncId=8, type="Zombie")]), dict(mobs=[])):
+            self.assertFalse(same_registry(a, a | update))
+        duplicate = a | dict(trackedCount=2, mobs=a["mobs"] * 2)
+        self.assertFalse(same_registry(duplicate, duplicate))
+
+    def test_deferred_death_requires_wake_even_after_host_tombstone_expires(self):
+        replies = [iter(("11:dead", "11:unconfirmed")), iter(("11:deferred", "11:dead"))]
+        for i, peer in enumerate(self.suite.peers):
+            peer.request = lambda cmd, timeout, i=i: (
+                next(replies[i]) if cmd == "deathcheck 8" else self.world.execute(i, cmd))
+        self.suite.run("mob")
+        self.assertEqual(1, self.world.commands.count((1, "tp 10 3")))
+
+    def test_deferred_alone_is_not_dead(self):
+        self.suite.deadline = time.monotonic() + .4
+        self.suite.peers[1].request = lambda cmd, timeout: (
+            "11:deferred" if cmd == "deathcheck 8" else self.world.execute(1, cmd))
+        with self.assertRaisesRegex(Failure, "confirmed death"):
+            self.suite.run("mob")
+
+    def test_missing_door_index_blocks_activation(self):
+        self.suite.deadline = time.monotonic() + .2
+        self.suite.peers[1].request = lambda cmd, timeout: (
+            [dict(x=2, y=3, dest="Next", indexed=False)] if cmd == "exitmap" else self.world.execute(1, cmd))
+        with self.assertRaisesRegex(Failure, "indexed"):
+            self.suite.run("exit")
+        self.assertNotIn((0, "exit 2 3"), self.world.commands)
+
+    def test_head_cycle_detects_invisible_particles_and_restores_cosmetics(self):
+        sent = [[], []]
+        def respond(side, command):
+            if command == "headlist":
+                return [dict(id="BaseFlame", effects=4, parts=0)]
+            if command.startswith("sendhead "):
+                sent[side].append(command.split()[1])
+                return "OK"
+            if command in ("headprobe", "headcycle"):
+                peer = dict(requested="BaseFlame", applied="BaseFlame", effects=4, active=100,
+                            custom=False, visible=True, eye=True, normal=True, additive=True,
+                            normalAlpha=1, position=True, attached=True, fxAtlas=True, color=132)
+                visible = dict(local="Original" + str(side), peers=[peer])
+                if command == "headprobe":
+                    return visible
+                hidden = visible | dict(peers=[peer | dict(normal=False, additive=False)])
+                return dict(before=visible, hidden=hidden, restored=hidden)
+            return self.world.execute(side, command)
+
+        for i, peer in enumerate(self.suite.peers):
+            peer.request = lambda cmd, timeout, i=i: respond(i, cmd)
+        with self.assertRaisesRegex(Failure, "visibility"):
+            self.suite.run("head")
+        self.assertEqual(sent, [["BaseFlame", "Original0"], ["BaseFlame", "Original1"]])
+
+    def test_destination_must_match_before_activation(self):
+        self.suite.args.dest = "Missing"
+        with self.assertRaisesRegex(Failure, "no common"):
+            self.suite.run("exit")
+        self.assertNotIn((0, "exit 2 3"), self.world.commands)
+
+    @patch("playtest.time.sleep")
+    def test_staggered_exit_waits_for_second_player(self, sleep):
+        self.suite.args.first = "client"
+        self.suite.args.dest = "Next"
+        activated = []
+
+        def activate(i, cmd):
+            if cmd == "exitui":
+                return f"OK door=2:3 inside=1 pressed={int(i in activated)} expected=2"
+            if cmd == "exit 2 3":
+                activated.append(i)
+                if len(activated) == 2:
+                    for p in self.world.players:
+                        p.update(level="Next", mapSeed=60)
+                return "OK"
+            return self.world.execute(i, cmd)
+
+        for i, peer in enumerate(self.suite.peers):
+            peer.request = lambda cmd, timeout, i=i: activate(i, cmd)
+        self.suite.run("exit")
+        self.assertEqual([1, 0], activated)
+        sleep.assert_called_once_with(2.5)
+
+    @patch("playtest.time.sleep")
+    def test_staggered_exit_detects_lost_press_before_second_player_moves(self, sleep):
+        self.suite.args.first = "host"
+        for ui, reason in [
+            ("door=2:3 inside=1 pressed=0", "lost readiness"),
+            ("door=2:3 inside=0 pressed=0", "left the exit circle"),
+            ("door=2:30 inside=1 pressed=1", "lost the door"),
+        ]:
+            activated = []
+
+            def respond(i, cmd):
+                if cmd == "exitui":
+                    return f"OK {ui}\nvisual door=2:3 inside=1 pressed=1"
+                if cmd == "exit 2 3":
+                    activated.append(i)
+                    return "OK"
+                return self.world.execute(i, cmd)
+
+            for i, peer in enumerate(self.suite.peers):
+                peer.request = lambda cmd, timeout, i=i: respond(i, cmd)
+            with self.assertRaisesRegex(Failure, reason):
+                self.suite.run("exit")
+            self.assertEqual([0], activated)
 
     def test_same_slot_never_mutates(self):
         self.world.players[1].update(slot=0, pinnedSlot="0")

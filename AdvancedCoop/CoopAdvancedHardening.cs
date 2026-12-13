@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using dc;
 using dc.en;
 using dc.hl.types;
@@ -31,7 +32,9 @@ public sealed class CoopAdvancedHardening :
     IOnHeroUpdate
 {
     private static readonly object Sync = new();
-    private static readonly HashSet<string> PendingPermanentItems = new(StringComparer.OrdinalIgnoreCase);
+    // True means an explicit gain. A later snapshot must never downgrade a queued gain.
+    private static readonly Dictionary<string, bool> PendingPermanentItems = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConditionalWeakTable<User, RuneProgress> ProgressByUser = new();
     private static ILogger? _log;
     private static long _nextLobbyHeartbeatTicks;
     private static long _nextProgressSyncTicks;
@@ -87,9 +90,9 @@ public sealed class CoopAdvancedHardening :
             // Before anything is compared or reported: unlocks recorded in an earlier session are
             // part of this save, not something gained now.
             RestoreUnlockRecord(net);
-            SendPermanentProgress(net);
+            ReportLocalProgressGains(net);
             ApplyPendingPermanentProgress();
-            ReportClientProgressGains(net);
+            SendPermanentProgress(net);
         }
 
         if (_nextHudStatusTicks == 0 || now >= _nextHudStatusTicks)
@@ -101,6 +104,14 @@ public sealed class CoopAdvancedHardening :
 
     void IOnHeroUpdate.OnHeroUpdate(double dt)
     {
+        if (LobbySession.NetRef is not { IsAlive: true } net)
+            return;
+        // Take the baseline before the first pickup, even if the next heartbeat is far away.
+        if (LiveUser() is { } user && !ReferenceEquals(user, _baselineUser))
+        {
+            RestoreUnlockRecord(net);
+            ReportLocalProgressGains(net);
+        }
         ApplyPendingPermanentProgress();
     }
 
@@ -171,69 +182,29 @@ public sealed class CoopAdvancedHardening :
         }
     }
 
-    // Client-side record of which permanent unlocks are already accounted for in this session:
-    // what the save held when the session started, plus everything the host has pushed since.
-    // Main-thread only (frame update and the host-progress apply both run there).
-    private static readonly HashSet<string> ClientKnownProgress = new(StringComparer.OrdinalIgnoreCase);
-    private static User? _clientProgressUser;
-    private static NetNode? _clientProgressNet;
+    private static User? _baselineUser;
     private const int MaxProgressGainsPerReport = 16;
 
-    /// <summary>
-    /// Client: tell the host about permanent unlocks earned during this session.
-    /// </summary>
-    /// <remarks>
-    /// Progression only ever flowed host to client, so a rune picked up by the joining player
-    /// existed in that player's game alone - the host never received it, could not use the paths
-    /// it opens, and it never reached the host's save. Only GAINS are reported: the unlocks this
-    /// player's own save already had when the session began are the baseline and are never sent,
-    /// so joining with a more advanced save still does not rewrite the host's progression.
-    /// </remarks>
-    private static void ReportClientProgressGains(NetNode net)
+    private static void ReportLocalProgressGains(NetNode net)
     {
-        if (net == null || net.IsHost || net.id <= 0)
-            return;
-
         try
         {
-            // Wait for a live hero: before that the save may still be loading, and a half-loaded
-            // list would make everything that arrives afterwards look like a gain.
-            var user = GetUser();
-            if (user == null || ModEntry.me == null)
+            var user = LiveUser();
+            if (user?.itemMeta?.permanentItems == null || (!net.IsHost && net.id <= 0))
                 return;
 
-            var ids = GetLocalPermanentProgressIds();
-            if (!ReferenceEquals(_clientProgressUser, user) || !ReferenceEquals(_clientProgressNet, net))
-            {
-                _clientProgressUser = user;
-                _clientProgressNet = net;
-                ClientKnownProgress.Clear();
-                for (var i = 0; i < ids.Count; i++)
-                    ClientKnownProgress.Add(ids[i]);
-                return;
-            }
-
-            List<string>? gained = null;
-            for (var i = 0; i < ids.Count; i++)
-            {
-                if (ClientKnownProgress.Contains(ids[i]))
-                    continue;
-
-                // Anything past the per-report cap stays unknown and goes out on the next tick.
-                gained ??= new List<string>();
-                if (gained.Count >= MaxProgressGainsPerReport)
-                    break;
-
-                ClientKnownProgress.Add(ids[i]);
-                gained.Add(ids[i]);
-            }
-
-            if (gained == null)
+            var gains = ProgressByUser.GetOrCreateValue(user)
+                .ObserveLocal(GetLocalPermanentProgressIds(), MaxProgressGainsPerReport);
+            _baselineUser = user;
+            if (gains == null)
                 return;
 
-            net.SendRuneGain(string.Join(",", gained));
-            WriteUnlockRecord(gained);
-            _log?.Information("[CoopAdvanced] Reported {Count} unlock(s) earned this session to the host", gained.Count);
+            // A guest cannot save the reconstructed world. Keep the pickup locally even if
+            // the connection closes before the host can echo its confirmation.
+            if (!net.IsHost)
+                WriteUnlockRecord(gains);
+            net.SendRuneGain(string.Join(",", gains));
+            _log?.Information("[CoopAdvanced] Reported {Count} local unlock(s) earned this session", gains.Count);
         }
         catch (Exception ex)
         {
@@ -241,17 +212,8 @@ public sealed class CoopAdvancedHardening :
         }
     }
 
-    // ---- Unlock record -------------------------------------------------------------------------
-    //
-    // A joining player's game never writes its save while connected (the world it holds is a
-    // reconstruction of the host's and is not safe to persist). So every unlock that player
-    // earned or was handed in co-op lived only in memory: closing the game, crashing, or losing
-    // the connection before a clean exit threw it away - which with a rune means losing the route
-    // it opens. The ids are therefore also written to a small file next to the multiplayer slot,
-    // immediately, and put back into the save's unlock list the next time that slot is played.
-    // The record only ever adds unlocks, so restoring it twice or after the save caught up is
-    // harmless, and it is deleted with the slot.
-
+    // Guest rewards survive in a per-slot file until the player hosts and saves.
+    // Legacy records have no provenance. Preserve them rather than deleting real pickups.
     private static User? _unlockRecordRestoredUser;
     private static readonly object UnlockRecordSync = new();
 
@@ -360,8 +322,8 @@ public sealed class CoopAdvancedHardening :
                 return;
 
             // Same readiness rule as the gain baseline: a live hero means the save has loaded.
-            var user = GetUser();
-            if (user == null || ModEntry.me == null || ReferenceEquals(_unlockRecordRestoredUser, user))
+            var user = LiveUser();
+            if (user == null || ReferenceEquals(_unlockRecordRestoredUser, user))
                 return;
 
             _unlockRecordRestoredUser = user;
@@ -379,8 +341,8 @@ public sealed class CoopAdvancedHardening :
             var restored = 0;
             foreach (var id in record)
             {
-                // Already part of this save as far as gain reporting is concerned.
-                ClientKnownProgress.Add(id);
+                // A replay may have temporarily granted this ID before the record loaded.
+                ProgressByUser.GetOrCreateValue(user).ObserveRemote(id, added: false, earned: true);
                 var hx = id.AsHaxeString();
                 if (!meta.hasPermanentItem(hx) && meta.addPermanentItem(hx))
                     restored++;
@@ -395,14 +357,6 @@ public sealed class CoopAdvancedHardening :
             _unlockRecordRestoredUser = null;
             _log?.Warning("[CoopAdvanced] Restoring the unlock record failed: {Message}", ex.Message);
         }
-    }
-
-    /// <summary>Host: adopt unlocks a client earned during the session.</summary>
-    public static void ReceiveRuneGain(string payload)
-    {
-        // Same validation, queue and main-thread apply as host progress arriving on a client; the
-        // host's next progress broadcast then carries the new unlock to every other player.
-        ReceiveRuneProgress(payload);
     }
 
     private static void PushConnectionHudStatus(NetNode net)
@@ -470,13 +424,15 @@ public sealed class CoopAdvancedHardening :
         }
     }
 
-    public static void ReceiveRuneProgress(string payload)
+    internal static void ReceiveRuneProgress(NetNode source, string payload, bool earned)
     {
         if (string.IsNullOrWhiteSpace(payload))
             return;
 
         lock (Sync)
         {
+            if (!ReferenceEquals(source, LobbySession.NetRef) || !source.IsAlive)
+                return;
             var processed = 0;
             foreach (var raw in payload.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
@@ -488,7 +444,7 @@ public sealed class CoopAdvancedHardening :
                     continue;
                 if (!IsProgressPermanentItem(id))
                     continue;
-                PendingPermanentItems.Add(id);
+                PendingPermanentItems[id] = earned || PendingPermanentItems.GetValueOrDefault(id);
             }
         }
 
@@ -505,16 +461,22 @@ public sealed class CoopAdvancedHardening :
 
     private static void ApplyPendingPermanentProgress()
     {
-        // During level transitions no User may exist. Do not consume the only copy of a received
-        // unlock packet until there is a valid destination to apply it to.
-        var user = GetUser();
-        if (user == null)
+        if (LobbySession.NetRef is not { IsAlive: true } net)
             return;
 
-        string[] pending;
+        KeyValuePair<string, bool>[] pending;
+        User? user;
         lock (Sync)
         {
             if (PendingPermanentItems.Count == 0)
+                return;
+            // Allow the initial snapshot before generation, but apply rewards only to
+            // the live run, never to a title-screen user or an outgoing save.
+            user = LiveUser();
+            if (user == null && PendingPermanentItems.ContainsValue(true))
+                return;
+            user ??= GetUser();
+            if (user == null)
                 return;
             pending = PendingPermanentItems.ToArray();
             PendingPermanentItems.Clear();
@@ -527,27 +489,33 @@ public sealed class CoopAdvancedHardening :
             meta.permanentItems ??= (ArrayObj)ArrayUtils.CreateDyn().array;
             user.itemMeta = meta;
 
+            var progress = ProgressByUser.GetOrCreateValue(user);
             var added = 0;
-            foreach (var id in pending)
+            List<string>? rewards = null;
+            foreach (var (id, earned) in pending)
             {
-                if (string.IsNullOrWhiteSpace(id))
-                    continue;
-                // Whatever the host hands this player is, by definition, not something this player
-                // earned - keep it out of the gains reported back to the host.
-                ClientKnownProgress.Add(id);
                 var hx = id.AsHaxeString();
-                if (meta.hasPermanentItem(hx))
-                    continue;
-                if (meta.addPermanentItem(hx))
+                var isNew = !meta.hasPermanentItem(hx) && meta.addPermanentItem(hx);
+                progress.ObserveRemote(id, isNew, earned);
+                if (isNew)
                     added++;
+                // A snapshot may have arrived just before the award. Promote even an
+                // already visible unlock on guests. Only the host rebroadcasts new IDs.
+                if (earned && (!net.IsHost || isNew))
+                    (rewards ??= new()).Add(id);
+            }
+
+            if (rewards != null)
+            {
+                if (net.IsHost)
+                    net.SendRuneGain(string.Join(",", rewards));
+                else
+                    WriteUnlockRecord(rewards);
             }
 
             if (added > 0)
             {
-                if (LobbySession.NetRef is { IsAlive: true, IsHost: false })
-                    WriteUnlockRecord(pending);
-
-                var sig = string.Join(",", pending.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
+                var sig = string.Join(",", pending.Select(x => x.Key).OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
                 if (!string.Equals(sig, _lastAppliedProgress, StringComparison.Ordinal))
                 {
                     _lastAppliedProgress = sig;
@@ -565,12 +533,9 @@ public sealed class CoopAdvancedHardening :
             // of losing progression permanently; the next Hero/Frame update will retry.
             lock (Sync)
             {
-                foreach (var id in pending)
-                {
-                    if (PendingPermanentItems.Count >= MaxPermanentProgressItems)
-                        break;
-                    PendingPermanentItems.Add(id);
-                }
+                if (ReferenceEquals(net, LobbySession.NetRef))
+                    foreach (var (id, earned) in pending)
+                        PendingPermanentItems[id] = earned || PendingPermanentItems.GetValueOrDefault(id);
             }
             _log?.Warning("[CoopAdvanced] Applying permanent progress failed: {Message}", ex.Message);
         }
@@ -616,6 +581,35 @@ public sealed class CoopAdvancedHardening :
         return result;
     }
 
+    // A client can stay in the same game after disconnect. Remove only IDs that
+    // this session actually injected. Keep failed cleanups tagged for the save guard.
+    internal static bool TryReleaseBorrowedRunes(User user, bool endSession = false)
+    {
+        if (user == null || !ProgressByUser.TryGetValue(user, out var progress))
+            return true;
+        try
+        {
+            if (!endSession && !progress.HasBorrowed)
+                return true;
+            if (progress.HasBorrowed && user.itemMeta?.permanentItems is { } items)
+            {
+                for (int i = items.length - 1; i >= 0; i--)
+                {
+                    var item = items.getDyn(i);
+                    if (item?.ToString() is string id && progress.IsBorrowed(id) && !items.remove(item))
+                        return false;
+                }
+            }
+            ProgressByUser.Remove(user);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _log?.Warning("[CoopAdvanced] Could not remove temporary unlocks: {Message}", ex.Message);
+            return false;
+        }
+    }
+
     internal static void ResetSessionState()
     {
         lock (Sync)
@@ -625,9 +619,9 @@ public sealed class CoopAdvancedHardening :
             _lastAppliedProgress = string.Empty;
         }
 
-        ClientKnownProgress.Clear();
-        _clientProgressUser = null;
-        _clientProgressNet = null;
+        foreach (var (user, _) in ProgressByUser)
+            TryReleaseBorrowedRunes(user, endSession: true);
+        _baselineUser = null;
         _unlockRecordRestoredUser = null;
 
         _nextLobbyHeartbeatTicks = 0;
@@ -640,9 +634,19 @@ public sealed class CoopAdvancedHardening :
         _connectedHudMessageShown = false;
     }
 
+    // On a host disconnect the menu can keep a reference to the destroyed hero
+    // and its foreign save until another hero spawns.
+    internal static User? LiveUser()
+    {
+        try { return ModEntry.me is { destroyed: false } hero ? hero._level?.game?.user : null; }
+        catch { return null; }
+    }
+
     private static User? GetUser()
     {
-        try { if (ModEntry.me?._level?.game?.user != null) return ModEntry.me._level.game.user; } catch { }
+        if (LiveUser() is { } live) return live;
+        try { if (ModEntry.me is { destroyed: true }) return dc.Main.Class.ME?.user; }
+        catch { return null; }
         try { if (ModEntry.Instance?.game?.user != null) return ModEntry.Instance.game.user; } catch { }
         try { if (dc.pr.Game.Class.ME?.user != null) return dc.pr.Game.Class.ME.user; } catch { }
         try { if (dc.Main.Class.ME?.user != null) return dc.Main.Class.ME.user; } catch { }

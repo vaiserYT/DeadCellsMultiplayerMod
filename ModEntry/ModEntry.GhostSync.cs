@@ -531,31 +531,16 @@ namespace DeadCellsMultiplayerMod
 
             var existing = clientHeads[slot];
             var hadExisting = existing != null;
-            if (existing != null)
-            {
-                existing.dispose();
-                clientHeads[slot] = null;
-            }
-
             var desiredHead = NormalizeSkin(client.RemoteHeadSkinId, "BaseFlame");
-            var previousGlobalHead = remoteHeadSkin;
-            remoteHeadSkin = desiredHead;
-            try
-            {
-                bool fromUI = false;
-                var attachRoot = new dc.h2d.Object(client.spr);
-                var newHead = new Kinghead(localHero, client, localLevel);
-                newHead.init(localLevel, attachRoot, Ref<bool>.From(ref fromUI));
-                clientHeads[slot] = newHead;
-                client.head = newHead;
-                pendingClientHeadRecreate[slot] = false;
-                clientNextHeadRecreateTick[slot] = 0;
-                MarkGhostHeadDirty(slot, immediate: true);
-            }
-            finally
-            {
-                remoteHeadSkin = previousGlobalHead;
-            }
+            bool fromUI = false;
+            var newHead = new Kinghead(localHero, client, localLevel);
+            newHead.init(localLevel, client.spr, Ref<bool>.From(ref fromUI));
+            clientHeads[slot] = newHead;
+            client.head = newHead;
+            existing?.dispose();
+            pendingClientHeadRecreate[slot] = false;
+            clientNextHeadRecreateTick[slot] = 0;
+            MarkGhostHeadDirty(slot, immediate: true);
 
             if (perfEnabled)
                 LogGhostRuntimeStepIfSlow(

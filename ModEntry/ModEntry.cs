@@ -1176,6 +1176,12 @@ namespace DeadCellsMultiplayerMod
                 return;
             }
 
+            if (!CoopAdvancedHardening.TryReleaseBorrowedRunes(u))
+            {
+                Logger.Warning("[NetMod][SaveGuard] blocked save with temporary co-op unlocks");
+                return;
+            }
+
             // Never let multiplayer GhostKing / KingSkin avatars enter MSave. A persisted GhostKing
             // reloads through KingSkin.initGfx with a null cooldown map and fatals the game.
             //
