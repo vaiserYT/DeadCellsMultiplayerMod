@@ -62,6 +62,17 @@ namespace DeadCellsMultiplayerMod.Ghost
 
         public bool IsShieldActive => _shieldActive;
 
+        // Diagnostics surface for the local game-control API (gitignored GameControl/): proves a
+        // remote attack actually bound a weapon runtime on this peer. Read-only.
+        internal string DebugActiveWeaponName => weapon == null ? string.Empty : SafeRuntime(() => weapon.GetType().Name);
+        internal string DebugActiveKindId => _activeKindId;
+        internal int DebugPendingAttacks => pendingAttacks;
+
+        private static string SafeRuntime(Func<string> fn)
+        {
+            try { return fn(); } catch { return "<error>"; }
+        }
+
         public KingWeaponsManager(Hero hero, GhostKing king) : base(hero)
         {
             this.king = king;
@@ -254,6 +265,7 @@ namespace DeadCellsMultiplayerMod.Ghost
                 activeWeapon.prepare(getWeaponAttackSpeed(activeWeapon));
                 pendingAttacks--;
                 _meleeSwingActive = true;
+                Tools.GameTrace.Event("weapon", "remote weapon prepare() kind={Kind} runtime={Runtime}", _activeKindId, activeWeapon.GetType().Name);
             }
 
             if(pendingAttacks > 1)
@@ -316,6 +328,7 @@ namespace DeadCellsMultiplayerMod.Ghost
             if(slot >= 0) pendingSlot = slot;
             if(pendingAttacks < 3)
                 pendingAttacks++;
+            Tools.GameTrace.Event("weapon", "remote ATK queued slot={Slot} pending={Pending} kind={Kind}", pendingSlot, pendingAttacks, _activeKindId);
         }
 
         public void queueInterrupt(int slot = -1)

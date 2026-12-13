@@ -107,6 +107,19 @@ internal static class KingWeaponHooks
         Hook_Ammo.postUpdate += Hook_Ammo_postUpdate;
         Hook_Ammo.retrieve += Hook_Ammo_retrieve;
         Hook_Ammo.pickUp += Hook_Ammo_pickUp;
+
+        // Damage-suppression stamps for projectiles spawned by remote weapon replays (see
+        // Hook_Bullet___constructor__ for the rationale: they land after the context closes).
+        Hook__Bullet.__constructor__ += Hook_Bullet___constructor__;
+        Hook__Grenade.__constructor__ += Hook_Grenade___constructor__;
+        dc.en.loot.Hook__Ammo.__constructor__ += Hook_Ammo___constructor__;
+    }
+
+    private static void Hook_Ammo___constructor__(dc.en.loot.Hook__Ammo.orig___constructor__ orig, dc.en.loot.Ammo self, dc.pr.Level lvl, int x, int y, InventItem i, Team team)
+    {
+        orig(self, lvl, x, y, i, team);
+        if(KingWeaponSupport.IsInKingContext)
+            KingWeaponSupport.MarkReplayedProjectile(self);
     }
 
     private static InventItem Hook_Inventory_add(Hook_Inventory.orig_add orig, Inventory self, InventItem i)
@@ -282,9 +295,31 @@ internal static class KingWeaponHooks
     {
         var suppress = ShouldSuppressDamageFromKingWeapon(self, a);
         if(suppress)
+        {
+            TraceSuppressedKingDamageOnce(self, a);
             return;
+        }
 
         orig(self, a);
+    }
+
+    // Rate-limited trace: suppressed remote-weapon damage is the double-damage guard working.
+    // Without visibility a regression here would silently reintroduce duplicate hits.
+    private static long s_lastSuppressTraceTicks;
+    private static int s_suppressedDamageCount;
+
+    private static void TraceSuppressedKingDamageOnce(Entity? target, AttackData a)
+    {
+        s_suppressedDamageCount++;
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        if(now - s_lastSuppressTraceTicks < System.Diagnostics.Stopwatch.Frequency)
+            return;
+        s_lastSuppressTraceTicks = now;
+
+        string weaponName = "?";
+        try { weaponName = a?.sourceWeapon?.GetType().Name ?? "null"; } catch { }
+        Tools.GameTrace.Event("weapon", "suppressed remote-weapon damage target={Target} sourceWeapon={Weapon} total={Count}",
+            target?.GetType().Name ?? "null", weaponName, s_suppressedDamageCount);
     }
 
     private static void Hook_Hero_setAffectS(
@@ -414,6 +449,35 @@ internal static class KingWeaponHooks
         if(ShouldRedirectHeroAttackSourceToKingSkin(source, out var redirect))
             source = redirect;
         return orig(source, baseDmg, tier, target);
+    }
+
+    /// <summary>
+    /// Projectiles (arrows, grenades, thrown weapons) created while a remote player's weapon is
+    /// replaying land LATER, outside the king-context window, so <c>IsInKingContext</c> is already
+    /// false by the time they hit. AttackData is pooled/reused (AttackData._create cycles a fixed
+    /// POOL), so stamping the AttackData object is unsafe. Projectile ENTITIES are not pooled — each
+    /// is a fresh instance living until impact — so bind the entity here and check it at damage time
+    /// via attack.carrier/source. This is the reliable half of double-damage suppression; the other
+    /// half is the in-context check + sourceWeapon-is-KingWeapon field check for melee.
+    /// </summary>
+    private static void Hook_Bullet___constructor__(Hook__Bullet.orig___constructor__ orig, Bullet self, Entity from, AttackData a, double ang, double? spd, dc.String spriteName)
+    {
+        orig(self, from, a, ang, spd, spriteName);
+        if(KingWeaponSupport.IsInKingContext)
+        {
+            KingWeaponSupport.MarkReplayedProjectile(self);
+            Tools.GameTrace.Event("weapon", "remote replay spawned Bullet kind={Kind}", self?.GetType().Name);
+        }
+    }
+
+    private static void Hook_Grenade___constructor__(Hook__Grenade.orig___constructor__ orig, Grenade self, Entity from, double? timerS)
+    {
+        orig(self, from, timerS);
+        if(KingWeaponSupport.IsInKingContext)
+        {
+            KingWeaponSupport.MarkReplayedProjectile(self);
+            Tools.GameTrace.Event("weapon", "remote replay spawned Grenade kind={Kind}", self?.GetType().Name);
+        }
     }
 
     private static bool ShouldRedirectHeroAttackSourceToKingSkin(Entity? source, out Entity redirectedSource)
@@ -580,40 +644,70 @@ internal static class KingWeaponHooks
         }
     }
 
-    private static void Hook_Weapon_dynOnInterrupt(Hook_Weapon.orig_dynOnInterrupt orig, Weapon self, WeaponSkill s, double r)
+    // ------------------------------------------------------------------
+    // Shared hook shapes. Every weapon-method hook follows one of three
+    // patterns; centralizing them keeps the routing rules in one place:
+    //   1. RunRemoteHookVoid  — king weapons run inside WithKingContext
+    //      (swallowing replay failures), local weapons run orig directly
+    //      plus an optional post-notify.
+    //   2. RunRemoteHookTick  — like (1) but brackets orig with
+    //      PatchCurrentSkill + SyncSource (fixedUpdate/postUpdate family).
+    //   3. RunRemoteHookBool  — bool-returning variant of (1).
+    // ------------------------------------------------------------------
+
+    private static void RunRemoteHookVoid(Weapon self, Action origCall, Action<Weapon>? localPost = null)
     {
         if(KingWeaponSupport.IsKingWeapon(self))
         {
             KingWeaponSupport.WithKingContext(self, () =>
             {
-                try { orig(self, s, r); } catch { }
+                try { origCall(); } catch(Exception ex) { LogKingWeaponHookEx(ex, "RemoteHookVoid"); }
             });
             return;
         }
 
-        orig(self, s, r);
+        origCall();
+        if(localPost != null && self != null)
+        {
+            NotifyLocalSafely(() => localPost(self), "RemoteHookVoid");
+        }
+    }
+
+    private static void RunRemoteHookTick(Weapon self, Action origCall, string site)
+    {
+        if(KingWeaponSupport.IsKingWeapon(self))
+        {
+            RunKingWeaponTick(self, origCall, site);
+            return;
+        }
+
+        origCall();
+    }
+
+    private static bool RunRemoteHookBool(Weapon self, Func<bool> origCall)
+    {
+        if(KingWeaponSupport.IsKingWeapon(self))
+            return KingWeaponSupport.WithKingContext(self, () =>
+            {
+                try { return origCall(); } catch(Exception ex) { LogKingWeaponHookEx(ex, "RemoteHookBool"); return false; }
+            });
+
+        return origCall();
+    }
+
+    private static void Hook_Weapon_dynOnInterrupt(Hook_Weapon.orig_dynOnInterrupt orig, Weapon self, WeaponSkill s, double r)
+    {
+        RunRemoteHookVoid(self, () => orig(self, s, r));
     }
 
     private static void Hook_Weapon_fixedUpdate(Hook_Weapon.orig_fixedUpdate orig, Weapon self)
     {
-        if(KingWeaponSupport.IsKingWeapon(self))
-        {
-            RunKingWeaponTick(self, () => orig(self), "Weapon.fixedUpdate");
-            return;
-        }
-
-        orig(self);
+        RunRemoteHookTick(self, () => orig(self), "Weapon.fixedUpdate");
     }
 
     private static void Hook_Weapon_postUpdate(Hook_Weapon.orig_postUpdate orig, Weapon self)
     {
-        if(KingWeaponSupport.IsKingWeapon(self))
-        {
-            RunKingWeaponTick(self, () => orig(self), "Weapon.postUpdate");
-            return;
-        }
-
-        orig(self);
+        RunRemoteHookTick(self, () => orig(self), "Weapon.postUpdate");
     }
 
     private static void Hook_Weapon_dynOnAttackAnim(
@@ -622,16 +716,7 @@ internal static class KingWeaponHooks
         WeaponSkill s,
         virtual_animId_animSpd_area_breachBonus_canCrit_charge_coolDown_critMul_dynamicCharge_earlyCombo_fxId_fxProps_glowColor_hitFrame_lockCtrlAfter_onionSkinFrame_onionSkinOffX_power_props_sfxCharge_sfxHit_sfxProps_sfxRelease_ a)
     {
-        if(KingWeaponSupport.IsKingWeapon(self))
-        {
-            KingWeaponSupport.WithKingContext(self, () =>
-            {
-                try { orig(self, s, a); } catch { }
-            });
-            return;
-        }
-
-        orig(self, s, a);
+        RunRemoteHookVoid(self, () => orig(self, s, a));
     }
 
     private static void Hook_Weapon_dynOnFxFrame(
@@ -640,20 +725,12 @@ internal static class KingWeaponHooks
         WeaponSkill s,
         virtual_animId_animSpd_area_breachBonus_canCrit_charge_coolDown_critMul_dynamicCharge_earlyCombo_fxId_fxProps_glowColor_hitFrame_lockCtrlAfter_onionSkinFrame_onionSkinOffX_power_props_sfxCharge_sfxHit_sfxProps_sfxRelease_ cinf)
     {
-        if(KingWeaponSupport.IsKingWeapon(self))
-        {
-            KingWeaponSupport.WithKingContext(self, () =>
-            {
-                try { orig(self, s, cinf); } catch { }
-            });
-            return;
-        }
-
-        orig(self, s, cinf);
+        RunRemoteHookVoid(self, () => orig(self, s, cinf));
     }
 
     private static void Hook_Weapon_updateAmmoHud(Hook_Weapon.orig_updateAmmoHud orig, Weapon self)
     {
+        // Remote weapons have no local HUD; drawing one would corrupt the local player's ammo UI.
         if(KingWeaponSupport.IsKingWeapon(self))
             return;
         orig(self);
@@ -665,26 +742,12 @@ internal static class KingWeaponHooks
         WeaponSkill s,
         virtual_animId_animSpd_area_breachBonus_canCrit_charge_coolDown_critMul_dynamicCharge_earlyCombo_fxId_fxProps_glowColor_hitFrame_lockCtrlAfter_onionSkinFrame_onionSkinOffX_power_props_sfxCharge_sfxHit_sfxProps_sfxRelease_ cinf)
     {
-        if(KingWeaponSupport.IsKingWeapon(self))
-        {
-            KingWeaponSupport.WithKingContext(self, () =>
-            {
-                try { orig(self, s, cinf); } catch { }
-            });
-            return;
-        }
-
-        orig(self, s, cinf);
+        RunRemoteHookVoid(self, () => orig(self, s, cinf));
     }
 
     private static void Hook_BaseBow_fixedUpdate(Hook_BaseBow.orig_fixedUpdate orig, BaseBow self)
     {
-        if(KingWeaponSupport.IsKingWeapon(self))
-        {
-            RunKingWeaponTick(self, () => orig(self), "BaseBow.fixedUpdate");
-            return;
-        }
-        orig(self);
+        RunRemoteHookTick(self, () => orig(self), "BaseBow.fixedUpdate");
     }
 
     private static double Hook_BaseBow_get_shootY(Hook_BaseBow.orig_get_shootY orig, BaseBow self)
@@ -700,29 +763,12 @@ internal static class KingWeaponHooks
 
     private static void Hook_BaseBow_playShootAnim(Hook_BaseBow.orig_playShootAnim orig, BaseBow self)
     {
-        if(KingWeaponSupport.IsKingWeapon(self))
-        {
-            KingWeaponSupport.WithKingContext(self, () =>
-            {
-                try { orig(self); } catch { }
-            });
-            return;
-        }
-        orig(self);
+        RunRemoteHookVoid(self, () => orig(self));
     }
 
     private static void Hook_BaseBow_shoot(Hook_BaseBow.orig_shoot orig, BaseBow self, ArrayObj entity)
     {
-        if(KingWeaponSupport.IsKingWeapon(self))
-        {
-            KingWeaponSupport.WithKingContext(self, () =>
-            {
-                try { orig(self, entity); } catch { }
-            });
-            return;
-        }
-        orig(self, entity);
-        NotifyLocalSafely(() => ModEntry.Instance?.NotifyLocalBowShotFromKingWeaponHooks(self), "BaseBow.shoot");
+        RunRemoteHookVoid(self, () => orig(self, entity), w => ModEntry.Instance?.NotifyLocalBowShotFromKingWeaponHooks((BaseBow)w));
     }
 
     /// <summary>
@@ -743,64 +789,27 @@ internal static class KingWeaponHooks
 
     private static void Hook_BaseBow_dynamicChargeExecute(Hook_BaseBow.orig_dynamicChargeExecute orig, BaseBow self)
     {
-        if(KingWeaponSupport.IsKingWeapon(self))
-        {
-            KingWeaponSupport.WithKingContext(self, () =>
-            {
-                try { orig(self); } catch { }
-            });
-            return;
-        }
-        orig(self);
+        RunRemoteHookVoid(self, () => orig(self));
     }
 
     private static void Hook_BaseBow_onBowChargeStart(Hook_BaseBow.orig_onBowChargeStart orig, BaseBow self)
     {
-        if(KingWeaponSupport.IsKingWeapon(self))
-        {
-            KingWeaponSupport.WithKingContext(self, () =>
-            {
-                try { orig(self); } catch { }
-            });
-            return;
-        }
-        orig(self);
+        RunRemoteHookVoid(self, () => orig(self));
     }
 
     private static void Hook_BaseBow_onBowCharging(Hook_BaseBow.orig_onBowCharging orig, BaseBow self, double r)
     {
-        if(KingWeaponSupport.IsKingWeapon(self))
-        {
-            KingWeaponSupport.WithKingContext(self, () =>
-            {
-                try { orig(self, r); } catch { }
-            });
-            return;
-        }
-        orig(self, r);
+        RunRemoteHookVoid(self, () => orig(self, r));
     }
 
     private static bool Hook_BaseBow_onExecute(Hook_BaseBow.orig_onExecute orig, BaseBow self)
     {
-        if(KingWeaponSupport.IsKingWeapon(self))
-            return KingWeaponSupport.WithKingContext(self, () =>
-            {
-                try { return orig(self); } catch { return false; }
-            });
-        return orig(self);
+        return RunRemoteHookBool(self, () => orig(self));
     }
 
     private static void Hook_BaseBow_interrupt(Hook_BaseBow.orig_interrupt orig, BaseBow self)
     {
-        if(KingWeaponSupport.IsKingWeapon(self))
-        {
-            KingWeaponSupport.WithKingContext(self, () =>
-            {
-                try { orig(self); } catch { }
-            });
-            return;
-        }
-        orig(self);
+        RunRemoteHookVoid(self, () => orig(self));
     }
 
     private static bool Hook_BaseShield_tryToCancel(Hook_BaseShield.orig_tryToCancel orig, BaseShield self, bool byWeapon)
@@ -1092,6 +1101,21 @@ internal static class KingWeaponHooks
         if(KingWeaponSupport.IsInKingContext)
             return true;
 
+        // Projectiles created during a remote replay (arrows, grenades, thrown weapons) land
+        // OUTSIDE the context window. Bullet._Bullet sets atk.carrier = the bullet entity, so the
+        // carrier stamp catches them even though source==local Hero would otherwise whitelist the
+        // hit below — the visual replay dealing a second hit on top of MobSync's authoritative
+        // damage is exactly the double-damage bug this suppresses.
+        Entity carrierEntity;
+        try
+        {
+            carrierEntity = attack.carrier;
+        }
+        catch
+        {
+            carrierEntity = null!;
+        }
+
         Weapon sourceWeapon;
         try
         {
@@ -1112,10 +1136,11 @@ internal static class KingWeaponHooks
             sourceEntity = null!;
         }
 
-        if(sourceWeapon != null && KingWeaponSupport.IsKingWeapon(sourceWeapon))
+        if(KingWeaponSupport.IsReplayedProjectile(carrierEntity) ||
+           KingWeaponSupport.IsReplayedProjectile(sourceEntity))
             return true;
 
-        if(sourceWeapon is KingWeapon)
+        if(sourceWeapon != null && KingWeaponSupport.IsKingWeapon(sourceWeapon))
             return true;
 
         if(sourceEntity is KingSkin)
@@ -1163,9 +1188,6 @@ internal static class KingWeaponHooks
         }
 
         if(sourceWeapon != null && KingWeaponSupport.IsKingWeapon(sourceWeapon))
-            return true;
-
-        if(sourceWeapon is KingWeapon)
             return true;
 
         Entity sourceEntity;

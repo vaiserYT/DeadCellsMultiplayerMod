@@ -140,6 +140,7 @@ public partial class ModEntry
 
         var ammo = GetWeaponAmmoForSync(item);
         _net?.SendAttack(kindId!, slot, item.permanentId, ammo);
+        Tools.GameTrace.Event("weapon", "local ATK sent kind={Kind} slot={Slot} ammo={Ammo}", kindId, slot, ammo);
         _suppressHeroAnimUntilTicks = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * 0.18);
         // Attack poses travel via ATK, not ANIM. Invalidate the idle dedupe cache so a standing
         // re-idle after the swing is actually sent to peers.

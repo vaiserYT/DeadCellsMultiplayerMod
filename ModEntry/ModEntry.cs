@@ -1234,6 +1234,7 @@ namespace DeadCellsMultiplayerMod
         private void hook_boot_update(Hook_Boot.orig_update orig, Boot self, double dt)
         {
             orig(self, dt);
+            System.Threading.Interlocked.Increment(ref FrameCount);
             PumpSteamCallbacksForOverlay();
             MainThreadPump.ProcessMainThreadQueue();
             LobbySession.HandleTextInputClipboardShortcuts();
@@ -1241,6 +1242,9 @@ namespace DeadCellsMultiplayerMod
             ProcessCameraSpectateInput();
             TickRemoteKingSubLevelTransitionGuard();
         }
+
+        /// <summary>Monotonic rendered-frame counter (Boot.update runs even in menus). Read by the local control API for FPS sampling.</summary>
+        internal static long FrameCount;
 
 
 

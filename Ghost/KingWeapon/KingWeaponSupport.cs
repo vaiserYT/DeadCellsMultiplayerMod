@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using dc;
 using dc.en;
 using dc.libs.heaps.slib;
 using dc.pr;
@@ -19,7 +20,41 @@ internal static class KingWeaponSupport
     private static readonly ConditionalWeakTable<OldSkill, SkillHooks> WrappedSkills = new();
     private static readonly ConditionalWeakTable<Weapon, object> RetiredRemoteWeapons = new();
     private static readonly ConditionalWeakTable<InventItem, object> RetiredRemoteItems = new();
+    // Projectiles (Bullet/Grenade/Ammo entities) spawned by a remote-weapon replay. They land
+    // AFTER the king-context window closed and carry source/carrier = local Hero, so field checks
+    // alone misread them as genuine local damage — the visual replay dealt a second hit on top of
+    // the authoritative MobSync damage. AttackData itself is POOLED and must never be used as a
+    // stamp key (a reused instance would suppress real hero damage); projectile entities are fresh
+    // instances living until impact, so a weak stamp on the entity is exact and leak-free.
+    private static readonly ConditionalWeakTable<Entity, object> ReplayedProjectiles = new();
     private static readonly object RetiredMarker = new();
+
+    internal static void MarkReplayedProjectile(Entity? projectile)
+    {
+        if(projectile == null)
+            return;
+        try
+        {
+            ReplayedProjectiles.AddOrUpdate(projectile, RetiredMarker);
+        }
+        catch
+        {
+        }
+    }
+
+    internal static bool IsReplayedProjectile(Entity? entity)
+    {
+        if(entity == null)
+            return false;
+        try
+        {
+            return ReplayedProjectiles.TryGetValue(entity, out _);
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     [ThreadStatic]
     private static int _contextDepth;
