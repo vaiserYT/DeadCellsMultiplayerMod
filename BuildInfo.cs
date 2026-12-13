@@ -9,12 +9,12 @@ internal static class BuildInfo
 #if DCMM_BETA
     public const string Channel = "beta";
     public const string Version = "0.9.0-beta.1";
-    public const string SourceMarker = "v0.9.0-beta.1-traps-p24";
 #else
     public const string Channel = "stable";
     public const string Version = "0.8.97";
-    public const string SourceMarker = "v0.8.97-traps-p24";
 #endif
+    public static readonly string SourceMarker = $"v{Version}-p{NetworkProtocolVersion}";
+
     // Protocol 24: level traps are shared. INTERFIX kind "trap" carries "fire" (crumbling, flip,
     //   pendulum, pulley), "open"/"closed" (lever platforms), "in"/"out" (triggered spikes) and
     //   host-only "rot:<angle>" for rotating balls/axes. A protocol 23 peer ignores these and its

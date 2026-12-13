@@ -30,7 +30,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static string SeedBetaSavesFromStableOnce()
         {
-            if (BuildInfo.Channel != "beta")
+            if (!string.Equals(BuildInfo.Channel, "beta", StringComparison.Ordinal))
                 return "not a beta build";
             if (s_betaSavesSeeded)
                 return "already done: " + s_betaSeedReport;

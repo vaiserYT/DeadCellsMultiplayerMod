@@ -9,6 +9,29 @@ namespace DeadCellsMultiplayerMod.ProtocolReplay.Tests;
 /// </summary>
 public sealed class RemoteMotionSmootherTests
 {
+    [Theory]
+    [InlineData("Prison", "Prison", 1234.5)]
+    [InlineData("Prison|A\r\n", "Prison/A", 1234.5)]
+    [InlineData(null, null, double.NaN)]
+    public void PositionWirePreservesSequenceAndOptionalSenderClock(string? level, string? expected, double clock)
+    {
+        var line = NetNode.BuildPosLine(2, 123.25, -7.5, -1, level, 42, clock);
+        Assert.EndsWith("\n", line);
+        Assert.DoesNotContain('\n', line[..^1]);
+        Assert.DoesNotContain('\r', line);
+        Assert.Equal(double.IsNaN(clock) ? 6 : 7, line.Split('|').Length);
+        Assert.True(NetNode.TryParsePositionLine(line[..^1], null, out var id, out var x, out var y,
+            out var dir, out var hasDir, out var map, out var sequence, out var senderMs));
+        Assert.Equal(2, id);
+        Assert.Equal(123.25, x);
+        Assert.Equal(-7.5, y);
+        Assert.True(hasDir);
+        Assert.Equal(-1, dir);
+        Assert.Equal(expected, map);
+        Assert.Equal(42L, sequence);
+        Assert.Equal(clock, senderMs);
+    }
+
     private const double SendIntervalMs = 1000.0 / 144; // sender renders at 144 fps
     private const double SpeedPxPerMs = 0.25;           // a walking hero
 

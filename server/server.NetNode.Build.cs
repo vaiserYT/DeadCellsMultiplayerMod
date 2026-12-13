@@ -158,7 +158,7 @@ public sealed partial class NetNode
     /// <c>id|x|y|dir|level|sequence|senderMs</c>. senderMs is the original sender's clock, used by
     /// the receiver's jitter buffer; peers that predate it ignore the extra field.
     /// </summary>
-    private static string BuildPosLine(int id, double cx, double cy, int dir, string? levelId = null, long positionSequence = 0, double senderMs = double.NaN)
+    internal static string BuildPosLine(int id, double cx, double cy, int dir, string? levelId = null, long positionSequence = 0, double senderMs = double.NaN)
     {
         var safeLevelId = SanitizeWireToken(levelId);
         return double.IsFinite(senderMs)

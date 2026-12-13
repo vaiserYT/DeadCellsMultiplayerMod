@@ -1235,7 +1235,7 @@ public sealed partial class NetNode
         return true;
     }
 
-    private static bool TryParsePositionLine(
+    internal static bool TryParsePositionLine(
         string line,
         int? senderId,
         out int remoteId,
