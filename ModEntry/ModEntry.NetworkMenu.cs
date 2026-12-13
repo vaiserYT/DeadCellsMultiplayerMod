@@ -29,8 +29,13 @@ namespace DeadCellsMultiplayerMod
         }
 
         public void StartHostFromMenu(string ipText, int port)
+            => StartHostFromMenu(ipText, port, false);
+
+        internal void StartHostFromMenu(string ipText, int port, bool testLoopback)
         {
-            var ep = BuildHostBindEndpoint(port);
+            var ep = testLoopback && Tools.TestHarness.Enabled
+                ? new IPEndPoint(IPAddress.Loopback, port)
+                : BuildHostBindEndpoint(port);
             StartHostWithEndpoint(ep);
         }
 

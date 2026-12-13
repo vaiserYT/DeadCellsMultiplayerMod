@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using dc;
 using dc.en;
 using dc.en.inter;
@@ -71,39 +72,7 @@ internal static class TestHarness
                     return;
             }
 
-            string[] lines;
-            try
-            {
-                lines = File.ReadAllLines(commandPath);
-                File.Delete(commandPath);
-            }
-            catch
-            {
-                return; // still being written; next poll
-            }
-
-            var output = new StringBuilder();
-            foreach (var raw in lines)
-            {
-                var line = raw.Trim();
-                if (line.Length == 0)
-                    continue;
-
-                output.Append("> ").AppendLine(line);
-                try
-                {
-                    Execute(line, output);
-                }
-                catch (Exception ex)
-                {
-                    output.Append("ERR ").AppendLine(ex.Message);
-                }
-            }
-
-            var outPath = Path.Combine(Dir, tag + ".out");
-            var tmpPath = outPath + ".tmp";
-            File.WriteAllText(tmpPath, output.ToString());
-            File.Move(tmpPath, outPath, overwrite: true);
+            ProcessFile(commandPath, Path.Combine(Dir, tag + ".out"));
         }
         catch (Exception ex)
         {
@@ -111,7 +80,111 @@ internal static class TestHarness
         }
     }
 
+    internal static void ProcessFile(string commandPath, string outPath)
+    {
+        if (!Enabled) return;
+        string[] lines;
+        try
+        {
+            lines = File.ReadAllLines(commandPath);
+            File.Delete(commandPath);
+        }
+        catch
+        {
+            return; // still being written; next poll
+        }
+
+        var output = new StringBuilder();
+        if (lines.Length > 0 && lines[0].TrimStart().StartsWith('{'))
+        {
+            output.Append(JsonSerializer.Serialize(RunJson(string.Join("\n", lines))));
+        }
+        else
+        {
+            foreach (var raw in lines)
+            {
+                var line = raw.Trim();
+                if (line.Length == 0)
+                    continue;
+
+                output.Append("> ").AppendLine(line);
+                try { Execute(line, output); }
+                catch (Exception ex) { output.Append("ERR ").AppendLine(ex.Message); }
+            }
+        }
+
+        var tmpPath = outPath + ".tmp";
+        File.WriteAllText(tmpPath, output.ToString());
+        File.Move(tmpPath, outPath, overwrite: true);
+    }
+
     private static string F(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+
+    // Called by Tick or by the optional local GameControl API on the game thread.
+    internal static object RunJson(string json) => PlaytestRequest.Dispatch(json, Enabled, ExecuteJson);
+
+    private static object ExecuteJson(string command)
+    {
+        // These two can also be exercised by the transport tests before DCCM loads.
+        if (command == "ping")
+            return new { pid = Environment.ProcessId, version = BuildInfo.Version, protocol = BuildInfo.NetworkProtocolVersion };
+        if (command == "trace")
+            return GameTrace.Recent(80);
+        return ExecuteGameCommand(command);
+    }
+
+    private static object ExecuteGameCommand(string command)
+    {
+        switch (command)
+        {
+            case "probe":
+                return Probe();
+            case "mobhealth":
+                return MobSync.BuildSyncHealthSnapshot() ?? "ERR no session";
+            case "exitmap":
+                return LevelEntityScan.OfType<Exit>(ModEntry.me?._level)
+                    .Where(e => !e.destroyed && !e.locked)
+                    .Select(e => new { x = e.cx, y = e.cy, dest = e.destLevel?.ToString() })
+                    .ToArray();
+        }
+        var output = new StringBuilder();
+        Execute(command, output);
+        return output.ToString().TrimEnd();
+    }
+
+    private static object Probe()
+    {
+        var lobby = LobbySession.ReadSessionSnapshot();
+        var net = LobbySession.NetRef;
+        var hero = ModEntry.me;
+        if (Safe(() => hero == null || hero.destroyed, true)) hero = null;
+        var map = Safe(() => hero?._level?.map, null);
+        var descriptor = lobby.Role == NetRole.Host
+            ? RunLaunchCoordinator.GetCurrentHostDescriptor()
+            : RunLaunchCoordinator.GetCurrentRemoteDescriptor();
+        var hasRoom = ModEntry.TryGetLocalLevelContext(out _, out var branch);
+        return new
+        {
+            pid = Environment.ProcessId, frame = ModEntry.FrameCount,
+            version = BuildInfo.Version, channel = BuildInfo.Channel, protocol = BuildInfo.NetworkProtocolVersion,
+            slot = LobbySession.ResolveSaveSlotNumber(null),
+            activeSlot = Safe(() => dc.Main.Class.ME?.options?.curSlot, null),
+            pinnedSlot = Environment.GetEnvironmentVariable("DCCM_SAVE_SLOT"),
+            title = Safe(() => LobbySession.GetTitleScreen() != null, false),
+            role = lobby.Role.ToString(), player = net?.id ?? 0,
+            listening = Safe(() => net?.ListenerEndpoint?.Port, null),
+            connected = net is { IsAlive: true, HasRemote: true },
+            ready = lobby.LocalReady, allReady = !lobby.InActualRun && net is { IsHost: true, IsAlive: true } && LobbySession.AllPlayersReady(),
+            inRun = lobby.InActualRun, phase = RunLaunchCoordinator.GetSessionSnapshot().Phase.ToString(),
+            session = descriptor?.SessionId, run = descriptor?.RunId, runSeed = descriptor?.RunSeed,
+            level = Safe(() => map?.id?.ToString(), null), mapSeed = Safe(() => map?.seed, null),
+            branch = hasRoom ? branch : (int?)null,
+            cx = Safe(() => hero?.cx, null), cy = Safe(() => hero?.cy, null),
+            life = Safe(() => hero?.life, null), downed = ModEntry.IsLocalPlayerDowned(),
+            revival = ModEntry.TestRevivalProbe(),
+            immortal = MultiplayerSettingsStorage.DebugPlayerImmortal
+        };
+    }
 
     private static T Safe<T>(Func<T> read, T fallback)
     {
@@ -132,6 +205,10 @@ internal static class TestHarness
 
             case "mobs":
                 WriteMobs(output, level);
+                break;
+
+            case "deathcheck":
+                output.AppendLine(MobSync.TestDeathState(int.Parse(parts[1], CultureInfo.InvariantCulture)));
                 break;
 
             case "boss":
@@ -375,6 +452,10 @@ internal static class TestHarness
                 output.AppendLine(ModEntry.TestReviveNearest());
                 break;
 
+            case "holdrevive":
+                output.AppendLine(ModEntry.TestHoldRevive());
+                break;
+
             case "dlc":
                 output.AppendLine(DeadCellsMultiplayerMod.AdvancedCoop.DlcMaskSync.Describe());
                 break;
@@ -550,14 +631,9 @@ internal static class TestHarness
 
     private static Mob? FindMobBySyncId(Level? level, int syncId)
     {
-        var entities = level?.entities;
-        if (entities == null)
-            return null;
-
-        for (var i = 0; i < entities.length; i++)
+        foreach (var mob in LevelEntityScan.OfType<Mob>(level))
         {
-            if (entities.getDyn(i) is Mob mob &&
-                !Safe(() => mob.destroyed, true) &&
+            if (!Safe(() => mob.destroyed, true) &&
                 MobSync.GetSyncIdForDiagnostics(mob) == syncId)
             {
                 return mob;
@@ -678,16 +754,14 @@ internal static class TestHarness
 
     private static T? FindAt<T>(Level? level, string[] parts) where T : Entity
     {
-        if (level?.entities == null || parts.Length < 3)
+        if (level == null || parts.Length < 3)
             return null;
 
         var cx = int.Parse(parts[1], CultureInfo.InvariantCulture);
         var cy = int.Parse(parts[2], CultureInfo.InvariantCulture);
-        var entities = level.entities;
-        for (var i = 0; i < entities.length; i++)
+        foreach (var candidate in LevelEntityScan.OfType<T>(level))
         {
-            if (entities.getDyn(i) is T candidate &&
-                !Safe(() => candidate.destroyed, true) &&
+            if (!Safe(() => candidate.destroyed, true) &&
                 candidate.cx == cx && candidate.cy == cy)
             {
                 return candidate;

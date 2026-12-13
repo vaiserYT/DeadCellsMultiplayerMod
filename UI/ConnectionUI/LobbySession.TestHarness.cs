@@ -15,12 +15,20 @@ namespace DeadCellsMultiplayerMod
             if (screen == null)
                 return "ERR no title screen";
 
+            if ((action == "host" || action == "join") && argument != null)
+            {
+                if (!int.TryParse(argument, out var port) || port < 1024 || port > 65535)
+                    return "ERR invalid loopback port";
+                _mpIp = "127.0.0.1";
+                _mpPort = port;
+            }
+
             switch (action)
             {
                 case "host":
                     _menuSelection = NetRole.Host;
                     _menuTransport = ConnectionTransport.Lan;
-                    StartHostServerOnly();
+                    StartHostServerOnly(testLoopback: argument != null);
                     ShowHostStatusMenu(screen);
                     screen.ShouldAutoHideConnectionUI(true);
                     return $"OK hosting role={_role}";

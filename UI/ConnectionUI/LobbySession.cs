@@ -1325,7 +1325,7 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
-        internal static void StartHostServerOnly(bool bindAnyAddress = false)
+        internal static void StartHostServerOnly(bool bindAnyAddress = false, bool testLoopback = false)
         {
             try
             {
@@ -1349,7 +1349,7 @@ namespace DeadCellsMultiplayerMod
                 else
                 {
                     var hostIp = bindAnyAddress ? "0.0.0.0" : _mpIp;
-                    ModEntry.Instance.StartHostFromMenu(hostIp, _mpPort);
+                    ModEntry.Instance.StartHostFromMenu(hostIp, _mpPort, testLoopback);
                 }
 
                 DeadCellsMultiplayerMod.AdvancedCoop.CoopAdvancedHardening.PrimeHostProgressSnapshot(NetRef);

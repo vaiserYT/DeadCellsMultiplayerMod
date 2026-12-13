@@ -5,6 +5,20 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
     /// <summary>Read-only views of the mob registry for Tools/TestHarness.</summary>
     public partial class MobsSynchronization
     {
+        internal static string TestDeathState(int id)
+        {
+            var net = LobbySession.NetRef;
+            lock (Sync)
+            {
+                if (id <= 0 || net == null || !TryGetCurrentLevelIdentityTokenLocked(out var generation))
+                    return "ERR no active registry";
+                var dead = net.IsHost
+                    ? s_hostDeathTombstonesBySyncId.TryGetValue(id, out var tomb) && tomb.Generation == generation
+                    : s_clientMobLifecycle.IsDead(generation, id);
+                return $"{generation}:{(dead ? "dead" : "unconfirmed")}";
+            }
+        }
+
         internal static int GetSyncIdForDiagnostics(Mob mob)
         {
             if (mob == null)

@@ -672,6 +672,7 @@ namespace DeadCellsMultiplayerMod
             // Set this before cancelling skills so any re-entrant kill/onDie/startDeathCine call is
             // stopped before it can enter vanilla death teardown.
             _localFakeDead = true;
+            ResetReviveHold();
             try
             {
                 AbortLocalDiveStateForFakeDeath(hero, "enter-fake-death");
@@ -1001,6 +1002,38 @@ namespace DeadCellsMultiplayerMod
             return $"localDowned={(self._localFakeDead ? 1 : 0)} remoteDowned={self._remoteDowned.Count}";
         }
 
+        // Synthetic input is scoped to one target and ends on the first attempt or reset.
+        private int _testHoldTarget;
+        private long _testHoldDeadline;
+
+        internal static object TestRevivalProbe()
+        {
+            int? flasks = null;
+            try { flasks = (me?.mainSkillsManager?.getMainSkill(Heal.Class) as Heal)?.get_healings(); }
+            catch { }
+            var self = Instance;
+            return new
+            {
+                flasks,
+                remote = self?._remoteDowned.Keys.ToArray() ?? Array.Empty<int>(),
+                nearest = self?.FindNearestReviveTarget()?.UserId,
+                holding = self?._reviveHoldTargetId ?? 0
+            };
+        }
+
+        internal static string TestHoldRevive()
+        {
+            var self = Instance;
+            if (!Tools.TestHarness.Enabled || self == null || _net?.IsAlive != true || self._localFakeDead)
+                return "ERR no active reviver";
+            var target = self.FindNearestReviveTarget();
+            if (target == null) return "ERR no downed player in reach";
+            self.ResetReviveHold();
+            self._testHoldTarget = target.UserId;
+            self._testHoldDeadline = Stopwatch.GetTimestamp() + 3 * Stopwatch.Frequency;
+            return $"OK holding revive for user {target.UserId}";
+        }
+
         private void ProcessReviveHold(NetNode net)
         {
             if (me == null || _remoteDowned.Count == 0)
@@ -1010,7 +1043,9 @@ namespace DeadCellsMultiplayerMod
                 return;
             }
 
-            var isHoldPressed = ReviveInput.IsReviveHoldInputDown(me);
+            var isHoldPressed = _testHoldTarget != 0
+                ? Stopwatch.GetTimestamp() < _testHoldDeadline
+                : ReviveInput.IsReviveHoldInputDown(me);
 
             if (!isHoldPressed)
             {
@@ -1019,7 +1054,7 @@ namespace DeadCellsMultiplayerMod
             }
 
             var nearest = FindNearestReviveTarget();
-            if (nearest == null)
+            if (nearest == null || (_testHoldTarget != 0 && nearest.UserId != _testHoldTarget))
             {
                 ResetReviveHold();
                 return;
@@ -1126,6 +1161,8 @@ namespace DeadCellsMultiplayerMod
 
         private void ResetReviveHold()
         {
+            _testHoldTarget = 0;
+            _testHoldDeadline = 0;
             _reviveHoldTargetId = 0;
             _reviveHoldStartedTicks = 0;
         }
