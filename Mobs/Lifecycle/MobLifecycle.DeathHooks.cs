@@ -156,6 +156,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return true;
             }
 
+            if (context.DieNet is { IsAlive: true } roomNet && !context.IsBossDeathCandidate)
+                PublishRoomDeath(roomNet, self);
+
             if (context.DieNet != null &&
                 context.DieNet.IsAlive &&
                 context.DieNet.IsHost &&

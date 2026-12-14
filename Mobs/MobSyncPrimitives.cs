@@ -313,9 +313,19 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             }
         }
 
+        internal static bool IsRoomSpawn(string? type) => type?.StartsWith("@room_", StringComparison.Ordinal) == true;
+
+        private static string ScopedType(Mob mob)
+        {
+            var type = GetMobTypeIdSafe(mob);
+            var level = mob._level;
+            return level != null && level.isSubLevel
+                ? $"@room_{level.map?.seed}_{type}" : type;
+        }
+
         internal static string BuildMobStateTypeSignature(Mob mob)
         {
-            var typeId = GetMobTypeIdSafe(mob);
+            var typeId = ScopedType(mob);
             var runtimeClass = GetMobRuntimeClassKeySafe(mob);
 
             if (!string.IsNullOrWhiteSpace(typeId) && !string.IsNullOrWhiteSpace(runtimeClass))
@@ -339,7 +349,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (string.IsNullOrWhiteSpace(stateType))
                 return true;
 
-            var actualType = GetMobTypeIdSafe(mob);
+            var actualType = ScopedType(mob);
             var actualClass = GetMobRuntimeClassKeySafe(mob);
 
             if (TrySplitStateTypeSignature(stateType, out var expectedType, out var expectedClass))

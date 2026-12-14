@@ -17,6 +17,8 @@ namespace DeadCellsMultiplayerMod.KingHead
         private GhostKing? king;
         private FPoint? kingLastHeadPos;
         private bool _particlesHidden;
+        internal string? AnchorGroup { get; private set; }
+        internal int AnchorFrame { get; private set; }
         private double _lastForcedPosX = double.NaN;
         private double _lastForcedPosY = double.NaN;
         private const double ForcedPositionEpsilon = 0.05;
@@ -151,6 +153,11 @@ namespace DeadCellsMultiplayerMod.KingHead
             if (bone != null && sprite.frameData is { } frameData && sprite.pivot is { } pivot)
             {
                 var frame = sprite.frame;
+                if (Tools.TestHarness.Enabled)
+                {
+                    AnchorGroup = sprite.groupName?.ToString();
+                    AnchorFrame = frame;
+                }
                 TrySetForcedPos(
                     AnimationTrack_Impl_.Class.x(bone, frame) - frameData.realWid * pivot.centerFactorX,
                     AnimationTrack_Impl_.Class.y(bone, frame) - frameData.realHei * pivot.centerFactorY - 3);

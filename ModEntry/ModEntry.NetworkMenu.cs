@@ -33,7 +33,7 @@ namespace DeadCellsMultiplayerMod
 
         internal void StartHostFromMenu(string ipText, int port, bool testLoopback)
         {
-            var ep = testLoopback && Tools.TestHarness.Enabled
+            var ep = LocalCoop.LocalSeat.Current != null || (testLoopback && Tools.TestHarness.Enabled)
                 ? new IPEndPoint(IPAddress.Loopback, port)
                 : BuildHostBindEndpoint(port);
             StartHostWithEndpoint(ep);

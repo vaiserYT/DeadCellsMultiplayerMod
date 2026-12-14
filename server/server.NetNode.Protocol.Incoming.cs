@@ -824,7 +824,7 @@ public sealed partial class NetNode
             // Permanent progression belongs to the host's selected save. Clients receive that
             // state for the session, but their own save never imports unlocks into the host.
             if (_role == NetRole.Client)
-                CoopAdvancedHardening.ReceiveRuneProgress(this, payload, earned: false);
+                CoopAdvancedHardening.ReceiveRuneProgress(this, payload);
             return true;
         }
 
@@ -839,13 +839,12 @@ public sealed partial class NetNode
             return true;
         }
 
-        if (line.StartsWith("RUNEGAIN|", StringComparison.OrdinalIgnoreCase))
+        if (line.StartsWith("ROOMMOB|", StringComparison.Ordinal))
         {
-            var payload = line["RUNEGAIN|".Length..];
-            lock (_sync) _hasRemote = true;
-            // The host applies a player's gain and broadcasts newly unlocked IDs.
-            // Only this explicit event can make a remote rune permanent on a client.
-            CoopAdvancedHardening.ReceiveRuneProgress(this, payload, earned: true);
+            if (_role == NetRole.Client)
+                RoomMobs.Receive(line);
+            else if (senderId is > 1 && TryGetRemoteRoom(senderId.Value, out _, out var branch))
+                RoomMobs.Receive(line, branch);
             return true;
         }
 
@@ -1049,6 +1048,36 @@ public sealed partial class NetNode
             return true;
         }
 
+        if (line.StartsWith("WFX|", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!WeaponFx.TryRead(line, forceSenderId ? senderId : null, out var fx) || fx.Owner == ID)
+                return true;
+            lock (_sync)
+            {
+                if (!_remotes.ContainsKey(fx.Owner)) return true;
+                if (_weaponFx.Count >= 32) _weaponFx.Dequeue();
+                _weaponFx.Enqueue((fx, Environment.TickCount64));
+            }
+            if (_role == NetRole.Host && senderId.HasValue) forwardLine = fx.Line + "\n";
+            return true;
+        }
+
+        if (line.StartsWith("POSE|", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!HeroPose.TryRead(line, out var parsed, out var pose)) return true;
+            var owner = forceSenderId ? senderId.GetValueOrDefault() : parsed;
+            if (owner <= 0 || owner == ID) return true;
+            lock (_sync)
+            {
+                var state = GetOrCreateRemoteLocked(owner);
+                if (state.Pose is { } last && last.Sequence >= pose.Sequence) return true;
+                state.Pose = pose;
+            }
+            if (_role == NetRole.Host && senderId.HasValue)
+                forwardLine = pose.Line(owner) + "\n";
+            return true;
+        }
+
         if (line.StartsWith("ANIM|", StringComparison.OrdinalIgnoreCase))
         {
             var payload = line[(line.IndexOf('|') + 1)..];
@@ -1111,16 +1140,12 @@ public sealed partial class NetNode
             var effectiveId = parsedId ?? senderId;
             if (forceSenderId)
                 effectiveId = senderId;
-            if (effectiveId.HasValue)
+            if (effectiveId.HasValue && RemoteLoadout.Valid(kind, slot, permanentId))
             {
                 lock (_sync)
                 {
                     var state = GetOrCreateRemoteLocked(effectiveId.Value);
-                    state.WeaponKind = kind;
-                    state.WeaponSlot = slot;
-                    state.WeaponPermanentId = permanentId;
-                    state.WeaponAmmo = ammo ?? int.MinValue;
-                    state.HasWeaponUpdate = true;
+                    state.Loadout.Store(new RemoteWeaponSnapshot(state.Id, kind, slot, permanentId, ammo));
                     state.HasRemote = true;
                     _hasRemote = true;
                     if (_primaryRemoteId == 0)

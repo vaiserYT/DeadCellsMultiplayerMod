@@ -366,9 +366,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             {
                 if (mob.life <= 0)
                 {
-                    // Was alive before this damage (fallbackLife > 0) and dead after — keep dead so lethal
-                    // hit|0 can be sent and host can apply kill; do not resurrect here.
-                    if (fallbackLife > 0)
+                    // Native damage can be subtracted before onDamage, with onDie
+                    // checked only after we return. Restoring 1 HP here cancels
+                    // that check for a locally owned enemy with no host replica.
+                    if (fallbackLife > 0 || session.Ai.MayClientMobDieLocally(mob))
                         return;
 
                     mob.life = System.Math.Max(1, fallbackLife);

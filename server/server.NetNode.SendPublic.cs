@@ -1325,20 +1325,9 @@ public sealed partial class NetNode
         SendRaw("WPNVISUAL|" + SanitizeProtocolToken(kindId, 128));
     }
 
-    /// <summary>
-    /// A client reports a pickup to the host. The host awards it to currently connected
-    /// players only. Never cache these events for late joiners alongside RUNEPROG.
-    /// </summary>
-    public void SendRuneGain(string csvPermanentIds)
-    {
-        if (string.IsNullOrWhiteSpace(csvPermanentIds))
-            return;
-        if (!HasAnyConnection())
-            return;
+    internal RoomMobLedger RoomMobs { get; } = new();
 
-        var safe = csvPermanentIds.Replace("|", "/").Replace("\r", string.Empty).Replace("\n", string.Empty);
-        SendRaw($"RUNEGAIN|{safe}");
-    }
+    internal void SendRoomMob(RoomMobFrame snapshot) => SendRaw(snapshot.Encode());
 
     private void SendRaw(string payload)
     {

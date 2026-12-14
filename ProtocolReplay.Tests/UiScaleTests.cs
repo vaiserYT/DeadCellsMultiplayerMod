@@ -45,6 +45,13 @@ public class UiScaleTests
         Assert.Equal(15, line * Core.Constants.GameConstants.NicknameScale, 6);
     }
 
+    [Theory]
+    [InlineData(960, 1032, 18)]
+    [InlineData(1920, 1080, 20)]
+    [InlineData(3840, 2160, 40)]
+    public void NameUsesScreenPixels(int w, int h, int pixels) =>
+        Assert.Equal(pixels, UiScale.NicknamePixels(UiScale.Layout(w, h)));
+
     [Fact]
     public void WidthLimitOnlyReducesOverflowingText()
     {

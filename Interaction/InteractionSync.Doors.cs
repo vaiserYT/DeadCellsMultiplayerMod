@@ -373,16 +373,11 @@ public partial class InteractionSync
         if (IsDoorBroken(door))
             return "state_broken";
 
-        // A locked door is never advertised as open, whatever its leaf is doing: a boss arena
-        // seal must not be forced open on the client mid-fight.
-        if (SafeRead(() => door.locked, false))
-            return "state_closed_locked";
-
-        var closed = SafeRead(() => door._closed, !_openedDoors.Contains(door));
-        if (closed)
-            return "state_closed";
-
-        return ResolveDoorOpenDir(door, 0) < 0 ? "state_open:-1" : "state_open:1";
+        var triggered = door is dc.en.inter.door.TriggeredDoor && door is not dc.en.inter.door.BossDoor;
+        var locked = SafeRead(() => door.locked, false);
+        var closed = SafeRead(() => door._closed, true);
+        return PortableCore.InteractionState.DoorState(locked, closed, triggered,
+            closed || (locked && !triggered) ? 0 : ResolveDoorOpenDir(door, 0));
     }
 
     /// <summary>
@@ -530,6 +525,14 @@ public partial class InteractionSync
                         case "die":
                         case "state_broken":
                             ApplyDoorDie(door);
+                            break;
+                        case "state_open_locked":
+                            // Only the host can assert a raised plate gate. Leave
+                            // its native manual lock and auto-close flags intact.
+                            if (!fromHost || broken || door is not dc.en.inter.door.TriggeredDoor ||
+                                door is dc.en.inter.door.BossDoor) break;
+                            if (SafeRead(() => door._closed, true))
+                                door.open(ResolveDoorOpenDir(door, requestedDir), 180, null);
                             break;
                         case "state_open":
                             if (broken)

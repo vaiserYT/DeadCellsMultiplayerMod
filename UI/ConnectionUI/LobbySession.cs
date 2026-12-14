@@ -337,6 +337,7 @@ namespace DeadCellsMultiplayerMod
         public static void TickMenu(double dt)
         {
             CoopSession.Tick();
+            if (LocalCoop.LocalSeat.Current is { } seat) TickLocalPair(seat);
             UpdateHostDisconnectCountdown();
             TryProcessPendingClientRestart();
             if (DateTime.UtcNow < _autoStartRetryAt)
@@ -444,7 +445,7 @@ namespace DeadCellsMultiplayerMod
                 SetIsMainMenu(screen, false);
                 screen.clearMenu();
                 UiBegin();
-                UiInfo(BuildInfo.Channel == "beta" ? Localize("Co-op multiplayer") + " - BETA " + BuildInfo.Version : Localize("Co-op multiplayer"), 0xF7FC65);
+                UiInfo(Localize("Co-op multiplayer") + " " + BuildInfo.Version, 0xF7FC65);
                 UiInfo(Localize("Host a session or join a friend over LAN or Steam."), 0x9098A8);
                 UiButton(
                     GetText.Instance.GetString("Host game"),
@@ -454,6 +455,10 @@ namespace DeadCellsMultiplayerMod
                     GetText.Instance.GetString("Join game"),
                     () => ShowJoinTransportMenu(screen),
                     GetText.Instance.GetString("Connect to an existing host"));
+                if (OperatingSystem.IsWindows() && LocalCoop.LocalSeat.Current == null)
+                    UiButton(LocalText("Create local lobby", "Создать локальное лобби"),
+                        () => ShowLocalSetup(screen),
+                        LocalText("Two players on one PC", "Два игрока на одном компьютере"), textColor: 0x59D5FF);
                 UiButton(
                     GetText.Instance.GetString("Back"),
                     () => ReturnFromMultiplayerHubToTitle(screen),

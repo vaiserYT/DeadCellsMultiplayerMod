@@ -35,6 +35,8 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
         public string? RemoteSkinId;
         public string? RemoteHeadSkinId;
         public KingWeaponsManager? kingWeaponsManager;
+        internal string? LastGlow;
+        internal nint GlowSprite;
         private DiveAttack? remoteDiveAttack;
         private virtual_cooldown_duration_flags_forbiddenItem_props_requiredItem_skill_? remoteDiveSkillInfos;
         private long _lastRemoteDiveStartTicks;

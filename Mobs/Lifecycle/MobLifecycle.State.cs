@@ -123,6 +123,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         internal void ResetLevelLocked()
         {
+            _roomReplicas.Clear();
+            _roomSpawns.Clear();
             _pendingCulledMobDeaths.Clear();
             clientPendingSuppressedBossDies.Clear();
             clientCompletedAuthoritativeBossDeaths.Clear();

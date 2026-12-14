@@ -139,6 +139,41 @@ internal static class TestHarness
         {
             case "probe":
                 return Probe();
+            case "localprobe":
+                return LocalCoop.LocalSeat.Current?.Probe() ?? "ERR no local seat";
+            case "roommap":
+            {
+                var map = ModEntry.me?._level?.map;
+                if (map == null || map.wid <= 0 || map.hei <= 0 || (long)map.wid * map.hei > 40000)
+                    return "ERR need a small room";
+                var grid = map.collisions;
+                var cells = new int[map.wid * map.hei];
+                for (var i = 0; i < cells.Length; i++)
+                    cells[i] = Convert.ToInt32(grid.getDyn(i), CultureInfo.InvariantCulture);
+                return new { map.wid, map.hei, cells };
+            }
+            case "affixlist":
+                return TestWeapons.Affixes();
+            case "weaponlist":
+                return TestWeapons.Catalog();
+            case "arrowprobe":
+                return ModEntry.Instance?.ArrowProbe() ?? "ERR no mod";
+            case "weaponprobe":
+                return new { slots = ReadSlots(), frames = SpriteFrames.ToArray() };
+            case "runeprobe":
+                return RuneProbe();
+            case "testquit":
+                if (!Enabled || BuildInfo.Channel != "beta" || LobbySession.GetTitleScreen() == null ||
+                    CoopSession.Current != null || LobbySession.NeedsRunExit() ||
+                    !int.TryParse(Environment.GetEnvironmentVariable("DCCM_SAVE_SLOT"), out _))
+                    return "ERR return to a pinned offline title first";
+                _ = Task.Delay(450).ContinueWith(_ =>
+                    MainThreadPump.EnqueueCriticalMainThreadCoalesced("test:quit", () =>
+                    {
+                        if (LobbySession.GetTitleScreen() != null && CoopSession.Current == null &&
+                            !LobbySession.NeedsRunExit()) dc.hxd.System.Class.exit.Invoke();
+                    }));
+                return "OK";
             case "sessionprobe":
                 return SessionProbe();
             case "sessiongc":
@@ -147,7 +182,7 @@ internal static class TestHarness
                 return SessionProbe();
             case "sessionleave":
                 if (BuildInfo.Channel != "beta" || string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DCCM_SAVE_SLOT")))
-                    return "ERR requires a pinned beta slot";
+                    return "ERR requires a pinned test slot";
                 if (LobbySession._hostDisconnectCountdownActive)
                     return "OK"; // already returning, let the normal countdown finish
                 var leaveRun = LobbySession.NeedsRunExit();
@@ -175,7 +210,7 @@ internal static class TestHarness
                 if (BuildInfo.Channel != "beta" || LobbySession.NetRef is not { IsAlive: true, HasRemote: true }
                     || meta == null || Environment.GetEnvironmentVariable("DCCM_SAVE_SLOT") !=
                         LobbySession.ResolveSaveSlotNumber(null).ToString(CultureInfo.InvariantCulture))
-                    return "ERR requires a pinned beta co-op run";
+                    return "ERR requires a pinned test co-op run";
                 var rune = command["testrune ".Length..].AsHaxeString();
                 return !meta.hasPermanentItem(rune) && meta.addPermanentItem(rune);
             case "mobhealth":
@@ -192,6 +227,12 @@ internal static class TestHarness
                     .Select(e => new { x = e.cx, y = e.cy, dest = e.destLevel?.ToString(),
                         indexed = MultiplayerModUI.LevelExit.LevelExitSync.IsIndexedForDiagnostics(e) })
                     .ToArray();
+        }
+        if (command.StartsWith("equip ", StringComparison.Ordinal))
+        {
+            var parts = command.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length is not (3 or 4) || !int.TryParse(parts[1], out var slot)) return "ERR equip <0|1> <id> [affix]";
+            return TestWeapons.Equip(parts[2], slot, parts.Length == 4 ? parts[3] : null);
         }
         var output = new StringBuilder();
         Execute(command, output);
@@ -293,6 +334,10 @@ internal static class TestHarness
                 player = ModEntry.clientIds[i], requested = ghost.RemoteHeadSkinId,
                 applied = head.forcedCustomHead?.item?.ToString(),
                 effects = head.forcedCustomHead?.particleEffects?.length,
+                group = ghost.spr?.groupName?.ToString(), frame = ghost.spr?.frame,
+                anchor = head.AnchorGroup, anchorFrame = head.AnchorFrame,
+                normalParticles = head.headNormalSb?.first != null, addParticles = head.headAddSb?.first != null,
+                eyePos = new[] { head.eye?.x, head.eye?.y }, bonePos = new[] { head.forcedPos?.x, head.forcedPos?.y },
                 active = head.pool?.nalloc, visible = ghost.visible, color = head.headBlack,
                 normal = head.headNormalSb?.visible, additive = head.headAddSb?.visible,
                 normalAlpha = head.headNormalSb?.alpha, additiveAlpha = head.headAddSb?.alpha,
@@ -411,6 +456,44 @@ internal static class TestHarness
         };
     }
 
+    private static readonly Queue<string> SpriteFrames = new();
+    private static string? _lastSprites;
+
+    private static object ReadSlots()
+    {
+        static string Item(dc.tool.InventItem? item) => item?.kind is dc.tool.InventItemKind.Weapon w
+            ? $"{w.Param0}#{item.permanentId}" : "-";
+        var inv = ModEntry.me?.inventory;
+        var slots = new Dictionary<int, string[]>();
+        slots[ModEntry._net?.id ?? 0] = [Item(inv?.getEquippedWeaponOn(0)), Item(inv?.getEquippedWeaponOn(1))];
+        for (int i = 0; i < ModEntry.clients.Length; i++)
+            if (ModEntry.clients[i]?.kingWeaponsManager is { } weapons)
+                slots[ModEntry.clientIds[i]] = [Item(weapons.SlotItem(0)), Item(weapons.SlotItem(1))];
+        return slots;
+    }
+
+    internal static void SampleSprites()
+    {
+        try
+        {
+            if (ModEntry.me is not { } hero || hero.spr == null) return;
+            var row = $"{ModEntry._net?.id}={hero.spr.groupName}:{hero.spr.frame}";
+            for (int i = 0; i < ModEntry.clients.Length; i++)
+                if (ModEntry.clients[i]?.spr is { } spr)
+                {
+                    row += $" {ModEntry.clientIds[i]}={spr.groupName}:{spr.frame}";
+                    if (ModEntry.clientHeads[i] is { } head)
+                        row += $" head{ModEntry.clientIds[i]}={head.AnchorGroup}:{head.AnchorFrame}";
+                }
+            if (hero._level?.game?.curCine is { } cine) row += " " + cine.GetType().Name;
+            if (row == _lastSprites) return;
+            _lastSprites = row;
+            if (SpriteFrames.Count >= 240) SpriteFrames.Dequeue();
+            SpriteFrames.Enqueue($"{Environment.TickCount64} {row}");
+        }
+        catch (Exception ex) { HookGuard.Report("TestHarness.SampleSprites", ex); }
+    }
+
     private static T Safe<T>(Func<T> read, T fallback)
     {
         try { return read(); } catch { return fallback; }
@@ -424,6 +507,18 @@ internal static class TestHarness
 
         switch (parts[0].ToLowerInvariant())
         {
+            case "localinput":
+            case "localhold":
+                if (LocalCoop.LocalSeat.Current is not { } seat || parts.Length != 3 ||
+                    !uint.TryParse(parts[1], out var mask) || !int.TryParse(parts[2], out var ms))
+                    output.AppendLine("ERR localhold mask milliseconds");
+                else
+                {
+                    if (parts[0] == "localinput") seat.TestInput((int)mask, ms);
+                    else seat.TestHold(mask, ms);
+                    output.AppendLine("OK");
+                }
+                break;
             case "sendhead":
                 if (parts.Length != 2 || ModEntry._net is not { IsAlive: true } net)
                 {
@@ -995,6 +1090,8 @@ internal static class TestHarness
                 continue;
             var extra = entity switch
             {
+                PressurePlate plate => $" active={plate.active} multi={plate.multiUse}",
+                VineLadder vine => $" used={vine.used} growing={vine.goingUp} height={vine.ladderHei} can={vine.canBeActivated(ModEntry.me)}",
                 dc.en.inter.Portal p => $" light={(Safe(() => p.lightVisible, false) ? 1 : 0)} rootVisible={(Safe(() => p.root != null && p.root.visible, false) ? 1 : 0)}",
                 dc.en.inter.SecretLever l => $" used={(Safe(() => l.isUsed, false) ? 1 : 0)}",
                 dc.en.inter.PurpleElevatorButton b => $" activated={(Safe(() => b.isActivated, false) ? 1 : 0)}",
@@ -1066,6 +1163,35 @@ internal static class TestHarness
         }
 
         output.Append(" remotes=").Append(remotes).AppendLine();
+    }
+
+    private static object RuneProbe()
+    {
+        var entities = ModEntry.me?._level?.entities;
+        var elites = new List<object>();
+        var drops = new List<object>();
+        for (int i = 0; entities != null && i < entities.length; i++)
+        {
+            var entity = entities.getDyn(i);
+            if (entity is Mob mob && !mob.destroyed && mob.elite)
+            {
+                var loot = new List<string>();
+                var items = mob.loots;
+                for (int j = 0; items != null && j < items.length; j++)
+                {
+                    var entry = items.getDyn(j);
+                    loot.Add(entry is LootType.InvItem item ? ItemId(item.Param0) : entry?.GetType().Name ?? "?");
+                }
+                elites.Add(new { id = MobSync.GetSyncIdForDiagnostics(mob), type = mob.type?.ToString(),
+                    x = mob.cx, y = mob.cy, mob.life, mob.maxLife, loot, roomSeed = mob._level?.map?.seed });
+            }
+            if (entity is ItemDrop drop && !drop.destroyed && drop.item != null)
+                drops.Add(new { item = ItemId(drop.item), x = drop.cx, y = drop.cy, drop.pickLocked });
+        }
+        return new { elites, drops };
+
+        static string ItemId(dc.tool.InventItem item) => item?.kind is dc.tool.InventItemKind.Meta meta
+            ? meta.Param0.ToString() : item?.getItemKind()?.ToString() ?? "?";
     }
 
     private static void WriteMobs(StringBuilder output, Level? level, bool bossesOnly = false)

@@ -68,6 +68,8 @@ public static class UiScale
         }
     }
 
+    internal static int NicknamePixels(double layout) => Math.Clamp((int)Math.Round(20 * layout), 18, 40);
+
     internal static double ScreenText(double layout) => layout * FontFactor;
 
     internal static double Fit(double scale, double width, double limit) =>

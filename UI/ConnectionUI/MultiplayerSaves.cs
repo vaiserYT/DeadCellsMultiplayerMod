@@ -305,6 +305,8 @@ namespace DeadCellsMultiplayerMod
             try
             {
                 EnsureMultiplayerSaveFolderExists();
+                var seat = LocalCoop.LocalSeat.Current;
+                if (seat != null && (seat.MenuHost || seat.MenuGuest)) slot = ResolveSaveSlotNumber(null);
                 return MakeHLString(GetMultiplayerSaveRelativeFilePath(slot));
             }
             catch (Exception ex)
@@ -331,6 +333,7 @@ namespace DeadCellsMultiplayerMod
             if (slot.HasValue && slot.Value >= 0)
                 return slot.Value;
 
+            if (LocalCoop.LocalSeat.Current?.MenuHost == true) return _localHostSlot;
             // Per-process slot override (see MUser.ResolveSaveSlotNumber): options.curSlot is
             // shared between game processes on one machine via the config file; the env var keeps
             // two local co-op instances on different save slots deterministically.

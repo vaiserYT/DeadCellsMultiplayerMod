@@ -8,7 +8,7 @@ internal static class BuildInfo
 {
 #if DCMM_BETA
     public const string Channel = "beta";
-    public const string Version = "0.9.0-beta.1";
+    public const string Version = "0.9.0";
 #else
     public const string Channel = "stable";
     public const string Version = "0.8.97";
@@ -82,5 +82,10 @@ internal static class BuildInfo
     //     some levels from its own seed and reject every enemy update in them.
     //   * Protocol 28: RUNEPROG grants temporary access only. RUNEGAIN now also goes from
     //     host to clients for shared rewards. A protocol 27 client would save the full snapshot.
-    public const int NetworkProtocolVersion = 28;
+    //   * Protocol 29: rune pickups are personal. RUNEPROG remains a pre-run snapshot.
+    //     ROOMMOB carries pre-registration room state. Older peers
+    //     cannot associate a native side-room spawn with a delayed host entry.
+    //   * Protocol 30: remote body frames, weapon colors, swings and impacts.
+    //   * Protocol 31: cosmetic thrown sprites and elemental ground effects.
+    public const int NetworkProtocolVersion = 31;
 }

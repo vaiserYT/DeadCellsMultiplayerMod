@@ -33,7 +33,7 @@ public sealed class CoopAdvancedHardening :
 {
     private static readonly object Sync = new();
     // True means an explicit gain. A later snapshot must never downgrade a queued gain.
-    private static readonly Dictionary<string, bool> PendingPermanentItems = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> PendingPermanentItems = new(StringComparer.OrdinalIgnoreCase);
     private static readonly ConditionalWeakTable<User, RuneProgress> ProgressByUser = new();
     private static ILogger? _log;
     private static long _nextLobbyHeartbeatTicks;
@@ -139,13 +139,13 @@ public sealed class CoopAdvancedHardening :
         try
         {
             var payload = BuildLocalPermanentProgressPayload();
+            _lastSentProgress = payload;
             if (string.IsNullOrWhiteSpace(payload))
                 return;
 
             // This may run before any friend is fully connected. NetNode caches the payload even
             // with zero peers so TCP and Steam initial-state replay can deliver host progression
             // before GEN/RUNCOMMIT and before the client's first procedural generation.
-            _lastSentProgress = payload;
             _nextProgressFullResendTicks = Stopwatch.GetTimestamp() + SecondsToTicks(ProgressFullResendSeconds);
             net.SendRuneProgress(payload);
         }
@@ -162,18 +162,12 @@ public sealed class CoopAdvancedHardening :
 
         try
         {
-            var payload = BuildLocalPermanentProgressPayload();
-            if (string.IsNullOrWhiteSpace(payload))
+            // Re-send the pre-launch world snapshot only. Sending a fresh list
+            // after a pickup would silently unlock the other player's rune.
+            var payload = _lastSentProgress;
+            if (string.IsNullOrWhiteSpace(payload) || Stopwatch.GetTimestamp() < _nextProgressFullResendTicks)
                 return;
-
-            var now = Stopwatch.GetTimestamp();
-            var changed = !string.Equals(payload, _lastSentProgress, StringComparison.Ordinal);
-            var fullResendDue = _nextProgressFullResendTicks == 0 || now >= _nextProgressFullResendTicks;
-            if (!changed && !fullResendDue)
-                return;
-
-            _lastSentProgress = payload;
-            _nextProgressFullResendTicks = now + SecondsToTicks(ProgressFullResendSeconds);
+            _nextProgressFullResendTicks = Stopwatch.GetTimestamp() + SecondsToTicks(ProgressFullResendSeconds);
             net.SendRuneProgress(payload);
         }
         catch (Exception ex)
@@ -199,12 +193,10 @@ public sealed class CoopAdvancedHardening :
             if (gains == null)
                 return;
 
-            // A guest cannot save the reconstructed world. Keep the pickup locally even if
-            // the connection closes before the host can echo its confirmation.
-            if (!net.IsHost)
-                WriteUnlockRecord(gains);
-            net.SendRuneGain(string.Join(",", gains));
-            _log?.Information("[CoopAdvanced] Reported {Count} local unlock(s) earned this session", gains.Count);
+            // An immediate quit can precede the host's next world save. Journal
+            // earned pickups on both sides, never the borrowed RUNEPROG snapshot.
+            WriteUnlockRecord(gains);
+            _log?.Information("[CoopAdvanced] Recorded {Count} local unlock(s) earned this session", gains.Count);
         }
         catch (Exception ex)
         {
@@ -212,7 +204,7 @@ public sealed class CoopAdvancedHardening :
         }
     }
 
-    // Guest rewards survive in a per-slot file until the player hosts and saves.
+    // Earned co-op rewards survive in the selected slot even before the next world save.
     // Legacy records have no provenance. Preserve them rather than deleting real pickups.
     private static User? _unlockRecordRestoredUser;
     private static readonly object UnlockRecordSync = new();
@@ -342,10 +334,11 @@ public sealed class CoopAdvancedHardening :
             foreach (var id in record)
             {
                 // A replay may have temporarily granted this ID before the record loaded.
-                ProgressByUser.GetOrCreateValue(user).ObserveRemote(id, added: false, earned: true);
+                ProgressByUser.GetOrCreateValue(user).RestoreLocal(id);
                 var hx = id.AsHaxeString();
                 if (!meta.hasPermanentItem(hx) && meta.addPermanentItem(hx))
                     restored++;
+                EnsureEarnedRuneInInventory(id);
             }
 
             if (restored > 0)
@@ -424,7 +417,7 @@ public sealed class CoopAdvancedHardening :
         }
     }
 
-    internal static void ReceiveRuneProgress(NetNode source, string payload, bool earned)
+    internal static void ReceiveRuneProgress(NetNode source, string payload)
     {
         if (string.IsNullOrWhiteSpace(payload))
             return;
@@ -444,7 +437,7 @@ public sealed class CoopAdvancedHardening :
                     continue;
                 if (!IsProgressPermanentItem(id))
                     continue;
-                PendingPermanentItems[id] = earned || PendingPermanentItems.GetValueOrDefault(id);
+                PendingPermanentItems.Add(id);
             }
         }
 
@@ -459,23 +452,39 @@ public sealed class CoopAdvancedHardening :
             ApplyPendingPermanentProgress);
     }
 
+    // Permanent progression unlocks the route on future runs. Native interactions
+    // such as VineLadder also check the current hero's actual Meta item.
+    private static void EnsureEarnedRuneInInventory(string id)
+    {
+        if (id is not ("LadderKey" or "TeleportKey")) return;
+        try
+        {
+            var inv = ModEntry.me?.inventory;
+            if (inv?.items == null) return;
+            for (var i = 0; i < inv.items.length; i++)
+                if (inv.items.getDyn(i) is InventItem item && item.kind is InventItemKind.Meta key &&
+                    string.Equals(key.Param0?.ToString(), id, StringComparison.Ordinal))
+                    return;
+            inv.add(new InventItem(new InventItemKind.Meta(id.AsHaxeString())));
+        }
+        catch (Exception ex)
+        {
+            _log?.Warning(ex, "[CoopAdvanced] Could not equip earned rune {Id}", id);
+        }
+    }
+
     private static void ApplyPendingPermanentProgress()
     {
         if (LobbySession.NetRef is not { IsAlive: true } net)
             return;
 
-        KeyValuePair<string, bool>[] pending;
+        string[] pending;
         User? user;
         lock (Sync)
         {
             if (PendingPermanentItems.Count == 0)
                 return;
-            // Allow the initial snapshot before generation, but apply rewards only to
-            // the live run, never to a title-screen user or an outgoing save.
-            user = LiveUser();
-            if (user == null && PendingPermanentItems.ContainsValue(true))
-                return;
-            user ??= GetUser();
+            user = GetUser();
             if (user == null)
                 return;
             pending = PendingPermanentItems.ToArray();
@@ -491,31 +500,17 @@ public sealed class CoopAdvancedHardening :
 
             var progress = ProgressByUser.GetOrCreateValue(user);
             var added = 0;
-            List<string>? rewards = null;
-            foreach (var (id, earned) in pending)
+            foreach (var id in pending)
             {
                 var hx = id.AsHaxeString();
                 var isNew = !meta.hasPermanentItem(hx) && meta.addPermanentItem(hx);
-                progress.ObserveRemote(id, isNew, earned);
-                if (isNew)
-                    added++;
-                // A snapshot may have arrived just before the award. Promote even an
-                // already visible unlock on guests. Only the host rebroadcasts new IDs.
-                if (earned && (!net.IsHost || isNew))
-                    (rewards ??= new()).Add(id);
-            }
-
-            if (rewards != null)
-            {
-                if (net.IsHost)
-                    net.SendRuneGain(string.Join(",", rewards));
-                else
-                    WriteUnlockRecord(rewards);
+                progress.ObserveSnapshot(id, isNew);
+                if (isNew) added++;
             }
 
             if (added > 0)
             {
-                var sig = string.Join(",", pending.Select(x => x.Key).OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
+                var sig = string.Join(",", pending.OrderBy(x => x, StringComparer.OrdinalIgnoreCase));
                 if (!string.Equals(sig, _lastAppliedProgress, StringComparison.Ordinal))
                 {
                     _lastAppliedProgress = sig;
@@ -534,8 +529,8 @@ public sealed class CoopAdvancedHardening :
             lock (Sync)
             {
                 if (ReferenceEquals(net, LobbySession.NetRef))
-                    foreach (var (id, earned) in pending)
-                        PendingPermanentItems[id] = earned || PendingPermanentItems.GetValueOrDefault(id);
+                    foreach (var id in pending)
+                        PendingPermanentItems.Add(id);
             }
             _log?.Warning("[CoopAdvanced] Applying permanent progress failed: {Message}", ex.Message);
         }

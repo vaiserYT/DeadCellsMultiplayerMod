@@ -148,9 +148,22 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (mob == null)
                 return false;
 
-            if (_clientHostAbsent && _clientHostInOtherMainLevel)
+            if (_clientHostAbsent)
             {
-                try { return !BossSyncHelpers.IsBossMob(mob); } catch { return false; }
+                try
+                {
+                    if (BossSyncHelpers.IsBossMob(mob))
+                        return false;
+                    if (_clientHostInOtherMainLevel)
+                        return true;
+
+                    // Entering a shrine alone creates an elite only in this game.
+                    // No hit or death can be relayed without an id. A registered
+                    // guardian still belongs to the host even while it sleeps.
+                    if (mob._level?.isSubLevel == true)
+                        return !session.Registry.TryGetMobSyncId(mob, out _);
+                }
+                catch { return false; }
             }
 
             return session.Lifecycle.IsClientMobWithoutHostCounterpart(mob);

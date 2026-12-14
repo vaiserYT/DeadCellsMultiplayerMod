@@ -439,6 +439,22 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     appliedLife = GetMobLifeOrFallback(mob, targetLife);
                 }
 
+                // A pure HP correction bypasses the native hit callback. Draw sparks only for
+                // a new, nonlethal loss. Native hit replay and death already provide their FX.
+                if (!update.ReplaySpecialHit && appliedLife > 0 && appliedLife < previousLife)
+                {
+                    try
+                    {
+                        if (!mob.destroyed && mob._level?.fx is { } fx)
+                        {
+                            int sparks = 3, deflections = 0;
+                            fx.hitLines(GetWorldX(mob), GetWorldY(mob) - 8, -NormalizeDir(mob.dir),
+                                0xffe5a6, true, ref sparks, ref deflections);
+                        }
+                    }
+                    catch (Exception ex) { DeadCellsMultiplayerMod.Tools.HookGuard.Report("Mob.hitLines", ex); }
+                }
+
                 if (isHost)
                     session.Ai.TryApplyHostMobHitCombatRefresh(mob, update.SourceUserId, previousLife, appliedLife, update.ReplaySpecialHit);
 

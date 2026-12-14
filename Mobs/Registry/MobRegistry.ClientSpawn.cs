@@ -207,7 +207,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         {
             // The local boss creates and owns the entire wave. If the host is ahead,
             // wait for native registration so the arena never gets a fifth tentacle.
-            if (IsBeholderTentacle(typeSignature))
+            // Only the native shrine spawns the loot-bearing guardian. Never
+            // manufacture a copy in the parent biome if the guest is still outside.
+            if (IsBeholderTentacle(typeSignature) || MobSyncPrimitives.IsRoomSpawn(typeSignature))
                 return null;
 
             System.Threading.Interlocked.Increment(ref _clientSpawnAttempts);

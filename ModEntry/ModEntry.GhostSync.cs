@@ -576,7 +576,6 @@ namespace DeadCellsMultiplayerMod
 
                 var createdSlots = 0;
                 var updatedLabels = 0;
-                var playedAnims = 0;
                 var playedHeadAnims = 0;
                 var disposedSlots = 0;
 
@@ -703,27 +702,6 @@ namespace DeadCellsMultiplayerMod
                                     $"remoteId={remote.Id} slot={index} label={newLabel}"));
                     }
 
-                    if (remote.HasAnim &&
-                        !string.IsNullOrWhiteSpace(remote.Anim) &&
-                        (!string.Equals(clientLastBodyAnims[index], remote.Anim, StringComparison.Ordinal) ||
-                         clientLastBodyAnimQueues[index] != remote.AnimQueue ||
-                         clientLastBodyAnimGs[index] != remote.AnimG))
-                    {
-                        var animStart = RuntimeHitchWatch.Start();
-                        PlayGhostAnim(client, remote.Anim!, remote.AnimQueue, remote.AnimG);
-                        clientLastBodyAnims[index] = remote.Anim;
-                        clientLastBodyAnimQueues[index] = remote.AnimQueue;
-                        clientLastBodyAnimGs[index] = remote.AnimG;
-                        playedAnims++;
-                        headDirty = true;
-                        if (perfEnabled)
-                            LogGhostRuntimeStepIfSlow(
-                                "ModEntry.ReceiveGhostCoords.PlayGhostAnim",
-                                animStart,
-                                string.Create(
-                                    System.Globalization.CultureInfo.InvariantCulture,
-                                    $"remoteId={remote.Id} slot={index} anim={remote.Anim}"));
-                    }
                     if (remote.HasHeadAnim &&
                         !string.IsNullOrWhiteSpace(remote.HeadAnim) &&
                         !string.Equals(clientLastHeadAnims[index], remote.HeadAnim, StringComparison.Ordinal))
@@ -765,7 +743,7 @@ namespace DeadCellsMultiplayerMod
                         hitchMs,
                         string.Create(
                             System.Globalization.CultureInfo.InvariantCulture,
-                            $"remotes={remotes.Count} createdSlots={createdSlots} updatedLabels={updatedLabels} playedAnims={playedAnims} playedHeadAnims={playedHeadAnims} disposedSlots={disposedSlots}"));
+                            $"remotes={remotes.Count} createdSlots={createdSlots} updatedLabels={updatedLabels} playedHeadAnims={playedHeadAnims} disposedSlots={disposedSlots}"));
                 }
             }
             finally
@@ -936,6 +914,7 @@ namespace DeadCellsMultiplayerMod
             if (!string.IsNullOrWhiteSpace(clientLabels[slot]))
                 _ghost.SetLabel(created, clientLabels[slot]);
 
+            _net?.ReplayEquipment(clientIds[slot]);
             ApplyCachedRemoteDiveSkillInfoIfAny(clientIds[slot], created);
 
             try
@@ -1384,9 +1363,6 @@ namespace DeadCellsMultiplayerMod
                     catch { }
                 }
             }
-            clientLastBodyAnims[slot] = null;
-            clientLastBodyAnimQueues[slot] = null;
-            clientLastBodyAnimGs[slot] = null;
             clientLastHeadAnims[slot] = null;
             clientLastDirs[slot] = 0;
             clientLastDownedOffsets[slot] = false;
@@ -1477,9 +1453,6 @@ namespace DeadCellsMultiplayerMod
             pendingClientHeadRecreate[slot] = false;
             ResetGhostHeadRuntimeState(slot);
 
-            clientLastBodyAnims[slot] = null;
-            clientLastBodyAnimQueues[slot] = null;
-            clientLastBodyAnimGs[slot] = null;
             clientLastHeadAnims[slot] = null;
             clientLastDirs[slot] = 0;
             clientLastDownedOffsets[slot] = false;
@@ -1514,9 +1487,6 @@ namespace DeadCellsMultiplayerMod
                 client.disposeGfx();
             }
             clients[slot] = null!;
-            clientLastBodyAnims[slot] = null;
-            clientLastBodyAnimQueues[slot] = null;
-            clientLastBodyAnimGs[slot] = null;
             clientLastHeadAnims[slot] = null;
             clientLastDirs[slot] = 0;
             clientLastDownedOffsets[slot] = false;
@@ -1543,12 +1513,7 @@ namespace DeadCellsMultiplayerMod
             var net = _net;
             if (net == null || me == null) return;
 
-            if (IsRemoteKingTransitionActive || IsRemoteCombatGraceActive())
-            {
-                if (net.TryConsumeRemoteWeaponSnapshots(out var guardedUpdates))
-                    NetNode.ReleaseConsumedList(guardedUpdates);
-                return;
-            }
+            if (IsRemoteKingTransitionActive || IsRemoteCombatGraceActive()) return;
 
             if (!net.TryConsumeRemoteWeaponSnapshots(out var updates))
                 return;
@@ -1599,8 +1564,6 @@ namespace DeadCellsMultiplayerMod
             if (net == null)
                 return;
 
-            if (net.TryConsumeRemoteWeaponSnapshots(out var weaponUpdates))
-                NetNode.ReleaseConsumedList(weaponUpdates);
             if (net.TryConsumeRemoteAttacks(out var attacks))
                 NetNode.ReleaseConsumedList(attacks);
         }
@@ -1643,35 +1606,15 @@ namespace DeadCellsMultiplayerMod
                         continue;
                     }
 
-                    if (attack.Slot < 0 &&
-                        (string.IsNullOrWhiteSpace(attack.Kind) ||
-                         attack.Kind.StartsWith("__", StringComparison.Ordinal)))
-                    {
-                        continue;
-                    }
-
-                    if (!TryApplyRemoteWeaponUpdate(attack.Id, attack.Kind, attack.Slot, attack.PermanentId, attack.Ammo))
-                        continue;
+                    if (attack.Slot is not (0 or 1)) continue;
                     if (!TryGetClientIndex(localId, attack.Id, out var index))
                         continue;
 
                     var client = clients[index];
                     if (client?.kingWeaponsManager == null) continue;
-                    if (attack.Action == RemoteAttackAction.Interrupt)
-                    {
-                        client.kingWeaponsManager.queueInterrupt(attack.Slot);
-                    }
-                    else
-                    {
-                        client.kingWeaponsManager.queueAttack(attack.Slot);
-                    }
-
-                    // Remote ATK changes GhostKing.spr outside the ANIM path. Drop the body-anim
-                    // cache so a standing re-idle is not treated as a no-op.
-                    clientLastBodyAnims[index] = null;
-                    clientLastBodyAnimQueues[index] = null;
-                    clientLastBodyAnimGs[index] = null;
-
+                    // ATK describes an effect, never a change to either equipment slot.
+                    if (!client.kingWeaponsManager.QueueEffect(attack.Slot, attack.Kind, attack.PermanentId,
+                            attack.Action == RemoteAttackAction.Interrupt)) continue;
                     queuedAttacks++;
                     if (perfEnabled)
                         LogGhostRuntimeStepIfSlow(
@@ -1755,68 +1698,6 @@ namespace DeadCellsMultiplayerMod
             RuntimeHitchWatch.LogSlow(Logger, key, stepMs, details);
         }
 
-        private void PlayGhostAnim(GhostKing client, string anim, int? queueAnim, bool? g)
-        {
-            if (client?.spr?._animManager == null) return;
-            if (string.IsNullOrWhiteSpace(anim)) return;
-            if (DeadCellsMultiplayerMod.Ghost.KingWeaponSupport.IsUnsafeRemoteGhostAnimation(anim)) return;
-            var shieldActive = client.kingWeaponsManager != null && client.kingWeaponsManager.IsShieldActive;
-            if (shieldActive && ShouldLoopRemoteAnim(anim))
-            {
-                return;
-            }
-
-            if (anim.IndexOf("hold", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                anim.IndexOf("shield", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                anim.IndexOf("parry", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                anim.IndexOf("block", StringComparison.OrdinalIgnoreCase) >= 0)
-                return;
-
-            var animManager = client.spr._animManager;
-            var current = client.spr.groupName;
-            if(current != null && string.Equals(current.ToString(), anim, StringComparison.Ordinal))
-                return;
-
-            if (ShouldLoopRemoteAnim(anim))
-            {
-                if (!shieldActive)
-                {
-                    client.removeAllAffects(96);
-                    client.removeAllAffects(98);
-                    client.removeAllAffects(99);
-                }
-                animManager.play(anim.AsHaxeString(), null, null).loop(null);
-                return;
-            }
-            animManager.play(anim.AsHaxeString(), queueAnim, g).stopOnLastFrame(Ref<bool>.Null);
-        }
-
-        private static bool ShouldLoopRemoteAnim(string anim)
-        {
-            if(string.IsNullOrWhiteSpace(anim)) return false;
-            var a = anim.Trim();
-
-            // Don't ever force-loop weapon/hold-ish states; those should be driven by weapon replication.
-            if(IsAttackAnim(a)) return false;
-            if(a.IndexOf("guard", StringComparison.OrdinalIgnoreCase) >= 0) return false;
-            if(a.IndexOf("defend", StringComparison.OrdinalIgnoreCase) >= 0) return false;
-
-            if (a.StartsWith("idle", StringComparison.OrdinalIgnoreCase)) return true;
-            if (a.StartsWith("run", StringComparison.OrdinalIgnoreCase)) return true;
-            if (a.StartsWith("walk", StringComparison.OrdinalIgnoreCase)) return true;
-            if (a.IndexOf("move", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (a.IndexOf("jump", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (a.IndexOf("fall", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (a.IndexOf("land", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (a.IndexOf("climb", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (a.IndexOf("ladder", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (a.IndexOf("crouch", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (a.IndexOf("volte", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (a.IndexOf("remain", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-
-            return false;
-        }
-
         private static bool TryPlayGhostHeadAnim(GhostKing client, string anim)
         {
             // Default heads have no custom sprite. During Continue a custom sprite
@@ -1830,24 +1711,6 @@ namespace DeadCellsMultiplayerMod
             return true;
         }
 
-        private void SendHeroAnim(string anim, int? queueAnim, bool? g, bool force = false)
-        {
-            if (_netRole == NetRole.None) return;
-            var net = _net;
-            if (net == null || string.IsNullOrWhiteSpace(anim)) return;
-            if (!force &&
-                string.Equals(_lastAnimSent, anim, StringComparison.Ordinal) &&
-                _lastAnimQueueSent == queueAnim &&
-                _lastAnimGSent == g)
-                return;
-
-            net.SendAnim(anim, queueAnim, g);
-            _lastAnimSent = anim;
-            _lastAnimQueueSent = queueAnim;
-            _lastAnimGSent = g;
-        }
-
-
         private void SendHeadAnim(string anim)
         {
             if (_netRole == NetRole.None) return;
@@ -1859,23 +1722,17 @@ namespace DeadCellsMultiplayerMod
         private void SendEquippedWeapons(Inventory inv)
         {
             if (_netRole == NetRole.None || inv == null) return;
-            var w0 = inv.getEquippedWeaponOn(0);
-            if (w0 != null)
-                SendInventoryWeapon(w0, 0);
-            var w1 = inv.getEquippedWeaponOn(1);
-            if (w1 != null)
-                SendInventoryWeapon(w1, 1);
+            for (var slot = 0; slot < 2; slot++)
+            {
+                var item = inv.getEquippedWeaponOn(slot);
+                if (item == null)
+                    _net?.SendInventoryWeapon(EmptyWeapon, slot, 0);
+                else if (TryGetWeaponKindId(item, out var kind))
+                    _net?.SendInventoryWeapon(kind!, slot, item.permanentId, GetWeaponAmmoForSync(item));
+            }
         }
 
-        private void SendInventoryWeapon(InventItem item, int slot)
-        {
-            if (_netRole == NetRole.None) return;
-            if (item == null) return;
-            if (!TryGetWeaponKindId(item, out var kindId)) return;
-            var net = _net;
-            if (net == null || string.IsNullOrWhiteSpace(kindId)) return;
-            net.SendInventoryWeapon(kindId!, slot, item.permanentId, GetWeaponAmmoForSync(item));
-        }
+        private const string EmptyWeapon = "__empty__";
 
         private static bool TryGetWeaponKindId(InventItem item, out string? kindId)
         {
@@ -1905,17 +1762,6 @@ namespace DeadCellsMultiplayerMod
             return ammo;
         }
 
-        private static int GetWeaponSlot(Inventory inv, InventItem item)
-        {
-            if (inv == null || item == null) return -1;
-            var id = item.permanentId;
-            var w0 = inv.getEquippedWeaponOn(0);
-            if (w0 != null && w0.permanentId == id) return 0;
-            var w1 = inv.getEquippedWeaponOn(1);
-            if (w1 != null && w1.permanentId == id) return 1;
-            return item.posID;
-        }
-
         private bool IsLocalInventory(Inventory self)
         {
             return me != null && self != null && ReferenceEquals(self, me.inventory);
@@ -1923,13 +1769,30 @@ namespace DeadCellsMultiplayerMod
 
         private bool TryApplyRemoteWeaponUpdate(int remoteId, string? kindId, int slot, int permanentId, int? ammo = null)
         {
-            if (string.IsNullOrWhiteSpace(kindId) || kindId.Length > 160 ||
-                slot < -1 || slot > 1 || permanentId < 0)
+            if (!NetNode.RemoteLoadout.Valid(kindId, slot, permanentId))
                 return false;
 
             try
             {
-                ApplyRemoteWeaponUpdate(remoteId, kindId, slot, permanentId, ammo);
+                if (!TryGetClientIndex(_net?.id ?? 0, remoteId, out var index) ||
+                    clientIds[index] != remoteId || clients[index]?.kingWeaponsManager is not { } manager)
+                    return false;
+                var item = manager.SlotItem(slot);
+                if (kindId == EmptyWeapon)
+                    manager.BindSlot(slot, null);
+                else
+                {
+                    if (item == null || item.permanentId != permanentId || !IsWeaponKindMatch(item, kindId!))
+                    {
+                        item = new InventItem(new InventItemKind.Weapon(kindId!.AsHaxeString()))
+                        {
+                            permanentId = permanentId,
+                            posID = slot
+                        };
+                        manager.BindSlot(slot, item);
+                    }
+                    ApplyRemoteWeaponAmmo(item, ammo);
+                }
                 return true;
             }
             catch (Exception ex)
@@ -1941,130 +1804,6 @@ namespace DeadCellsMultiplayerMod
                     slot,
                     kindId ?? string.Empty);
                 return false;
-            }
-        }
-
-        private void ApplyRemoteWeaponUpdate(int remoteId, string? kindId, int slot, int permanentId, int? ammo = null)
-        {
-            var hitchStart = RuntimeHitchWatch.Start();
-            var perfEnabled = RuntimeHitchWatch.Enabled;
-            if (string.IsNullOrWhiteSpace(kindId)) return;
-            if (slot < -1 || slot > 1 || permanentId < 0) return;
-            var net = _net;
-            var localId = net?.id ?? 0;
-            if (!TryGetClientIndex(localId, remoteId, out var index))
-                return;
-
-            var client = clients[index];
-            if (client?.inventory == null) return;
-
-            var cleaned = kindId.Replace("|", "/").Trim();
-            if (cleaned.Length == 0 || cleaned.Length > 160) return;
-
-            var inv = client.inventory;
-            var existing = permanentId != 0 ? inv.getByPermanentId(permanentId) : null;
-            var currentSlotItem = slot >= 0 ? inv.getEquippedWeaponOn(slot) : null;
-            if (slot >= 0 && IsRemoteWeaponStateMatch(currentSlotItem, cleaned, permanentId, ammo))
-                return;
-
-            if(existing == null && permanentId == 0)
-            {
-                if(IsWeaponKindMatch(currentSlotItem, cleaned))
-                    existing = currentSlotItem;
-                else if (slot < 0)
-                {
-                    var w0 = inv.getEquippedWeaponOn(0);
-                    if(IsWeaponKindMatch(w0, cleaned))
-                        existing = w0;
-                    else
-                    {
-                        var w1 = inv.getEquippedWeaponOn(1);
-                        if(IsWeaponKindMatch(w1, cleaned))
-                            existing = w1;
-                    }
-                }
-            }
-
-            if (existing == null)
-            {
-                var newItem = new InventItem(new InventItemKind.Weapon(cleaned.AsHaxeString()));
-                if (permanentId != 0)
-                    newItem.permanentId = permanentId;
-                if (slot >= 0)
-                    newItem.posID = slot;
-                _inventorySyncGuard = true;
-                try
-                {
-                    if(currentSlotItem != null)
-                        currentSlotItem.posID = -1;
-                    inv.add(newItem);
-                }
-                finally
-                {
-                    _inventorySyncGuard = false;
-                }
-                existing = newItem;
-            }
-            else if(currentSlotItem != null &&
-                    !ReferenceEquals(currentSlotItem, existing) &&
-                    (currentSlotItem.permanentId == 0 ||
-                     existing.permanentId == 0 ||
-                     currentSlotItem.permanentId != existing.permanentId))
-            {
-                currentSlotItem.posID = -1;
-            }
-
-            if (slot >= 0)
-                existing.posID = slot;
-
-            var needsEquip = slot < 0 || !ReferenceEquals(currentSlotItem, existing);
-            var needsAmmoUpdate = !DoesWeaponAmmoMatch(existing, ammo);
-            if (!needsEquip && !needsAmmoUpdate)
-                return;
-
-            _inventorySyncGuard = true;
-            try
-            {
-                if (needsEquip)
-                    inv.equip(existing);
-                if (needsAmmoUpdate)
-                    ApplyRemoteWeaponAmmo(existing, ammo);
-            }
-            finally
-            {
-                _inventorySyncGuard = false;
-            }
-
-            // Detached ghost inventories are long-lived. Remove the item that was replaced in this
-            // slot once it is no longer equipped anywhere, otherwise every weapon swap leaks another
-            // InventItem into the ghost inventory for the rest of the run.
-            TryRemoveSupersededRemoteWeapon(inv, currentSlotItem, existing);
-
-            if (perfEnabled)
-                LogGhostRuntimeStepIfSlow(
-                    "ModEntry.ApplyRemoteWeaponUpdate",
-                    hitchStart,
-                    string.Create(
-                        System.Globalization.CultureInfo.InvariantCulture,
-                        $"remoteId={remoteId} slot={slot} permanentId={permanentId} ammo={(ammo.HasValue ? ammo.Value : -1)} kind={cleaned}"));
-        }
-
-        private static void TryRemoveSupersededRemoteWeapon(Inventory inv, InventItem? superseded, InventItem replacement)
-        {
-            if(inv == null || superseded == null || replacement == null || ReferenceEquals(superseded, replacement))
-                return;
-
-            try
-            {
-                if(ReferenceEquals(inv.getEquippedWeaponOn(0), superseded) ||
-                   ReferenceEquals(inv.getEquippedWeaponOn(1), superseded))
-                    return;
-
-                inv.remove(superseded);
-            }
-            catch
-            {
-                // Cosmetic ghost cleanup must never affect the run.
             }
         }
 
@@ -2212,32 +1951,6 @@ namespace DeadCellsMultiplayerMod
             item.ammo = value;
         }
 
-        private static bool DoesWeaponAmmoMatch(InventItem? item, int? ammo)
-        {
-            if (item == null || !ammo.HasValue)
-                return true;
-
-            var maxAmmo = item.getMaxAmmo();
-            if (maxAmmo <= 0)
-                return true;
-
-            var expected = ammo.Value;
-            if (expected < 0)
-                expected = 0;
-            if (expected > maxAmmo)
-                expected = maxAmmo;
-            return item.ammo == expected;
-        }
-
-        private static bool IsRemoteWeaponStateMatch(InventItem? item, string expectedKindId, int expectedPermanentId, int? ammo)
-        {
-            if(item == null || !IsWeaponKindMatch(item, expectedKindId))
-                return false;
-            if(expectedPermanentId != 0 && item.permanentId != expectedPermanentId)
-                return false;
-            return DoesWeaponAmmoMatch(item, ammo);
-        }
-
         private static bool IsWeaponKindMatch(InventItem? item, string expectedKindId)
         {
             if(item == null || string.IsNullOrWhiteSpace(expectedKindId))
@@ -2259,6 +1972,7 @@ namespace DeadCellsMultiplayerMod
             _lastDoorMarkerToken = int.MinValue;
             _localLastDoorMarkerLevelId = string.Empty;
             _localLastDoorMarkerToken = int.MinValue;
+            ClearThrows();
             _remoteLastDoorMarkers.Clear();
             _pendingClientDisposeTicks.Clear();
         }

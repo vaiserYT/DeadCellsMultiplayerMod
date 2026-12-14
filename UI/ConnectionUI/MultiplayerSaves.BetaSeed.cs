@@ -31,7 +31,7 @@ namespace DeadCellsMultiplayerMod
         internal static string SeedBetaSavesFromStableOnce()
         {
             if (!string.Equals(BuildInfo.Channel, "beta", StringComparison.Ordinal))
-                return "not a beta build";
+                return "separate saves disabled";
             if (s_betaSavesSeeded)
                 return "already done: " + s_betaSeedReport;
 
@@ -61,7 +61,7 @@ namespace DeadCellsMultiplayerMod
                 }
                 catch (Exception ex)
                 {
-                    _log?.Warning("[NetMod][Beta] Could not copy co-op slot {Slot} into the beta saves: {Message}", slot + 1, ex.Message);
+                    _log?.Warning("[NetMod][Saves] Could not copy co-op slot {Slot} into separate saves: {Message}", slot + 1, ex.Message);
                 }
             }
 
@@ -72,13 +72,13 @@ namespace DeadCellsMultiplayerMod
             if (copied > 0)
             {
                 _log?.Information(
-                    "[NetMod][Beta] Copied {Count} Stable co-op slot(s) into {Folder}; the Stable files were only read",
+                    "[NetMod][Saves] Copied {Count} Stable co-op slot(s) into {Folder}; the Stable files were only read",
                     copied,
                     MultiplayerSaveFolderName);
             }
 
             s_betaSeedReport = $"copied={copied} slots: {report}";
-            _log?.Information("[NetMod][Beta] Save copy check: {Report}", s_betaSeedReport);
+            _log?.Information("[NetMod][Saves] Save copy check: {Report}", s_betaSeedReport);
             return s_betaSeedReport;
         }
     }

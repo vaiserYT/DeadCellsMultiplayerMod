@@ -156,7 +156,11 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 {
                     isSyncMob = session.Registry.IsSyncMob(self);
                     if (isSyncMob)
+                    {
+                        if (self._level?.isSubLevel == true)
+                            session.Lifecycle.EnterRoomMob(net!, self);
                         session.Registry.EnsureMobTracked(self);
+                    }
 
                     if (isClient && isSyncMob && !session.Ai.CanDeferDormantAi(self, client: true))
                         session.Ai.UpdateClientMobAiAuthority(self);
@@ -218,6 +222,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             {
                 using var measurement = MobFrameProbe.Measure(MobFrameProbe.Stage.Post);
                 var net = LobbySession.NetRef;
+                if (net is { IsAlive: true } && self._level?.isSubLevel == true &&
+                    session.Lifecycle.UpdateRoomMob(net, self)) return;
                 if (IsHost(net))
                 {
                     // The host is the authoritative vanilla simulation. Observe what vanilla

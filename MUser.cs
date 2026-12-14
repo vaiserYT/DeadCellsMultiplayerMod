@@ -250,6 +250,7 @@ namespace DeadCellsMultiplayerMod
             if (slot.HasValue && slot.Value >= 0)
                 return slot.Value;
 
+            if (LocalCoop.LocalSeat.Current?.MenuHost == true) return LobbySession.ResolveSaveSlotNumber(null);
             // Per-process slot override. options.curSlot lives in a shared config file, so two
             // game processes on one machine (local co-op testing) race on it and can silently
             // converge onto the SAME save slot — concurrent writes to one user_N.dat corrupted

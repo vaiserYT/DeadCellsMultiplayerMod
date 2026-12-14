@@ -114,9 +114,6 @@ namespace DeadCellsMultiplayerMod
         public static string?[] clientSkins = new string?[NetNode.MaxClientSlots];
         public static string?[] clientHeadSkins = new string?[NetNode.MaxClientSlots];
         private static bool[] pendingClientHeadRecreate = new bool[NetNode.MaxClientSlots];
-        private static string?[] clientLastBodyAnims = new string?[NetNode.MaxClientSlots];
-        private static int?[] clientLastBodyAnimQueues = new int?[NetNode.MaxClientSlots];
-        private static bool?[] clientLastBodyAnimGs = new bool?[NetNode.MaxClientSlots];
         private static string?[] clientLastHeadAnims = new string?[NetNode.MaxClientSlots];
         private static int[] clientLastDirs = new int[NetNode.MaxClientSlots];
         private static bool[] clientLastDownedOffsets = new bool[NetNode.MaxClientSlots];
@@ -141,17 +138,7 @@ namespace DeadCellsMultiplayerMod
         private int _debugExplorerRevealAllCount;
         private const int MaxDebugExplorerRevealAllCalls = 3;
 
-        private string? _lastAnimSent;
-        private int? _lastAnimQueueSent;
-        private bool? _lastAnimGSent;
         private bool _visualSyncFailureLogged;
-        private long _suppressHeroAnimUntilTicks;
-        /// <summary>
-        /// Flint/powered-feedback weapons intentionally skip remote Weapon runtime construction.
-        /// During this short window their safe vanilla body animation is allowed through ANIM so
-        /// peers still see the swing without instantiating the crash-prone detached controller.
-        /// </summary>
-        private long _visualOnlyWeaponAnimUntilTicks;
         private string? _lastSentHeroSkin;
         private string? _lastSentHeroHeadSkin;
 
@@ -174,8 +161,6 @@ namespace DeadCellsMultiplayerMod
 
         public static ArrayDyn customHeads = null!;
 
-        public InventItem inventItem = null!;
-        private bool _inventorySyncGuard;
         private readonly RevivalCoordinator _revival = new();
         private bool _localFakeDead => _revival.Downed;
         private bool _localDeathConversionInProgress;
@@ -449,9 +434,6 @@ namespace DeadCellsMultiplayerMod
                 clientSkins[i] = null;
                 clientHeadSkins[i] = null;
                 pendingClientHeadRecreate[i] = false;
-                clientLastBodyAnims[i] = null;
-                clientLastBodyAnimQueues[i] = null;
-                clientLastBodyAnimGs[i] = null;
                 clientLastHeadAnims[i] = null;
                 clientLastDirs[i] = 0;
                 clientLastDownedOffsets[i] = false;
@@ -664,7 +646,7 @@ namespace DeadCellsMultiplayerMod
                 "[NetMod][Protocol] version={ProtocolVersion} build={BuildVersion}",
                 BuildInfo.NetworkProtocolVersion,
                 BuildInfo.Version);
-            entry.Logger.Information("[NetMod][FlintGuard] mode=local-vanilla-no-remote-runtime-preflight-powered-feedback-scan");
+            entry.Logger.Information("[NetMod][KingWeapon] body=owner-frames effects=bow,shield");
             entry.Logger.Information("[NetMod][BossCells] mode=working-v0.8.68-selector-reload-and-render-guard");
             entry.Logger.Information("[NetMod][BossRushLoad] mode=host-door-precommit-structured-seed-barrier");
             entry.Logger.Information("[NetMod][CurseGuard] mode=fake-death-revive-dive-safe");
@@ -680,6 +662,7 @@ namespace DeadCellsMultiplayerMod
             entry.Logger.Information("[NetMod][MobSyncStack] mode=host-authoritative-vanilla-ai-transport-neutral-replica-keyframes");
             entry.Logger.Information("[NetMod][SteamCallbacks] mode=main-thread-only-no-timer");
             Hook_Game.init += Hook_gameinit;
+            HookWeaponVisuals();
             Hook_GlowKey.applyGlowData += Hook_GlowKey_applyGlowData;
             Hook_Hero.wakeup += hook_hero_wakeup;
             Hook_Hero.onLevelChanged += hook_level_changed;
@@ -695,7 +678,14 @@ namespace DeadCellsMultiplayerMod
             Hook_LevelGen.generateGraph += Hook_LevelGen_generateGraph;
             Hook_LevelGen.generate += Hook_LevelGen_generate;
             Hook_Game.genSecretLevel += Hook_Game_genSecretLevel;
+            LocalCoop.LocalSeat.Initialize();
             Hook_Boot.update += hook_boot_update;
+            if (TestHarness.Enabled)
+                Hook_Boot.render += static (orig, boot, engine) =>
+                {
+                    orig(boot, engine);
+                    TestHarness.SampleSprites();
+                };
             Hook_Game.pause += Hook_Game_pause;
             Hook_Hero.kill += Hook_Hero_kill;
             Hook_Hero.onDie += Hook_Hero_onDie;
@@ -749,6 +739,19 @@ namespace DeadCellsMultiplayerMod
             }
 
             orig(self, index, glowData);
+            // Weapons update the first key directly, bypassing Entity.setGlowColor.
+            // Ignore other shaders, skin highlights and the temporarily swapped King sprite.
+            if (index != 0 || glowData == null || Instance is not { } mod ||
+                DeadCellsMultiplayerMod.Ghost.KingWeaponSupport.IsInKingContext) return;
+            try
+            {
+                var body = me?.spr;
+                if (body == null || body.getShader(GlowKey.Class)?.HashlinkPointer != self.HashlinkPointer) return;
+                mod._glowSprite = body.HashlinkPointer;
+                mod._weaponGlow = new NetNode.WeaponGlow(glowData.inner, glowData.outer,
+                    glowData.power.HasValue ? (int)(glowData.power.Value * 1000) : null, glowData.key).Encode();
+            }
+            catch (Exception ex) { mod.LogVisualSyncFailureOnce("weapon glow", ex); }
         }
 
 
@@ -1246,8 +1249,10 @@ namespace DeadCellsMultiplayerMod
 
         private void hook_boot_update(Hook_Boot.orig_update orig, Boot self, double dt)
         {
+            LocalCoop.LocalSeat.Current?.Tick();
             orig(self, dt);
             System.Threading.Interlocked.Increment(ref FrameCount);
+            SyncHeroPoses();
             PumpSteamCallbacksForOverlay();
             MainThreadPump.ProcessMainThreadQueue();
             LobbySession.HandleTextInputClipboardShortcuts();
@@ -1412,63 +1417,13 @@ namespace DeadCellsMultiplayerMod
             // invalid. Running the mod-side sync first allowed a managed/Hashlink read failure to
             // suppress the real animation and escape from one of the game's hottest hooks.
             var result = orig(self, plays, queueAnim, g);
-            if (plays == null)
-                return result;
-
-            // This hook fires for EVERY animation of EVERY entity in the game (all mobs included).
-            // Identity checks are cheap proxy reads; the dc.String -> managed string conversion and
-            // the attack-name scan are not. Only pay them for the local hero's body/head managers.
-            var meRef = me;
-            if (meRef == null)
-                return result;
-
-            bool isHeroBody = false;
-            bool isHeroHead = false;
             try
             {
-                isHeroBody = meRef.spr?._animManager != null && ReferenceEquals(self, meRef.spr._animManager);
-                isHeroHead = !isHeroBody &&
-                             meRef.heroHead?.customHeadSpr?._animManager != null &&
-                             ReferenceEquals(self, meRef.heroHead.customHeadSpr._animManager);
+                if (plays != null && !DeadCellsMultiplayerMod.Ghost.KingWeaponSupport.IsInKingContext &&
+                    ReferenceEquals(self, me?.heroHead?.customHeadSpr?._animManager))
+                    SendHeadAnim(plays.ToString());
             }
-            catch
-            {
-                return result;
-            }
-
-            if (!isHeroBody && !isHeroHead)
-                return result;
-
-            try
-            {
-                var play = plays.ToString();
-                if (string.IsNullOrWhiteSpace(play))
-                    return result;
-
-                if (isHeroBody)
-                {
-                    var isAttackAnim = IsAttackAnim(play);
-                    var allowVisualOnlyWeaponAnim =
-                        isAttackAnim &&
-                        Stopwatch.GetTimestamp() <= _visualOnlyWeaponAnimUntilTicks &&
-                        !DeadCellsMultiplayerMod.Ghost.KingWeaponSupport.IsUnsafeRemoteGhostAnimation(play);
-
-                    if (!DeadCellsMultiplayerMod.Ghost.KingWeaponSupport.IsInKingContext &&
-                        (!isAttackAnim || allowVisualOnlyWeaponAnim))
-                    {
-                        SendHeroAnim(play, queueAnim, g);
-                    }
-                }
-                else
-                {
-                    SendHeadAnim(play);
-                }
-            }
-            catch (Exception ex)
-            {
-                LogVisualSyncFailureOnce("animation", ex);
-            }
-
+            catch (Exception ex) { LogVisualSyncFailureOnce("head animation", ex); }
             return result;
         }
 
@@ -1486,45 +1441,6 @@ namespace DeadCellsMultiplayerMod
             try { return fn() ?? "<null>"; } catch { return "<error>"; }
         }
 
-
-        // Memoized: hero anim names come from a small fixed vocabulary, but the 13 substring scans
-        // ran on every single anim play of the hero (attack combos fire several per second).
-        private static readonly Dictionary<string, bool> s_attackAnimCache = new(StringComparer.Ordinal);
-
-        private static bool IsAttackAnim(string anim)
-        {
-            if (string.IsNullOrWhiteSpace(anim)) return false;
-
-            if (s_attackAnimCache.TryGetValue(anim, out var cached))
-                return cached;
-
-            var verdict = IsAttackAnimCore(anim);
-            // Bounded: hero anim vocabulary is tiny; a clear-at-limit keeps a hostile/mismatched
-            // string flood from growing the dictionary.
-            if (s_attackAnimCache.Count >= 512)
-                s_attackAnimCache.Clear();
-            s_attackAnimCache[anim] = verdict;
-            return verdict;
-        }
-
-        private static bool IsAttackAnimCore(string anim)
-        {
-            var a = anim.Trim();
-            if (a.StartsWith("w_", StringComparison.OrdinalIgnoreCase)) return true;
-            if (a.StartsWith("attack", StringComparison.OrdinalIgnoreCase)) return true;
-            if (a.StartsWith("atk", StringComparison.OrdinalIgnoreCase)) return true;
-            if (a.IndexOf("shoot", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (a.IndexOf("charge", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (a.IndexOf("hold", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (a.IndexOf("bow", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (a.IndexOf("crossbow", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (a.IndexOf("xbow", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (a.IndexOf("shield", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (a.IndexOf("block", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (a.IndexOf("parry", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (a.IndexOf("whip", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            return false;
-        }
 
         public void hook_level_changed(Hook_Hero.orig_onLevelChanged orig, Hero self, Level oldLevel)
         {
@@ -1731,10 +1647,6 @@ namespace DeadCellsMultiplayerMod
             stepStart = RuntimeHitchWatch.Start();
             UpdateGhostWeapons();
             LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.UpdateGhostWeapons", stepStart, null);
-
-            stepStart = RuntimeHitchWatch.Start();
-            UpdateGhostHeads();
-            LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.UpdateGhostHeads", stepStart, null);
 
             var hitchMs = RuntimeHitchWatch.GetElapsedMilliseconds(hitchStart);
             if (RuntimeHitchWatch.Enabled && hitchMs >= RuntimeHitchWatch.ModHeroSlowThresholdMs)

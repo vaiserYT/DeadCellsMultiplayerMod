@@ -25,6 +25,26 @@ namespace DeadCellsMultiplayerMod
 
             switch (action)
             {
+                case "localseats" when _role == NetRole.None && Environment.GetEnvironmentVariable("DCMM_TEST_PROFILE_ROOT") != null:
+                    var seats = argument?.Split(',');
+                    if (seats?.Length != 3 || !int.TryParse(seats[0], out int host) || !int.TryParse(seats[1], out int guest) ||
+                        !LocalCoop.LocalControls.ValidSlots(host - 1, guest - 1)) return "ERR invalid local slots";
+                    InitLocalSettings();
+                    _localHostSlot = host - 1;
+                    _localGuestSlot = guest - 1;
+                    _localGuestName = CleanUsername(seats[2]);
+                    ShowLocalSetup(screen);
+                    return "OK local slots";
+                case "local" when _role == NetRole.None && Environment.GetEnvironmentVariable("DCMM_TEST_PROFILE_ROOT") != null:
+                    if (argument == null) ShowLocalSetup(screen);
+                    else CreateLocalLobby(screen, argument);
+                    return $"OK local role={_role}";
+                case "setup" when _role == NetRole.None:
+                    ShowConnectionMenu(screen, NetRole.Host);
+                    return "OK setup";
+                case "username" when _role == NetRole.None:
+                    EditUsername(screen);
+                    return "OK username";
                 case "host":
                     _menuSelection = NetRole.Host;
                     _menuTransport = ConnectionTransport.Lan;
@@ -59,7 +79,7 @@ namespace DeadCellsMultiplayerMod
                     screen.ShouldAutoHideConnectionUI(true);
                     return $"OK joining over loopback Steam role={_role}";
 
-                case "slot":
+                case "slot" when LocalCoop.LocalSeat.Current == null:
                 {
                     if (!int.TryParse(argument, out var slotNumber) || slotNumber < 1)
                         return "ERR slot number";

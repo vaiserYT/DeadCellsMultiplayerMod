@@ -35,11 +35,8 @@ public sealed partial class NetNode
         public string? Head;
         public string HeadAnim = string.Empty;
         public bool HasHeadAnim;
-        public string? WeaponKind;
-        public int WeaponSlot;
-        public int WeaponPermanentId;
-        public int WeaponAmmo = int.MinValue;
-        public bool HasWeaponUpdate;
+        public readonly RemoteLoadout Loadout = new();
+        public HeroPose? Pose;
 
         public RemotePlayerState(int id)
         {

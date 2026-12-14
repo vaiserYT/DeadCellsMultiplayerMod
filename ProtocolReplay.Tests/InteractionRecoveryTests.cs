@@ -5,6 +5,16 @@ namespace DeadCellsMultiplayerMod.ProtocolReplay.Tests;
 
 public sealed class InteractionRecoveryTests
 {
+    [Theory]
+    [InlineData(true, false, true, -1, "state_open_locked:-1")]
+    [InlineData(true, false, false, 1, "state_closed_locked")]
+    [InlineData(true, true, true, 1, "state_closed_locked")]
+    [InlineData(false, false, false, 1, "state_open:1")]
+    [InlineData(false, true, false, -1, "state_closed")]
+    public void PlateGateTracksPhysicalPositionIndependentlyOfManualLock(
+        bool locked, bool closed, bool triggered, int dir, string expected)
+        => Assert.Equal(expected, InteractionState.DoorState(locked, closed, triggered, dir));
+
     [Fact]
     public void HeartbeatsDoNotRepeatAnAlreadyLatchedNativeEffect()
     {

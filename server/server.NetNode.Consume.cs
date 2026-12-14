@@ -101,6 +101,22 @@ public sealed partial class NetNode
         return false;
     }
 
+    internal bool AllPeersInRoom(string levelId, int branch)
+    {
+        lock (_sync)
+        {
+            var found = false;
+            foreach (var peer in _remotes.Values)
+            {
+                if (!peer.HasRemote) continue;
+                if (!peer.HasRoom || peer.RoomLevelId != levelId || peer.RoomId != branch)
+                    return false;
+                found = true;
+            }
+            return found;
+        }
+    }
+
     /// <summary>
     /// Where to draw a remote player this frame: its positions played back through the jitter
     /// buffer (<see cref="DeadCellsMultiplayerMod.Network.RemoteMotionSmoother"/>) rather than the
@@ -201,12 +217,8 @@ public sealed partial class NetNode
             snapshot = RentConsumedList<RemoteWeaponSnapshot>(_remotes.Count);
             foreach (var state in _remotes.Values)
             {
-                if (!state.HasRemote || !state.HasPosition || !state.HasWeaponUpdate)
-                    continue;
-
-                int? ammo = state.WeaponAmmo != int.MinValue ? state.WeaponAmmo : (int?)null;
-                snapshot.Add(new RemoteWeaponSnapshot(state.Id, state.WeaponKind, state.WeaponSlot, state.WeaponPermanentId, ammo));
-                state.HasWeaponUpdate = false;
+                if (state.HasRemote && state.HasPosition)
+                    state.Loadout.Drain(snapshot);
             }
 
             return snapshot.Count > 0;

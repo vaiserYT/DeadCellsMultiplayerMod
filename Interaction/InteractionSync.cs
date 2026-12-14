@@ -357,6 +357,7 @@ public partial class InteractionSync :
         _elevatorLastAppliedSequence.Clear();
         _pressurePlateLastAppliedSequence.Clear();
         _buttonActivationState.Clear();
+        _plateActive.Clear();
         CachedInteractionLevelData.Clear();
         _cachedInteractionLevel = null;
         _cachedInteractionEntityCount = -1;

@@ -62,8 +62,7 @@ class World:
                 p.update(inRun=True, phase="Lobby", session=None, run=None, runSeed=None,
                          gameSeed=111, foreign=p["role"] == "Client")
         elif cmd.startswith("testrune "):
-            for p in self.players:
-                p["runes"].append(cmd.split()[1])
+            me["runes"].append(cmd.split()[1])
             return True
         elif cmd == "progress":
             advanced = i == 0 or me["inRun"]
@@ -94,6 +93,15 @@ class RunnerTests(unittest.TestCase):
             bad = [labels[0], labels[1] | change, *labels[2:]]
             with self.subTest(change=change), self.assertRaises(Failure):
                 check_text_metrics(snapshot | dict(menu=bad))
+
+    def test_system_font_metrics_use_visible_ink(self):
+        rows = [dict(x=50, y=32*i, w=120, h=16, renderedHeight=16,
+                     face="Segoe UI", size=21) for i in range(6)]
+        snapshot = dict(layout=.71, menu=rows, width=960, height=600)
+        check_text_metrics(snapshot)
+        for change in (dict(size=32), dict(renderedHeight=30), dict(y=39)):
+            with self.subTest(change=change), self.assertRaises(Failure):
+                check_text_metrics(snapshot | dict(menu=[rows[0] | change, *rows[1:]]))
 
     def test_full_scenario_sequence(self):
         for p in self.world.players:
@@ -129,8 +137,11 @@ class RunnerTests(unittest.TestCase):
         self.suite.run("exit")
         self.assertIn((1, "mobhealth"), self.world.commands)
 
-    def test_runes_exercises_both_directions_and_rejects_reuse(self):
-        self.suite.run("runes")
+    def test_runes_are_personal_and_reject_reuse(self):
+        from unittest.mock import patch
+        with patch("playtest.time.sleep"):
+            self.suite.run("runes")
+        self.assertEqual([["LadderKey"], ["TeleportKey"]], [p["runes"] for p in self.world.players])
         self.assertIn((0, "testrune LadderKey"), self.world.commands)
         self.assertIn((1, "testrune TeleportKey"), self.world.commands)
         with self.assertRaisesRegex(Failure, "disposable profiles"):

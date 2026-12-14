@@ -122,7 +122,10 @@ namespace DeadCellsMultiplayerMod
                 screen.clearMenu();
 
                 UiBegin();
-                if (_menuTransport == ConnectionTransport.Steam)
+                if (LocalCoop.LocalSeat.Current is { MenuHost: true })
+                    UiInfo(NetRef?.HasRemote == true ? LocalText("Local co-op", "Локальная игра") :
+                        LocalText("Preparing Player 2. First launch needs about 2.5 GB.", "Загрузка игрока 2. Нужно около 2,5 ГБ на диске."), 0x9098A8);
+                else if (_menuTransport == ConnectionTransport.Steam)
                     UiInfo(Localize("Steam lobby — invite friends, then launch when everyone is Ready."), 0x9098A8);
                 else
                     UiInfo(Localize("LAN lobby — waiting for players. Launch unlocks when everyone is Ready."), 0x9098A8);
@@ -137,7 +140,9 @@ namespace DeadCellsMultiplayerMod
                 UiButton(startLabel, () => StartHostRunNormalMode(screen), GetText.Instance.GetString("Launch game"), canLaunch, 0x59D5FF);
                 UiButton("Custom Mode", () => OpenHostCustomMode(screen), Localize("Configure and launch multiplayer custom mode"), canLaunch);
                 UiButton(GetReadyButtonLabel(), () => ToggleLocalReadyFromMenu(screen), Localize("Toggle your ready state"));
-                UiButton(multiplayerSaveLabel, () => OpenMultiplayerSlotMenu(screen), Localize("Choose multiplayer save slot"));
+                if (LocalCoop.LocalSeat.Current is { } localSeat && (localSeat.MenuGuest || localSeat.MenuHost))
+                    UiInfo(multiplayerSaveLabel, 0x9098A8);
+                else UiButton(multiplayerSaveLabel, () => OpenMultiplayerSlotMenu(screen), Localize("Choose multiplayer save slot"));
                 if (_menuTransport == ConnectionTransport.Steam && _steamLobbyId != 0UL)
                 {
                     UiButton(
@@ -148,7 +153,9 @@ namespace DeadCellsMultiplayerMod
                 UiButton(GetText.Instance.GetString("Back"), () =>
                 {
                     var transport = _menuTransport;
+                    bool local = LocalCoop.LocalSeat.Current?.MenuHost == true;
                     StopNetworkFromMenu("host_back_button");
+                    if (local) { ShowLocalSetup(screen); return; }
                     _menuSelection = NetRole.None;
                     // Return to the setup screen that led here — never hide ConnectionUI after Show*.
                     if (transport == ConnectionTransport.Lan)
@@ -210,7 +217,9 @@ namespace DeadCellsMultiplayerMod
                     UiInfo(Localize("Transport: LAN"), 0x8A93A6);
                 UiButton(GetReadyButtonLabel(), () => ToggleLocalReadyFromMenu(screen), Localize("Toggle your ready state"));
                 var multiplayerSaveLabel = GetMultiplayerSaveButtonLabel();
-                UiButton(multiplayerSaveLabel, () => OpenMultiplayerSlotMenu(screen), Localize("Choose multiplayer save slot"));
+                if (LocalCoop.LocalSeat.Current is { } localSeat && (localSeat.MenuGuest || localSeat.MenuHost))
+                    UiInfo(multiplayerSaveLabel, 0x9098A8);
+                else UiButton(multiplayerSaveLabel, () => OpenMultiplayerSlotMenu(screen), Localize("Choose multiplayer save slot"));
                 UiButton(
                     GetText.Instance.GetString("Disconnect"),
                     () =>
@@ -308,6 +317,7 @@ namespace DeadCellsMultiplayerMod
             ResetHostDisconnectCountdown();
             try { ModEntry.Instance?.ReleaseNetworkSession(reason); }
             catch (Exception ex) { _log?.Error(ex, "[CoopSession] Failed to release {Reason}", reason); }
+            EndLocalLobby();
             ClearNetworkCaches();
             ResetContinueWorldTransfer();
             ResetLobbyReadyState();

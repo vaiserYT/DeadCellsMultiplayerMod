@@ -2,6 +2,16 @@ namespace DeadCellsMultiplayerMod.PortableCore;
 
 internal static class InteractionState
 {
+    // A plate-operated gate remains locked against manual interaction even
+    // when the grate is physically raised. Boss seals are never in this group.
+    internal static string DoorState(bool locked, bool closed, bool triggered, int dir)
+    {
+        if (locked && (!triggered || closed)) return "state_closed_locked";
+        if (closed) return "state_closed";
+        if (locked) return dir < 0 ? "state_open_locked:-1" : "state_open_locked:1";
+        return dir < 0 ? "state_open:-1" : "state_open:1";
+    }
+
     public static string ContextKey(string? levelId, int branchToken) =>
         string.IsNullOrWhiteSpace(levelId) ? string.Empty :
         string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{levelId}#{branchToken}");

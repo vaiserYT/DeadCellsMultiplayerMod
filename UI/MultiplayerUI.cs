@@ -1,5 +1,7 @@
 using dc;
 using DeadCellsMultiplayerMod.Tools;
+using DeadCellsMultiplayerMod.Ghost.Rendering;
+using DeadCellsMultiplayerMod.Core.Models;
 using dc.en;
 using dc.en.mob;
 using dc.h2d;
@@ -33,7 +35,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
             public FlowBox Container { get; }
             public dc.h2d.Object LabelBox { get; }
             public Graphics? ChipGraphics { get; set; }
-            public dc.ui.Text? LabelText { get; set; }
+            public GhostLabelState? NameLabel { get; set; }
             public dc.ui.Text? StatusText { get; set; }
             public string? LastLabel { get; set; }
             public string? LastStatus { get; set; }
@@ -103,8 +105,8 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
 
         internal static object? TextMetrics()
         {
-            var slot = _instance?._slots.FirstOrDefault(s => s?.LabelText?.parent != null);
-            return slot == null ? null : new { name = Tools.TestHarness.LabelMetric(slot.LabelText),
+            var slot = _instance?._slots.FirstOrDefault(s => s?.NameLabel?.Label.parent != null);
+            return slot == null ? null : new { name = slot.NameLabel?.TextMetrics(),
                 hp = Tools.TestHarness.LabelMetric(slot.StatusText) };
         }
 
@@ -354,18 +356,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
             if (art != null)
                 chip.visible = false;
 
-            var displayName = ModEntry.GetClientLabel(slotIndex);
-            if (string.IsNullOrWhiteSpace(displayName))
-                displayName = "Guest";
-            displayName = FitDisplayName(displayName);
-
-            dc.ui.Text nameText = Assets.Class.makeText(
-                displayName.AsHaxeString(),
-                dc.ui.Text.Class.COLORS.get("WO".AsHaxeString()),
-                false,
-                panel);
-            nameText.y = 11;
-            nameText.textColor = 0xF2D98C;
             dc.ui.Text statusText = Assets.Class.makeText(
                 "0%".AsHaxeString(),
                 dc.ui.Text.Class.COLORS.get("WO".AsHaxeString()),
@@ -383,9 +373,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
             var slot = new LifeSlot(slotIndex, kinglifeui, owner, panel)
             {
                 ChipGraphics = art == null ? chip : null,
-                LabelText = nameText,
                 StatusText = statusText,
-                LastLabel = displayName,
                 LastStatus = "0%",
                 ArtFill = art?.Fill,
                 ArtCap = art?.Cap,
@@ -524,19 +512,36 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
 
         private static void PlaceName(LifeSlot slot, string label)
         {
-            if (slot.LabelText == null)
-                return;
-            slot.LabelText.customScale = (slot.UsesArt ? 0.75 : 0.8) * slot.FontFactor;
-            slot.LabelText.onResize();
-            UiScale.FitWidth(slot.LabelText, slot.UsesArt ? ArtStatusRegionW : NamePlateW - 8);
-            if (slot.UsesArt)
+            slot.NameLabel?.Remove();
+            var name = NicknameFont.Create(slot.LabelBox, label, UiScale.NicknamePixels(slot.LayoutScale),
+                slot.Downed ? 0xFF7468 : 0xFFE5A0);
+            slot.NameLabel = name;
+            var limit = slot.UsesArt ? ArtStatusRegionW : NamePlateW - 8;
+            if (name.Texture is { } texture)
             {
-                slot.LabelText.x = ArtNameX;
-                slot.LabelText.y = ArtNameY;
+                var item = name.Label;
+                var scale = System.Math.Min(1 / slot.LayoutScale, limit / texture.width);
+                item.scaleX = item.scaleY = scale;
+                var x = slot.UsesArt ? ArtNameX : (NamePlateW - scale * texture.width) / 2;
+                var y = ((slot.UsesArt ? ArtBarY * ArtScale : NamePlateH) - scale * texture.height) / 2;
+                item.x = System.Math.Round(x * slot.LayoutScale) / slot.LayoutScale;
+                item.y = System.Math.Round(y * slot.LayoutScale) / slot.LayoutScale;
             }
-            else
+            else if (name.Label is dc.ui.Text native)
             {
-                CenterText(slot.LabelText, label, 0.0, NamePlateW);
+                native.customScale = (slot.UsesArt ? 0.75 : 0.8) * slot.FontFactor;
+                native.onResize();
+                UiScale.FitWidth(native, limit);
+                if (slot.UsesArt)
+                {
+                    native.x = ArtNameX;
+                    native.y = ArtNameY;
+                }
+                else
+                {
+                    native.y = 11;
+                    CenterText(native, label, 0.0, NamePlateW);
+                }
             }
         }
 
@@ -639,15 +644,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
                 slot.ArtPortrait.visible = !downed;
             if (slot.ArtSkull != null)
                 slot.ArtSkull.visible = downed;
-            if (slot.LabelText != null)
-            {
-                slot.LabelText.textColor = downed ? 0xE05A4E : 0xF2D98C;
-                if (slot.LastLabel != null)
-                {
-                    slot.LabelText.set_text(slot.LastLabel.AsHaxeString());
-                    PlaceName(slot, slot.LastLabel);
-                }
-            }
+            if (slot.LastLabel != null) PlaceName(slot, slot.LastLabel);
             ApplyLowLifeLook(slot, 1.0);
         }
 
@@ -722,9 +719,9 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
                 displayName = "Guest";
             displayName = FitDisplayName(displayName);
 
-            if (slot.LabelText != null && slot.LastLabel != displayName)
+            if (slot.LastLabel != displayName || slot.NameLabel?.Label.parent == null ||
+                slot.NameLabel.Label is Bitmap bitmap && bitmap.tile.isDisposed())
             {
-                slot.LabelText.set_text(displayName.AsHaxeString());
                 PlaceName(slot, displayName);
                 slot.LastLabel = displayName;
             }
@@ -900,6 +897,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
                     continue;
                 try
                 {
+                    slot.NameLabel?.Remove();
                     toplib?.removeChild(slot.Container);
                     slot.Container.remove();
                     removed++;
@@ -926,6 +924,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
                     continue;
                 try
                 {
+                    slot.NameLabel?.Remove();
                     toplib?.removeChild(slot.Container);
                     slot.Container.remove();
                 }

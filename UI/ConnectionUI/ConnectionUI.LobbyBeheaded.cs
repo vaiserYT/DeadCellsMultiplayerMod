@@ -1,5 +1,6 @@
 ﻿using System;
 using dc;
+using DeadCellsMultiplayerMod.Ghost.Rendering;
 using dc.h2d;
 using dc.haxe.ds;
 using dc.hl.types;
@@ -47,6 +48,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 
         private void ClearLobbyBeheadedSprites()
         {
+            RemoveNames(connectionLabels);
             for (int i = 0; i < this.sprites.Count; i++)
             {
                 try { this.sprites[i]?.remove(); } catch { }
@@ -87,7 +89,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             List<_ConnectionUI.LobbyPlayerSlot> slots,
             double panelW,
             double uiScale,
-            double textUi,
             double screenPad)
         {
             ClearLobbyBeheadedSprites();
@@ -123,7 +124,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             if (this._keepLobbyVisible && space > 0 && space < rowUnits * uiScale)
             {
                 uiScale = space / rowUnits;
-                textUi = UiScale.ScreenText(uiScale) * 1.35;
             }
             double scale = beheadedScale * uiScale;
             double bodyW = approxTileWidth * scale;
@@ -219,28 +219,13 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                     continue;
                 }
 
-                var nickText = Assets.Class.makeText(
-                    nick.AsHaxeString(),
-                    Tools.MultiColor.ColorFromHex(slot.IsConnecting ? "#9098a8" : "#e8eef7"),
-                    false,
-                    this._lobbyBeheadedRoot);
-                double nickScale = 0.42 * textUi;
-                nickText.customScale = nickScale;
-                nickText.onResize();
-                nickText.textColor = slot.IsConnecting ? HelpColor : (slot.IsYou ? 0xE8EEF7 : TextColor);
-                try
-                {
-                    Tools.UiScale.FitWidth(nickText, slotW - 4.0 * uiScale);
-                    double textW = nickText.textWidth * System.Math.Abs(nickText.scaleX);
-                    nickText.x = plateX + (slotW - textW) * 0.5;
-                }
-                catch
-                {
-                    nickText.x = plateX + 4.0 * uiScale;
-                }
-                // Nick follows the box, not the geometric slot.
-                nickText.y = plateY + slotH + nickGap * uiScale;
-                this.connectionLabels.Add(nickText);
+                double width = slotW - 4 * uiScale;
+                int size = UiScale.NicknamePixels(uiScale);
+                var name = NicknameFont.Create(_lobbyBeheadedRoot, nick, size,
+                    slot.IsConnecting ? HelpColor : (slot.IsYou ? 0xE8EEF7 : TextColor), maxWidth: (int)width);
+                PlaceName(name, plateX + 2 * uiScale, plateY + slotH + nickGap * uiScale,
+                    width, size + 2, centered: true);
+                connectionLabels.Add(name);
                 BringLobbyHeadsToFront();
             }
 

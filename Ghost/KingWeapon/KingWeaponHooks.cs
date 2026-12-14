@@ -463,6 +463,7 @@ internal static class KingWeaponHooks
     private static void Hook_Bullet___constructor__(Hook__Bullet.orig___constructor__ orig, Bullet self, Entity from, AttackData a, double ang, double? spd, dc.String spriteName)
     {
         orig(self, from, a, ang, spd, spriteName);
+        ModEntry.Instance?.TrackThrow(self, from);
         if(KingWeaponSupport.IsInKingContext)
         {
             KingWeaponSupport.MarkReplayedProjectile(self);
@@ -473,6 +474,7 @@ internal static class KingWeaponHooks
     private static void Hook_Grenade___constructor__(Hook__Grenade.orig___constructor__ orig, Grenade self, Entity from, double? timerS)
     {
         orig(self, from, timerS);
+        ModEntry.Instance?.TrackThrow(self, from);
         if(KingWeaponSupport.IsInKingContext)
         {
             KingWeaponSupport.MarkReplayedProjectile(self);

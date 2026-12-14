@@ -1324,10 +1324,17 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 // those entities do not belong to the live registry. Compare native
                 // levels only on first admission; proxy wrappers can differ.
                 var owner = mob._level;
-                if (currentLevel == null || owner == null ||
-                    (!ReferenceEquals(owner, currentLevel) &&
-                     (owner.HashlinkPointer == 0 || owner.HashlinkPointer != currentLevel.HashlinkPointer)))
+                if (currentLevel == null || owner == null)
                     return false;
+                if (!ReferenceEquals(owner, currentLevel) &&
+                    (owner.HashlinkPointer == 0 || owner.HashlinkPointer != currentLevel.HashlinkPointer))
+                {
+                    // A shrine creates its guardian in the active side room. It shares
+                    // the parent's generation but has its own native Level and loot.
+                    if (!owner.isSubLevel || ModEntry.me?._level is not { } active ||
+                        owner.HashlinkPointer == 0 || owner.HashlinkPointer != active.HashlinkPointer)
+                        return false;
+                }
 
                 // Never mint a second NetId for another HaxeProxy wrapper of the same native enemy.
                 // Duplicate ids are what produce registry_duplicate_twin on the client and then

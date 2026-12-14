@@ -10,22 +10,22 @@ public class RuneProgressTests
     {
         var progress = new RuneProgress();
         Assert.Null(progress.ObserveLocal(["ExploKey", "TeleportKey"], 16));
-        progress.ObserveRemote("TeleportKey", added: false, earned: false);
-        progress.ObserveRemote("BossRune5", added: true, earned: false);
-        progress.ObserveRemote("BossRune5", added: false, earned: false);
+        progress.ObserveSnapshot("TeleportKey", added: false);
+        progress.ObserveSnapshot("BossRune5", added: true);
+        progress.ObserveSnapshot("BossRune5", added: false);
         Assert.False(progress.IsBorrowed("TeleportKey"));
         Assert.True(progress.IsBorrowed("BossRune5"));
         Assert.Null(progress.ObserveLocal(["ExploKey", "TeleportKey", "BossRune5"], 16));
     }
 
     [Fact]
-    public void ExplicitGainPromotesBorrowedRuneEvenAfterReplay()
+    public void PersonalJournalPromotesBorrowedRuneEvenAfterReplay()
     {
         var progress = new RuneProgress();
-        progress.ObserveRemote("LadderKey", added: true, earned: false);
+        progress.ObserveSnapshot("LadderKey", added: true);
         Assert.True(progress.HasBorrowed);
-        progress.ObserveRemote("LadderKey", added: false, earned: true);
-        progress.ObserveRemote("LadderKey", added: false, earned: false);
+        progress.RestoreLocal("LadderKey");
+        progress.ObserveSnapshot("LadderKey", added: false);
         Assert.False(progress.HasBorrowed);
         Assert.Null(progress.ObserveLocal(["LadderKey"], 16));
         Assert.Null(progress.ObserveLocal(["LadderKey"], 16));
@@ -36,7 +36,7 @@ public class RuneProgressTests
     {
         var progress = new RuneProgress();
         Assert.Null(progress.ObserveLocal(["ExploKey", "BossRune1"], 1));
-        progress.ObserveRemote("WallJumpKey", added: true, earned: true);
+        progress.RestoreLocal("WallJumpKey");
         string[] all = ["ExploKey", "BossRune1", "WallJumpKey", "LadderKey", "TeleportKey"];
         Assert.Equal(["LadderKey"], progress.ObserveLocal(all, 1));
         Assert.Equal(["TeleportKey"], progress.ObserveLocal(all, 1));

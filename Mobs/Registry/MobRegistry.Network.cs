@@ -401,7 +401,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             var twinCount = 0;
             // Native tentacles spread across the arena before a delayed registry arrives.
             // Match the nearest free one in this level even outside the usual spawn radius.
-            var nativeWave = IsBeholderTentacle(type);
+            var nativeWave = IsBeholderTentacle(type) || IsRoomSpawn(type);
 
             for (var i = 0; i < trackedMobs.Count; i++)
             {

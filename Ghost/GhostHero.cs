@@ -80,6 +80,8 @@ namespace DeadCellsMultiplayerMod
             }
             if (!string.IsNullOrWhiteSpace(label))
                 SetLabel(king, label);
+            // Ghost physics do not describe the owner's animation state.
+            king.spr._animManager.removeAllStateAnims();
             king.spr._animManager.play("idle".AsHaxeString(), null, null).loop(null);
             return king;
         }
@@ -92,8 +94,6 @@ namespace DeadCellsMultiplayerMod
             if (ReferenceEquals(king, k))
                 king = null!;
 
-            // Лейблы теперь управляются GhostLabelManager автоматически
-
             DisposeKingRuntime(k);
         }
 
@@ -102,6 +102,7 @@ namespace DeadCellsMultiplayerMod
             if (k == null)
                 return;
 
+            (_labelManager as GhostLabelManager)?.RemoveLabel(k);
             List<Exception>? failures = null;
             try
             {

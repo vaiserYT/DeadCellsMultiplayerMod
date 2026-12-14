@@ -10,13 +10,16 @@ internal sealed class RuneProgress
     internal bool HasBorrowed => _borrowed.Count != 0;
     internal bool IsBorrowed(string id) => _borrowed.Contains(id);
 
-    internal void ObserveRemote(string id, bool added, bool earned)
+    internal void ObserveSnapshot(string id, bool added)
     {
         _known.Add(id);
-        if (earned)
-            _borrowed.Remove(id);
-        else if (added)
-            _borrowed.Add(id);
+        if (added) _borrowed.Add(id);
+    }
+
+    internal void RestoreLocal(string id)
+    {
+        _known.Add(id);
+        _borrowed.Remove(id);
     }
 
     // Seed only once the actual run has a hero, including after Continue. A snapshot

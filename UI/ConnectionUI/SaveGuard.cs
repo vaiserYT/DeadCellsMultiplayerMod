@@ -25,7 +25,8 @@ namespace DeadCellsMultiplayerMod
         internal static int _lastRotatedSaveSlot = -1;
 
         internal static string GetMultiplayerSaveGuardSentinelPath()
-            => GetAbsoluteSavePath(MultiplayerSaveFolderName + "/" + MultiplayerSaveGuardSentinelName);
+            => GetAbsoluteSavePath(MultiplayerSaveFolderName + "/" +
+                (Environment.GetEnvironmentVariable("DCMM_PARENT_PID") != null ? "local_guest_guard.txt" : MultiplayerSaveGuardSentinelName));
 
         internal static string GetMultiplayerSaveLivePath(int slot)
             => GetAbsoluteSavePath(GetMultiplayerSaveRelativeFilePath(slot));
@@ -144,6 +145,7 @@ namespace DeadCellsMultiplayerMod
                 if (!System.IO.Directory.Exists(folder))
                     return;
 
+                if (Environment.GetEnvironmentVariable("DCMM_PARENT_PID") != null) return; // host already checked shared files
                 foreach (var path in System.IO.Directory.GetFiles(folder, "*.json"))
                 {
                     try

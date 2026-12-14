@@ -3,6 +3,7 @@ import argparse
 import http.client
 import json
 import os
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -117,8 +118,16 @@ def check_text_metrics(snapshot):
                 break
             require(a["x"] + a["w"] <= b["x"] or b["x"] + b["w"] <= a["x"],
                     "overlapping hub labels")
-    require(abs(max(t["renderedHeight"] for t in labels) / scale - 33.48) < 1,
-            "unexpected button height relative to its panel")
+    if all(t.get("face") == "Segoe UI" for t in labels):
+        # System text is cropped to the ink bounds. Check the em size and
+        # the visible glyphs separately instead of comparing to atlas padding.
+        size = max(t["size"] for t in labels)
+        require(abs(size - min(72, max(13, 30 * scale))) <= 1, "unexpected button font size")
+        require(.5 * size <= max(t["renderedHeight"] for t in labels) <= 1.3 * size,
+                "unexpected system glyph height")
+    else:
+        require(abs(max(t["renderedHeight"] for t in labels) / scale - 33.48) < 1,
+                "unexpected button height relative to its panel")
 
 
 class Suite:
@@ -208,6 +217,23 @@ class Suite:
             self.both("menu ready")
             self.wait(lambda a, b: a["allReady"] and b["ready"], "lobby ready")
             self.call(0, f"menu {case}")
+        if case == "rune-elite-solo":
+            require(h["connected"] and c["connected"] and h["role"] == "Host" and c["role"] == "Client"
+                    and h["session"] == c["session"] and h["level"] == c["level"] == "PrisonCourtyard",
+                    "need a paired run in PrisonCourtyard")
+            def split(host, guest):
+                return "sub=0 " in host and "sub=1 " in guest and "hostAbsent=1 " in guest
+            self.wait(split, "guest alone in the shrine", "state")
+            probe = self.call(1, "runeprobe")
+            require(len(probe["elites"]) == 1 and probe["elites"][0]["id"] == -1 and
+                    "LadderKey" in probe["elites"][0]["loot"] and not probe["drops"] and
+                    self.call(1, "mobs").splitlines()[0] == "count=1", "need only the unbound vine guardian")
+            require(self.call(1, "realhit -1 50000").startswith("OK life"), "guardian hit failed")
+            self.wait(lambda _, guest: not guest["elites"] and
+                      sum(d["item"] == "LadderKey" for d in guest["drops"]) == 1,
+                      "one vine rune after a local kill", "runeprobe")
+            require(split(*self.both("state")), "host entered the room during the test")
+            return
         before = self.check_world()
         if case == "newgame":
             require(before[0]["session"] and not before[1].get("foreign"),
@@ -259,8 +285,30 @@ class Suite:
             else:
                 self.both(command)
             self.wait(lambda a, b: paired(a, b) and a["level"] == dest, f"arrival in {dest}")
+        elif case in ("vine-host-first", "vine-client-first"):
+            self.vine_route(0 if case == "vine-host-first" else 1)
+        elif case == "local-input":
+            seats = self.both("localprobe")
+            require([s["Seat"] for s in seats] == [0, 1] and
+                    not any(s["_fault"] or s["_held"] for s in seats), "need two idle local seats")
+            keys = {("KeyboardLeft", "KeyboardRight"): (68, 37),
+                    ("KeyboardLeft", "Pad1"): (68, 4), ("Pad1", "Pad2"): (8, 4)}
+            devices = tuple(s["device"] for s in seats)
+            require(devices in keys, "unexpected local seat assignment")
+            require(all(s["_width"] > 0 and s["_height"] > 0 for s in seats) and
+                    any(seats[0][axis] != seats[1][axis] for axis in ("_x", "_y")), "overlaid windows")
+            for i, code in enumerate(keys[devices]):
+                require(self.call(i, f"localinput {code} 770") == "OK", "input rejected")
+            self.wait(lambda a, b: a["right"] and not a["left"] and b["left"] and not b["right"],
+                      "independent movement", "localprobe")
+            self.wait(lambda a, b: not (a["_held"] or b["_held"]), "released controls", "localprobe")
+            end = self.both("probe")
+            require(end[0]["cx"] > before[0]["cx"] and end[1]["cx"] < before[1]["cx"],
+                    "need an unobstructed platform and both players moving")
         elif case == "mob":
             self.mob()
+        elif case in ("rune-elite-host", "rune-elite-client"):
+            self.rune_elite(0 if case.endswith("-host") else 1)
         elif case == "runes":
             initial = [set(p["permanent"]) for p in self.both("progress")]
             rewards = ("LadderKey", "TeleportKey")
@@ -268,9 +316,13 @@ class Suite:
                     "need two disposable profiles without LadderKey and TeleportKey")
             for index, rune in enumerate(rewards):
                 require(self.call(index, f"testrune {rune}") is True, f"could not grant {rune}")
-                expected = [known.union(rewards[:index+1]) for known in initial]
+                expected = [known.union([rewards[i]]) if i <= index else known
+                            for i, known in enumerate(initial)]
                 self.wait(lambda *peers: [set(p["permanent"]) for p in peers] == expected,
                           f"only the earned runes after {rune}", "progress")
+                time.sleep(2)
+                require([set(p["permanent"]) for p in self.both("progress")] == expected,
+                        f"shared a personal reward after {rune}")
         elif case == "head":
             self.head()
         elif case.startswith("revive-"):
@@ -279,6 +331,105 @@ class Suite:
         after = self.check_world()
         for key in ("session", "run", "runSeed") + (() if case == "exit" else ("level", "branch", "mapSeed")):
             require(before[0][key] == after[0][key], f"unexpected change of {key}")
+
+    def vine_route(self, first):
+        """Walk from the approach to the plate and back. No teleport past a gate."""
+        require(all(p["level"] == "PrisonCourtyard" and p["branch"] == 0 for p in self.both("probe")),
+                "start on the Promenade outside the vine room")
+        require(all("LadderKey" not in p["permanent"] for p in self.both("progress")), "need fresh profiles")
+        require(all(isinstance(p, dict) and not p["_fault"] for p in self.both("localprobe")), "need local seats")
+        doors = re.findall(r"zdoor type=ZDoor cell=(\d+):(\d+)", self.call(0, "inter"))
+        require(len(doors) == 1, "need one vine entrance")
+        x, y = map(int, doors[0])
+        gate = f"TriggeredDoor cell={x-6:04}:{y:04}"
+        require(f"PressurePlate cell={x-8:04}:{y:04}" in self.call(0, "find PressurePlate"),
+                "expected a pressure plate before the gate")
+
+        def opened(side):
+            return any(gate in line and "closed=0" in line for line in self.call(side, "doors").splitlines())
+
+        def hold(side, mask, duration, settle=.13):
+            require(self.call(side, f"localhold {mask} {duration}") == "OK", "input failed")
+            time.sleep(duration / 1000 + settle)
+
+        def walk(side, target):
+            for _ in range(6):
+                dx = target - self.call(side, "probe")["cx"]
+                if not dx:
+                    return
+                hold(side, 1 if dx < 0 else 2, min(2180, abs(dx) * 99))
+            raise Failure(f"player {side+1} blocked on the way to {target}")
+
+        if not opened(0) and not opened(1):
+            self.both(f"tp {x-14} {y}")
+            hold(1, 2, 1000, .6)
+            # A long stride may clear the pressure surface. Stand on it.
+            if not opened(1):
+                walk(1, x-8)
+            time.sleep(.8)
+        require(opened(0) and opened(1), "plate did not raise both gates")
+        for turn, side in enumerate((first, 1-first)):
+            walk(side, x)
+            hold(side, 1024, 250, 2)
+            require("sub=1 " in self.call(side, "state") and
+                    "EliteShrine cell=0052:0032" in self.call(side, "find EliteShrine"), "failed to enter shrine")
+            walk(side, 52)
+            time.sleep(4)
+            if turn == 0:
+                enemies = self.call(side, "runeprobe")["elites"]
+                require(len(enemies) == 1 and "LadderKey" in enemies[0]["loot"], "no guardian")
+                require(self.call(side, f"realhit {enemies[0]['id']} 50000").startswith("OK life"), "hit failed")
+            loot = self.wait(lambda *p: not p[side]["elites"] and
+                             any(d["item"] == "LadderKey" and not d["pickLocked"] for d in p[side]["drops"]),
+                             "a personal vine rune", "runeprobe")[side]
+            drops = [d for d in loot["drops"] if d["item"] == "LadderKey"]
+            require(len(drops) == 1 and "LadderKey" not in self.call(side, "progress")["permanent"],
+                    "duplicate drop or rune granted before pickup")
+            walk(side, drops[0]["x"])
+            hold(side, 1024, 270, .65)
+            for _ in range(16):
+                if "MajorItemFound" not in self.call(side, "state"):
+                    break
+                hold(side, 16, 150, .64)
+            require("LadderKey" in self.call(side, "progress")["permanent"], "rune pickup failed")
+            walk(side, 30)
+            if "used=True" not in self.call(side, "find VineLadder"):
+                hold(side, 1024, 215, 1.2)
+            hold(side, 4, 2100)
+            hold(side, 4, 1250)
+            require(self.call(side, "probe")["cy"] == 20, "could not climb the vine")
+            hold(side, 17, 470, .055)
+            hold(side, 17, 435, .35)
+            walk(side, 20)
+            hold(side, 1024, 280, 2)
+            require("sub=0 " in self.call(side, "state"), "could not leave shrine")
+            walk(side, x-14)
+            time.sleep(2)
+            require(opened(0) and opened(1), "gate closed after returning to the main level")
+            if turn == 0:
+                require("LadderKey" not in self.call(1-side, "progress")["permanent"], "remote rune grant")
+
+    def rune_elite(self, attacker):
+        # Start beside the same awakened guardian in both games. Test the actual
+        # hit, registry and death hooks, never the force-kill or grant commands.
+        def guardians(probe):
+            return {(m["id"], item): m for m in probe["elites"] if m["id"] > 0
+                    for item in m["loot"] if item in ("LadderKey", "TeleportKey")}
+
+        pair = self.wait(lambda a, b: len(guardians(a).keys() & guardians(b).keys()) == 1,
+                         "one shared, registered rune guardian", "runeprobe")
+        mob_id, rune = next(iter(guardians(pair[0]).keys() & guardians(pair[1]).keys()))
+        mob = guardians(pair[attacker])[mob_id, rune]
+
+        def count(probe):
+            return sum(d["item"] == rune for d in probe["drops"])
+
+        require(not any(map(count, pair)), f"{rune} already on ground")
+        hit = self.call(attacker, f"realhit {mob_id} {max(9000, mob['maxLife'] * 10)}")
+        require(hit.startswith("OK life"), f"hit failed: {hit}")
+        self.wait(lambda *peers: all(count(p) == 1 and
+                  not any(m["id"] == mob_id or rune in m["loot"] for m in p["elites"])
+                  for p in peers), f"guardian gone and one {rune} on each side", "runeprobe")
 
     def revive(self, states, victim, guard=False, late=False):
         helper = 1 - victim
@@ -395,6 +546,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", nargs="?", default="inspect",
                         choices=["inspect", "smoke", "newgame", "continue", "runes", "mob", "head", "text",
+                                 "vine-host-first", "vine-client-first",
+                                 "local-input", "rune-elite-host", "rune-elite-client", "rune-elite-solo",
                                  "revive-host", "revive-client", "revive-guard-host", "revive-guard-client",
                                  "revive-late-host", "revive-late-client", "exit", "perf"])
     transport = parser.add_mutually_exclusive_group()
