@@ -142,7 +142,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static string GetModeLabel(bool isCustom)
         {
-            return isCustom ? "Custom Mode" : "Normal Mode";
+            return isCustom ? LocalText("Custom mode", "Особый режим") : LocalText("Normal mode", "Обычный режим");
         }
 
         internal static bool ResolveCurrentSaveIsCustom(TitleScreen? screen)
@@ -167,7 +167,7 @@ namespace DeadCellsMultiplayerMod
         {
             return string.Create(
                 System.Globalization.CultureInfo.InvariantCulture,
-                $"Continue ({GetModeLabel(ResolveCurrentSaveIsCustom(screen))})");
+                $"{LocalText("Continue", "Продолжить")} ({GetModeLabel(ResolveCurrentSaveIsCustom(screen))})");
         }
 
         internal static string GetStartNormalModeButtonLabel()
@@ -188,6 +188,15 @@ namespace DeadCellsMultiplayerMod
             StartHostServerOnly();
             ClearAuthoritativePendingNewGameLaunch();
             TrySendContinueLaunchPrerequisites(screen);
+
+            // The joining players load THIS save, not one of their own, so it has to reach them
+            // before the launch does. If it cannot be read there is nothing correct to launch.
+            if (!TrySendContinueWorldToClients(out var worldReason))
+            {
+                _log?.Warning("[NetMod] Continue Coop blocked on host: {Reason}", worldReason);
+                return;
+            }
+
             RememberPendingLaunch(
                 PendingLaunchAction.LoadSave,
                 ResolveCurrentSaveIsCustom(screen),
@@ -530,6 +539,15 @@ namespace DeadCellsMultiplayerMod
             if (!TryBeginContinueLaunch())
                 return;
 
+            // A joining player has no copy of the run to load: their own slot holds some other
+            // world. Either the host's world is in hand and gets loaded, or nothing is loaded.
+            if (_role == NetRole.Client && !TryBeginClientHostWorldLoad(out var worldReason))
+            {
+                _log?.Warning("[NetMod][Continue] Not resuming: {Reason}", worldReason);
+                ClearContinueLaunchGuard();
+                return;
+            }
+
             try
             {
                 ModEntry.Instance?.PrepareForContinueLaunch();
@@ -545,7 +563,13 @@ namespace DeadCellsMultiplayerMod
             {
                 _log?.Warning("[NetMod] Continue launch failed: {Message}", ex.Message);
                 ClearContinueLaunchGuard();
+                EndClientHostWorldLoad("launch failed");
             }
+
+            // The save-menu fallback is for the host only: for a joining player it would offer
+            // their own slots, which is exactly the wrong world.
+            if (_role == NetRole.Client)
+                return;
 
             try
             {
@@ -884,6 +908,12 @@ namespace DeadCellsMultiplayerMod
                 if (!CanClientAcceptContinueLaunchLocked(out var reason))
                 {
                     LogClientContinueBlockReasonLocked(reason);
+                    return false;
+                }
+
+                if (!HasCompleteHostContinueWorld())
+                {
+                    LogClientLaunchBlockLocked("the host's saved world has not arrived yet");
                     return false;
                 }
 

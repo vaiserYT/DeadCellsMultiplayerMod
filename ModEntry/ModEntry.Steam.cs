@@ -372,9 +372,7 @@ namespace DeadCellsMultiplayerMod
 
             try
             {
-                var node = LobbySession.NetRef ?? _net;
-                LobbySession.NetRef = null;
-                _net = null;
+                var node = Interlocked.Exchange(ref _net, null);
                 node?.Dispose();
             }
             catch

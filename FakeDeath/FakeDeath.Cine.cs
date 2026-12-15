@@ -399,7 +399,7 @@ namespace DeadCellsMultiplayerMod
                 DisposeRemoteDownedCine(_scratchStaleCorpseIds[i]);
         }
 
-        private void ShowReviveHintFor(int userId)
+        private void ShowReviveHintFor(int userId, bool hasCharge)
         {
             if (_remoteDownedCines.Count == 0)
                 return;
@@ -413,7 +413,7 @@ namespace DeadCellsMultiplayerMod
                 try
                 {
                     if (pair.Key == userId)
-                        cine.SetInteractionLabel(Localize(ReviveHintText));
+                        cine.SetInteractionLabel(Localize(hasCharge ? ReviveHintText : "Reviving requires a flask charge."));
                     else
                         cine.SetInteractionLabel(null);
                 }

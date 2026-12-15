@@ -198,9 +198,22 @@ public sealed partial class NetNode
         public readonly double Y;
         public readonly string Type;
         public readonly double DamageHint;
+        /// <summary>
+        /// Horizontal knockback (cells per frame, signed) the sender's own game gave the enemy for
+        /// this hit; 0 when unknown. The sender's game resolved the hit from where that player
+        /// really stands, so it is the authority on direction and strength.
+        /// </summary>
+        public readonly double KnockbackX;
+        /// <summary>
+        /// True for a "kb|" event: the sender's attack pushed the enemy outside the damage call
+        /// (shield bashes, heavy weapons...). Carries no damage; the host only applies the push.
+        /// </summary>
+        public readonly bool KnockbackOnly;
 
-        public MobHit(int userId, int mobIndex, int hp, double x, double y, string type = "", int generation = 0, double damageHint = 0.0)
+        public MobHit(int userId, int mobIndex, int hp, double x, double y, string type = "", int generation = 0, double damageHint = 0.0, double knockbackX = 0.0, bool knockbackOnly = false)
         {
+            KnockbackOnly = knockbackOnly;
+            KnockbackX = double.IsFinite(knockbackX) && System.Math.Abs(knockbackX) <= 4.0 ? knockbackX : 0.0;
             UserId = userId;
             MobIndex = mobIndex;
             Generation = generation;
@@ -240,8 +253,18 @@ public sealed partial class NetNode
         public readonly double X;
         public readonly double Y;
 
-        public MobRegistryEntry(int netId, int generation, string type, double x, double y)
+        // Optional trailing fields keep legacy protocol-28 registry rows readable.
+        public readonly int Life;
+        public readonly int MaxLife;
+        // Match ClientMobState.ReplicaLife: native scaling sometimes leaves a
+        // full-health enemy one point over its nominal max (e.g. Worm on Continue).
+        public bool HasHealth => Life > 0 && MaxLife > 0 && Life - MaxLife <= 1;
+
+        public MobRegistryEntry(int netId, int generation, string type, double x, double y,
+            int life = 0, int maxLife = 0)
         {
+            Life = life;
+            MaxLife = maxLife;
             NetId = netId;
             Generation = generation;
             Type = type ?? string.Empty;
@@ -335,8 +358,11 @@ public sealed partial class NetNode
         public readonly bool IsOnScreen;
         public readonly string LevelId;
 
-        public ExitReadyState(int userId, int doorCx, int doorCy, bool pressed, bool insideCircle, bool isOutOfGame, bool isOnScreen, string? levelId = null)
+        public readonly bool ChallengeRift;
+
+        public ExitReadyState(int userId, int doorCx, int doorCy, bool pressed, bool insideCircle, bool isOutOfGame, bool isOnScreen, string? levelId = null, bool challengeRift = false)
         {
+            ChallengeRift = challengeRift;
             UserId = userId;
             DoorCx = doorCx;
             DoorCy = doorCy;
@@ -350,6 +376,8 @@ public sealed partial class NetNode
 
     public readonly struct PlayerDownState
     {
+        public readonly long DownId;
+        public readonly int RevivedBy;
         public readonly int UserId;
         public readonly bool IsDowned;
         public readonly double X;
@@ -361,8 +389,10 @@ public sealed partial class NetNode
         public readonly bool HasHeadAnim;
         public readonly string? HeadAnim;
 
-        public PlayerDownState(int userId, bool isDowned, double x, double y, string levelId, bool hasHeadPosition = false, double headX = 0, double headY = 0, bool hasHeadAnim = false, string? headAnim = null)
+        public PlayerDownState(int userId, bool isDowned, double x, double y, string levelId, bool hasHeadPosition = false, double headX = 0, double headY = 0, bool hasHeadAnim = false, string? headAnim = null, long downId = 0, int revivedBy = 0)
         {
+            DownId = downId;
+            RevivedBy = revivedBy;
             UserId = userId;
             IsDowned = isDowned;
             X = x;
@@ -410,11 +440,13 @@ public sealed partial class NetNode
 
     public readonly struct PlayerReviveRequest
     {
+        public readonly long DownId;
         public readonly int ReviverId;
         public readonly int TargetId;
 
-        public PlayerReviveRequest(int reviverId, int targetId)
+        public PlayerReviveRequest(int reviverId, int targetId, long downId = 0)
         {
+            DownId = downId;
             ReviverId = reviverId;
             TargetId = targetId;
         }

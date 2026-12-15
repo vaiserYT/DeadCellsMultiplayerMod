@@ -40,10 +40,11 @@ namespace DeadCellsMultiplayerMod
             if (CurrentRole != NetRole.Client)
                 return;
 
+            var connection = NetRef;
             var safeReason = string.IsNullOrWhiteSpace(reason) ? "authoritative world sync failed" : reason.Trim();
             MainThreadPump.EnqueueCriticalMainThreadCoalesced("game:abort-world-desync", () =>
             {
-                if (CurrentRole != NetRole.Client)
+                if (CurrentRole != NetRole.Client || !ReferenceEquals(connection, NetRef))
                     return;
 
                 _log?.Error("[NetMod][LevelSync] Aborting client session instead of continuing a divergent world: {Reason}", safeReason);
@@ -121,10 +122,13 @@ namespace DeadCellsMultiplayerMod
                 screen.clearMenu();
 
                 UiBegin();
-                if (_menuTransport == ConnectionTransport.Steam)
-                    UiInfo(Localize("Steam lobby — invite friends, then launch when everyone is Ready."), 0x9098A8);
+                if (LocalCoop.LocalSeat.Current is { MenuHost: true } hostSeat)
+                    UiInfo(NetRef?.HasRemote == true ? LocalText("Local co-op", "Локальная игра") :
+                        GuestLoadingText(hostSeat.GuestProgress), 0x9098A8);
+                else if (_menuTransport == ConnectionTransport.Steam)
+                    UiInfo(LocalText("Steam  ·  Invite friends and ready up.", "Steam  ·  Пригласите друзей в лобби."), 0x9098A8);
                 else
-                    UiInfo(Localize("LAN lobby — waiting for players. Launch unlocks when everyone is Ready."), 0x9098A8);
+                    UiInfo(LocalText("LAN  ·  Everyone must be ready to start.", "LAN  ·  Для старта нужны все игроки."), 0x9098A8);
                 var multiplayerSaveLabel = GetMultiplayerSaveButtonLabel();
                 var continueLabel = GetContinueButtonLabel(screen);
                 var startLabel = GetStartNormalModeButtonLabel();
@@ -132,11 +136,14 @@ namespace DeadCellsMultiplayerMod
                 var continueCompatible = IsHostContinueCompatible(out var continueBlockReason);
                 var canContinue = canLaunch && continueCompatible;
                 var disabledContinueReason = canLaunch ? continueBlockReason : "Not all players ready";
-                UiButton(continueLabel, () => ContinueHostRun(screen), canContinue ? Localize("Continue the selected multiplayer save") : Localize(disabledContinueReason), canContinue);
+                UiButton(continueLabel, () => ContinueHostRun(screen), canContinue ? LocalText("Resume the selected save", "Загрузить выбранное сохранение") :
+                    !canLaunch ? LocalText("Waiting for everyone to ready up", "Ждём готовности игроков") : Localize(disabledContinueReason), canContinue);
                 UiButton(startLabel, () => StartHostRunNormalMode(screen), GetText.Instance.GetString("Launch game"), canLaunch, 0x59D5FF);
-                UiButton("Custom Mode", () => OpenHostCustomMode(screen), Localize("Configure and launch multiplayer custom mode"), canLaunch);
-                UiButton(GetReadyButtonLabel(), () => ToggleLocalReadyFromMenu(screen), Localize("Toggle your ready state"));
-                UiButton(multiplayerSaveLabel, () => OpenMultiplayerSlotMenu(screen), Localize("Choose multiplayer save slot"));
+                UiButton(LocalText("Custom mode", "Особый режим"), () => OpenHostCustomMode(screen), LocalText("Choose rules for this run", "Настроить правила забега"), canLaunch);
+                UiButton(GetReadyButtonLabel(), () => ToggleLocalReadyFromMenu(screen), ReadSessionSnapshot().LocalReady ? LocalText("Cancel ready", "Снять готовность") : LocalText("Mark yourself as ready", "Подтвердить готовность"));
+                if (LocalCoop.LocalSeat.Current is { } localSeat && (localSeat.MenuGuest || localSeat.MenuHost))
+                    UiInfo(multiplayerSaveLabel, 0x9098A8);
+                else UiButton(multiplayerSaveLabel, () => OpenMultiplayerSlotMenu(screen), Localize("Choose multiplayer save slot"));
                 if (_menuTransport == ConnectionTransport.Steam && _steamLobbyId != 0UL)
                 {
                     UiButton(
@@ -144,11 +151,12 @@ namespace DeadCellsMultiplayerMod
                         () => OpenSteamHostInviteOverlay(screen),
                         Localize("Open the Steam friends invite list"));
                 }
-                UiButton(GetText.Instance.GetString("Back"), () =>
+                UiButton(LocalText("Close lobby", "Закрыть лобби"), () =>
                 {
                     var transport = _menuTransport;
-                    StopNetworkFromMenu();
-                    SetRole(NetRole.None);
+                    bool local = LocalCoop.LocalSeat.Current?.MenuHost == true;
+                    StopNetworkFromMenu("host_back_button");
+                    if (local) { ShowLocalSetup(screen); return; }
                     _menuSelection = NetRole.None;
                     // Return to the setup screen that led here — never hide ConnectionUI after Show*.
                     if (transport == ConnectionTransport.Lan)
@@ -161,7 +169,7 @@ namespace DeadCellsMultiplayerMod
                 RemoveMenuItems(screen, "About Core Modding", GetText.Instance.GetString("Play multiplayer"));
                 _inHostStatusMenu = true;
                 _inClientWaitingMenu = false;
-                UiCommit(showLobby: true);
+                UiCommit(page: MenuPage.Host);
             }
             catch (Exception ex)
             {
@@ -202,15 +210,17 @@ namespace DeadCellsMultiplayerMod
                 screen.clearMenu();
 
                 UiBegin();
-                UiInfo(Localize("Connected — ready up and wait for the host to launch."), 0x9098A8);
-                UiInfo($"Selected mode: {GetPendingLaunchSummaryLabel(screen)}", 0xE0E0E0);
+                UiInfo(LocalText("The host starts the game once everyone is ready.", "Хост начнёт игру, когда все будут готовы."), 0x9098A8);
+                UiInfo(LocalText("Mode", "Режим") + "  ·  " + GetPendingLaunchSummaryLabel(screen), 0xE0E0E0);
                 if (_menuTransport == ConnectionTransport.Steam)
-                    UiInfo(Localize("Transport: Steam"), 0x8A93A6);
+                    UiInfo("Steam", 0x8A93A6);
                 else
-                    UiInfo(Localize("Transport: LAN"), 0x8A93A6);
-                UiButton(GetReadyButtonLabel(), () => ToggleLocalReadyFromMenu(screen), Localize("Toggle your ready state"));
+                    UiInfo(LocalCoop.LocalSeat.Current == null ? "LAN" : LocalText("Local co-op", "Локальная игра"), 0x8A93A6);
+                UiButton(GetReadyButtonLabel(), () => ToggleLocalReadyFromMenu(screen), ReadSessionSnapshot().LocalReady ? LocalText("Cancel ready", "Снять готовность") : LocalText("Mark yourself as ready", "Подтвердить готовность"));
                 var multiplayerSaveLabel = GetMultiplayerSaveButtonLabel();
-                UiButton(multiplayerSaveLabel, () => OpenMultiplayerSlotMenu(screen), Localize("Choose multiplayer save slot"));
+                if (LocalCoop.LocalSeat.Current is { } localSeat && (localSeat.MenuGuest || localSeat.MenuHost))
+                    UiInfo(multiplayerSaveLabel, 0x9098A8);
+                else UiButton(multiplayerSaveLabel, () => OpenMultiplayerSlotMenu(screen), Localize("Choose multiplayer save slot"));
                 UiButton(
                     GetText.Instance.GetString("Disconnect"),
                     () =>
@@ -228,7 +238,7 @@ namespace DeadCellsMultiplayerMod
                 RemoveMenuItems(screen, "About Core Modding", GetText.Instance.GetString("Play multiplayer"));
                 _inClientWaitingMenu = true;
                 _inHostStatusMenu = false;
-                UiCommit(showLobby: true);
+                UiCommit(page: MenuPage.Client);
             }
             catch (Exception ex)
             {
@@ -299,21 +309,21 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
-        internal static void StopNetworkFromMenu()
+        internal static void StopNetworkFromMenu([System.Runtime.CompilerServices.CallerMemberName] string reason = "")
         {
+            // The receive loop may have already won the disconnect race. A duplicate
+            // stop must not cancel the pending return to title or its save guard.
+            if (NetRef == null && _hostDisconnectCountdownActive)
+                return;
             ResetHostDisconnectCountdown();
-            try
-            {
-                ModEntry.Instance?.StopNetworkFromMenu();
-            }
-            catch { }
-            lock (Sync)
-            {
-                ResetLobbyLaunchStateLocked();
-                ResetRemoteCoopStateLocked();
-            }
+            try { ModEntry.Instance?.ReleaseNetworkSession(reason); }
+            catch (Exception ex) { _log?.Error(ex, "[CoopSession] Failed to release {Reason}", reason); }
+            EndLocalLobby();
+            ClearNetworkCaches();
+            ResetContinueWorldTransfer();
             ResetLobbyReadyState();
             ResetSteamState();
+            _inHostStatusMenu = _inClientWaitingMenu = false;
         }
 
         internal static void EditUsername(TitleScreen screen)
@@ -347,7 +357,7 @@ namespace DeadCellsMultiplayerMod
                 }
                 ConnectionUI.NotifyConnectionsChanged();
 
-                if (_menuSelection == NetRole.Host)
+                if (!_inActualRun && _menuSelection == NetRole.Host)
                 {
                     var ts = GetTitleScreen();
                     if (ts != null) ShowHostStatusMenu(ts);
@@ -356,7 +366,7 @@ namespace DeadCellsMultiplayerMod
             else if (role == NetRole.Client)
             {
                 ConnectionUI.NotifyConnectionsChanged();
-                if (_menuSelection == NetRole.Client)
+                if (!_inActualRun && _menuSelection == NetRole.Client)
                 {
                     var ts = GetTitleScreen();
                     if (ts != null) ShowClientWaitingMenu(ts);
@@ -411,7 +421,7 @@ namespace DeadCellsMultiplayerMod
             // Clear launch ACK/queued/ready state before any reconnect can reuse this NetNode.
             // This matters when one peer restarts its process while the other peer stays alive.
             try { RunLaunchCoordinator.OnRemoteDisconnected(role); } catch { }
-            try { ModEntry.Instance?.HandleNetworkDisconnectGhostCleanup(role); } catch { }
+            if (role == NetRole.Host) ModEntry.Instance?.HandleNetworkDisconnectGhostCleanup(role);
 
             if (role == NetRole.Host)
             {
@@ -425,7 +435,7 @@ namespace DeadCellsMultiplayerMod
                 }
                 _genArrived = false;
                 _seedArrived = false;
-                if (_menuSelection == NetRole.Host)
+                if (!_inActualRun && _menuSelection == NetRole.Host)
                 {
                     var ts = GetTitleScreen();
                     if (ts != null) ShowHostStatusMenu(ts);
@@ -436,10 +446,11 @@ namespace DeadCellsMultiplayerMod
                 return;
             }
 
-            bool wasInRun;
+            bool wasInRun, needsExit;
             lock (Sync)
             {
                 wasInRun = _inActualRun;
+                needsExit = NeedsRunExit();
                 ResetLobbyLaunchStateLocked();
             }
 
@@ -447,8 +458,7 @@ namespace DeadCellsMultiplayerMod
             if (wasInRun)
                 saved = TrySaveClientWorldBeforeHostAutoExit("host_disconnect");
 
-            SetRole(NetRole.None);
-            NetRef = null;
+            ModEntry.Instance?.ReleaseNetworkSession("remote_disconnect", notify: false);
             _menuSelection = NetRole.None;
             ResetSteamState();
             ClearNetworkCaches();
@@ -458,7 +468,7 @@ namespace DeadCellsMultiplayerMod
             ResetLobbyReadyState();
             _genArrived = false;
             MultiplayerUI.PushSystemMessage(Localize("Host disconnected from server."));
-            if (wasInRun)
+            if (needsExit)
                 StartHostDisconnectCountdown(savePending: !saved);
 
             MainThreadPump.EnqueueMainThreadCoalesced("ui:refresh-layout-after-disconnect", () => ConnectionUI.RefreshLayoutAfterDisconnect());
@@ -1443,9 +1453,9 @@ namespace DeadCellsMultiplayerMod
         }
 
         /// <summary>Renders the current ConnectionUI screen.</summary>
-        internal static void UiCommit(bool showLobby = false, bool hubLayout = false)
+        internal static void UiCommit(MenuPage page = MenuPage.Notice)
         {
-            ConnectionUI.CommitMenu(showLobby, hubLayout);
+            ConnectionUI.CommitMenu(page);
         }
 
         /// <summary>

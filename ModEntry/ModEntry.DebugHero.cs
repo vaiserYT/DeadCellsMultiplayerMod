@@ -14,7 +14,7 @@ namespace DeadCellsMultiplayerMod
             return hero != null &&
                    me != null &&
                    ReferenceEquals(hero, me) &&
-                   MultiplayerSettingsStorage.IsDebugSectionEnabled &&
+                   (MultiplayerSettingsStorage.IsDebugSectionEnabled || DeadCellsMultiplayerMod.Tools.TestHarness.Enabled) &&
                    MultiplayerSettingsStorage.DebugPlayerImmortal;
         }
 
@@ -32,7 +32,7 @@ namespace DeadCellsMultiplayerMod
         private void ApplyDebugHeroRuntimeOptions()
         {
             var hero = me;
-            if (hero == null || !MultiplayerSettingsStorage.IsDebugSectionEnabled)
+            if (hero == null || !(MultiplayerSettingsStorage.IsDebugSectionEnabled || DeadCellsMultiplayerMod.Tools.TestHarness.Enabled))
                 return;
 
             if (IsDebugImmortalLocalHero(hero))

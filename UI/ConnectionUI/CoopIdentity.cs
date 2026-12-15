@@ -175,80 +175,32 @@ namespace DeadCellsMultiplayerMod
             return IsHostContinueCompatible(out reason);
         }
 
+        /// <summary>
+        /// Whether the host can resume its saved co-op run with the players now in the lobby.
+        /// </summary>
+        /// <remarks>
+        /// Only the host's own save matters. Joining players used to need a save of their own
+        /// carrying the same world id - but they are never allowed to write the co-op world, so
+        /// that file could not hold the run, and "same id" only meant "was in this lobby before".
+        /// It let Continue start with every player in a different world. The host's save is now
+        /// sent to them (ContinueWorldTransfer), so they need nothing of their own and a friend
+        /// who was not there last time can join a run in progress.
+        /// </remarks>
         internal static bool IsHostContinueCompatible(out string reason)
         {
-            if (!TryGetLocalContinueReadiness(out var localCoopId, out reason))
+            if (!TryGetLocalContinueReadiness(out _, out reason))
                 return false;
-
-            var net = NetRef;
-            if (net == null || !net.IsAlive)
-            {
-                reason = ContinueReasonOk;
-                return true;
-            }
-
-            if (!net.TryGetRemoteUserSnapshots(out var snapshots))
-            {
-                reason = ContinueReasonOk;
-                return true;
-            }
-
-            try
-            {
-                if (snapshots.Count == 0)
-                {
-                    reason = ContinueReasonOk;
-                    return true;
-                }
-
-                lock (Sync)
-                {
-                    for (var i = 0; i < snapshots.Count; i++)
-                    {
-                        var remoteId = snapshots[i].Id;
-                        if (remoteId <= 0)
-                            continue;
-
-                        if (!_remoteCoopStates.TryGetValue(remoteId, out var remoteState))
-                        {
-                            reason = "Client coop id not received";
-                            return false;
-                        }
-
-                        if (!remoteState.HasContinueSave)
-                        {
-                            reason = "Client has no continue save";
-                            return false;
-                        }
-
-                        if (string.IsNullOrWhiteSpace(remoteState.CoopId))
-                        {
-                            reason = "Client has no local coop id";
-                            return false;
-                        }
-
-                        if (!string.Equals(localCoopId, remoteState.CoopId, StringComparison.Ordinal))
-                        {
-                            reason = "Coop world mismatch";
-                            return false;
-                        }
-                    }
-                }
-            }
-            finally
-            {
-                NetNode.ReleaseConsumedList(snapshots);
-            }
 
             reason = ContinueReasonOk;
             return true;
         }
 
+        /// <summary>
+        /// Whether this joining player can follow the host into a resumed run. The run comes from
+        /// the host (see IsHostContinueCompatible); nothing local is required or consulted.
+        /// </summary>
         internal static bool CanClientAcceptContinueLaunchLocked(out string reason)
         {
-            if (!TryGetLocalContinueReadiness(out var localCoopId, out reason))
-                return false;
-
             if (!_remoteCoopStates.TryGetValue(1, out var hostState))
             {
                 reason = "Host coop id not received";
@@ -258,18 +210,6 @@ namespace DeadCellsMultiplayerMod
             if (!hostState.HasContinueSave)
             {
                 reason = "Host has no continue save";
-                return false;
-            }
-
-            if (string.IsNullOrWhiteSpace(hostState.CoopId))
-            {
-                reason = "Host has no coop id";
-                return false;
-            }
-
-            if (!string.Equals(localCoopId, hostState.CoopId, StringComparison.Ordinal))
-            {
-                reason = "Coop world mismatch";
                 return false;
             }
 

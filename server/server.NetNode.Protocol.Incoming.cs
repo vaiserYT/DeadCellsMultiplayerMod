@@ -114,6 +114,18 @@ public sealed partial class NetNode
         if (_role != NetRole.Client)
             return false;
 
+        // The restart line itself is handled later, on the game thread - but the level seed and
+        // layout the host sends right after it are consumed HERE, on the receive thread. The
+        // boundary between "data of the run being abandoned" and "data of the new run" therefore
+        // has to be drawn here, in arrival order, or it lands after the very data it was meant to
+        // precede. Both transports (TCP and Steam) read through this method, so this is the one
+        // place that is correct for both. The line still goes on to the game thread as before.
+        if (line.StartsWith("RESTART|", StringComparison.Ordinal))
+        {
+            GameDataSync.DiscardLevelSyncSupersededByRestart();
+            return false;
+        }
+
         return TryHandleClientFastPathLine(line);
     }
 
@@ -233,6 +245,25 @@ public sealed partial class NetNode
             return true;
         }
 
+        if (line.StartsWith("MOBPOS|", StringComparison.OrdinalIgnoreCase))
+        {
+            // Client -> host only. The host never receives MOBMOVE, so its latest-per-mob move
+            // queue is free to carry these; MobSync decides per enemy whether to honour them.
+            if (_role == NetRole.Host)
+            {
+                var parsedPositions = ParseMobMovesPayload(line["MOBPOS|".Length..]);
+                lock (_sync)
+                {
+                    if (parsedPositions.Count > 0)
+                    {
+                        AppendLatestMobMovesLocked(parsedPositions);
+                        _hasRemote = true;
+                    }
+                }
+            }
+            return true;
+        }
+
         if (line.StartsWith("MOBHIT|", StringComparison.OrdinalIgnoreCase))
         {
             if (_role != NetRole.Host)
@@ -316,6 +347,11 @@ public sealed partial class NetNode
                                 {
                                     AddBoundedLocked(_pendingMobHits, hit, PendingMobHitLimit);
                                 }
+                            }
+                            else if (ev.StartsWith("kb|", StringComparison.Ordinal) && _role == NetRole.Host)
+                            {
+                                if (TryParseMobKnockbackEvent(ev, u.Index, u.X, u.Y, effectiveUserId, u.Type, u.Generation, out var kb))
+                                    AddBoundedLocked(_pendingMobHits, kb, PendingMobHitLimit);
                             }
                             else if (ev == "die")
                             {
@@ -524,12 +560,38 @@ public sealed partial class NetNode
             return true;
         }
 
+        if (line.StartsWith("CWORLD|", StringComparison.Ordinal))
+        {
+            // Host's saved world for a co-op Continue; only ever travels host -> client.
+            if (_role != NetRole.Client)
+                return true;
+
+            var parts = line.Split('|', 5);
+            if (parts.Length == 5 &&
+                int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out var chunkIndex) &&
+                int.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out var chunkCount))
+            {
+                lock (_sync) _hasRemote = true;
+                LobbySession.ReceiveContinueWorldChunk(parts[1], chunkIndex, chunkCount, parts[4]);
+            }
+            else
+            {
+                _log.Warning("[NetNode] Malformed CWORLD line");
+            }
+
+            return true;
+        }
+
         if (line.StartsWith("RESTART|", StringComparison.Ordinal))
         {
             var payload = line["RESTART|".Length..];
             if (int.TryParse(payload, NumberStyles.Integer, CultureInfo.InvariantCulture, out var restartSeed))
             {
                 lock (_sync) _hasRemote = true;
+
+                // The old run's pending seed/layout were already dropped when this line was READ
+                // (TryHandleFastPathLine). Doing it here, on the game thread, would be too late:
+                // the new run's seed and layout have usually arrived in between.
                 RunLaunchFlow.ReceiveHostRunRestart(restartSeed);
             }
             else
@@ -602,6 +664,52 @@ public sealed partial class NetNode
 
                 if (_role == NetRole.Host && senderId.HasValue)
                     forwardLine = BuildTaggedLine("USER", effectiveId.Value, username);
+            }
+            return true;
+        }
+
+        if (line.StartsWith("DLCMASK|", StringComparison.Ordinal))
+        {
+            // Client -> host only; never forwarded.
+            if (_role == NetRole.Host)
+            {
+                var parts = line["DLCMASK|".Length..].Split('|');
+                if (parts.Length >= 2 &&
+                    int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var claimedId) &&
+                    int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var mask))
+                {
+                    var effectiveId = forceSenderId && senderId.HasValue ? senderId.Value : claimedId;
+                    DeadCellsMultiplayerMod.AdvancedCoop.DlcMaskSync.ReceiveClientMask(effectiveId, mask);
+                }
+            }
+            return true;
+        }
+
+        if (line.StartsWith("MOBQ|", StringComparison.Ordinal))
+        {
+            // Client -> host only; never forwarded.
+            if (_role == NetRole.Host)
+            {
+                var parts = line["MOBQ|".Length..].Split('|', 3);
+                if (parts.Length == 3 &&
+                    int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var claimedId) &&
+                    int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var generation))
+                {
+                    var effectiveId = forceSenderId && senderId.HasValue ? senderId.Value : claimedId;
+                    DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.ReceiveClientMobQuery(
+                        effectiveId, generation, parts[2].TrimEnd());
+                }
+            }
+            return true;
+        }
+
+        if (line.StartsWith("DLCEFF|", StringComparison.Ordinal))
+        {
+            // Host -> clients only.
+            if (_role != NetRole.Host &&
+                int.TryParse(line["DLCEFF|".Length..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var mask))
+            {
+                DeadCellsMultiplayerMod.AdvancedCoop.DlcMaskSync.ReceiveEffectiveMask(mask);
             }
             return true;
         }
@@ -715,8 +823,28 @@ public sealed partial class NetNode
             lock (_sync) _hasRemote = true;
             // Permanent progression belongs to the host's selected save. Clients receive that
             // state for the session, but their own save never imports unlocks into the host.
-            if (_role != NetRole.Host)
-                CoopAdvancedHardening.ReceiveRuneProgress(payload);
+            if (_role == NetRole.Client)
+                CoopAdvancedHardening.ReceiveRuneProgress(this, payload);
+            return true;
+        }
+
+        if (line.StartsWith("WPNVISUAL|", StringComparison.OrdinalIgnoreCase))
+        {
+            var kindId = ClampProtocolText(line["WPNVISUAL|".Length..].Trim(), MaxIdentityFieldChars);
+            lock (_sync) _hasRemote = true;
+            if (DeadCellsMultiplayerMod.Ghost.KingWeaponSupport.MarkKindVisualOnly(kindId))
+                _log.Information("[NetNode] Weapon {Kind} is shown by animation only for this session (a peer could not run its replica)", kindId);
+            if (_role == NetRole.Host && senderId.HasValue)
+                forwardLine = "WPNVISUAL|" + SanitizeProtocolToken(kindId, 128) + "\n";
+            return true;
+        }
+
+        if (line.StartsWith("ROOMMOB|", StringComparison.Ordinal))
+        {
+            if (_role == NetRole.Client)
+                RoomMobs.Receive(line);
+            else if (senderId is > 1 && TryGetRemoteRoom(senderId.Value, out _, out var branch))
+                RoomMobs.Receive(line, branch);
             return true;
         }
 
@@ -920,6 +1048,63 @@ public sealed partial class NetNode
             return true;
         }
 
+        if (line.StartsWith("WFX|", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!WeaponFx.TryRead(line, forceSenderId ? senderId : null, out var fx) || fx.Owner == ID)
+                return true;
+            lock (_sync)
+            {
+                if (!_remotes.ContainsKey(fx.Owner)) return true;
+                if (_weaponFx.Count >= 32) _weaponFx.Dequeue();
+                _weaponFx.Enqueue((fx, Environment.TickCount64));
+            }
+            if (_role == NetRole.Host && senderId.HasValue) forwardLine = fx.Line + "\n";
+            return true;
+        }
+
+        if (line.StartsWith("KACT|", StringComparison.Ordinal) || line.StartsWith("KEND|", StringComparison.Ordinal))
+        {
+            if (!KingAction.TryRead(line, out var parsed, out var action)) return true;
+            var owner = forceSenderId ? senderId.GetValueOrDefault() : parsed;
+            if (owner <= 0 || owner == ID) return true;
+            lock (_sync)
+            {
+                var state = GetOrCreateRemoteLocked(owner);
+                state.Actions ??= new ActionTrack();
+                if (!state.Actions.Add(action, Environment.TickCount64)) return true;
+            }
+            if (_role == NetRole.Host && senderId.HasValue)
+                forwardLine = action.Line(owner) + "\n";
+            return true;
+        }
+
+        if (line.StartsWith("HPOSE|", StringComparison.Ordinal))
+        {
+            if (!HeadPose.TryRead(line, out var parsed, out var head)) return true;
+            var owner = forceSenderId ? senderId.GetValueOrDefault() : parsed;
+            if (owner <= 0 || owner == ID) return true;
+            lock (_sync)
+                if (!GetOrCreateRemoteLocked(owner).Heads.Add(head.Sequence, head)) return true;
+            if (_role == NetRole.Host && senderId.HasValue)
+                forwardLine = head.Line(owner) + "\n";
+            return true;
+        }
+
+        if (line.StartsWith("POSE|", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!HeroPose.TryRead(line, out var parsed, out var pose)) return true;
+            var owner = forceSenderId ? senderId.GetValueOrDefault() : parsed;
+            if (owner <= 0 || owner == ID) return true;
+            lock (_sync)
+            {
+                var state = GetOrCreateRemoteLocked(owner);
+                if (!state.Poses.Add(pose.Sequence, pose)) return true;
+            }
+            if (_role == NetRole.Host && senderId.HasValue)
+                forwardLine = pose.Line(owner) + "\n";
+            return true;
+        }
+
         if (line.StartsWith("ANIM|", StringComparison.OrdinalIgnoreCase))
         {
             var payload = line[(line.IndexOf('|') + 1)..];
@@ -982,16 +1167,12 @@ public sealed partial class NetNode
             var effectiveId = parsedId ?? senderId;
             if (forceSenderId)
                 effectiveId = senderId;
-            if (effectiveId.HasValue)
+            if (effectiveId.HasValue && RemoteLoadout.Valid(kind, slot, permanentId))
             {
                 lock (_sync)
                 {
                     var state = GetOrCreateRemoteLocked(effectiveId.Value);
-                    state.WeaponKind = kind;
-                    state.WeaponSlot = slot;
-                    state.WeaponPermanentId = permanentId;
-                    state.WeaponAmmo = ammo ?? int.MinValue;
-                    state.HasWeaponUpdate = true;
+                    state.Loadout.Store(new RemoteWeaponSnapshot(state.Id, kind, slot, permanentId, ammo));
                     state.HasRemote = true;
                     _hasRemote = true;
                     if (_primaryRemoteId == 0)
@@ -1308,20 +1489,45 @@ public sealed partial class NetNode
             return true;
         }
 
+        if (line.StartsWith("INTERFIX|", StringComparison.OrdinalIgnoreCase))
+        {
+            var payload = line["INTERFIX|".Length..];
+            if (TryParseInterFixturePayload(payload, senderId, forceSenderId, out var ev))
+            {
+                lock (_sync)
+                {
+                    AddBoundedLocked(_pendingInterFixtureEvents, ev, PendingInteractionLimit);
+                    _hasRemote = true;
+                }
+
+                if (_role == NetRole.Host && senderId.HasValue)
+                    forwardLine = BuildInterFixtureLine(ev);
+            }
+            return true;
+        }
+
         if (line.StartsWith("BOSSHEROTELE|", StringComparison.OrdinalIgnoreCase))
         {
-            if (_role == NetRole.Host)
-                return true;
-
             var payload = line["BOSSHEROTELE|".Length..];
             if (TryParseBossHeroTeleportPayload(payload, senderId, forceSenderId, out var ev))
             {
+                // The host used to ignore every client pull, so a client who reached the boss room
+                // first watched the intro and then stood in front of a boss that stayed asleep
+                // until the host walked in. A pull that names its trigger is safe to honour: the
+                // receiver only acts while its own copy of that trigger is still unused, so it can
+                // never restart an arena that is already live. One that does not name a trigger
+                // cannot be checked, and is still refused here.
+                if (_role == NetRole.Host && !ev.HasTrigger)
+                    return true;
+
                 lock (_sync)
                 {
                     AddBoundedLocked(_pendingBossHeroTeleports, ev, PendingInteractionLimit);
                     _hasRemote = true;
                 }
 
+                if (_role == NetRole.Host && senderId.HasValue)
+                    forwardLine = BuildBossHeroTeleportLine(ev);
             }
             return true;
         }
@@ -1377,12 +1583,19 @@ public sealed partial class NetNode
             return false;
         }
 
+        if (line.StartsWith("LEFT|", StringComparison.Ordinal))
+        {
+            if (_role == NetRole.Client)
+                HandleDepartedPlayer(line["LEFT|".Length..]);
+            return true;
+        }
+
         if (line.StartsWith("BYE", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
 
-        if (TryParsePositionLine(line, senderId, out var remoteId, out var cx, out var cy, out var dir, out var hasDir, out var positionLevelId, out var positionSequence))
+        if (TryParsePositionLine(line, senderId, out var remoteId, out var cx, out var cy, out var dir, out var hasDir, out var positionLevelId, out var positionSequence, out var positionSenderMs))
         {
             if (forceSenderId && senderId.HasValue)
                 remoteId = senderId.Value;
@@ -1403,9 +1616,16 @@ public sealed partial class NetNode
 
                 var prevX = state.X;
                 var hadRemote = state.HasRemote;
+                if (!string.IsNullOrWhiteSpace(positionLevelId) &&
+                    !string.Equals(state.LevelId, ClampProtocolText(positionLevelId, MaxIdentityFieldChars), StringComparison.Ordinal))
+                {
+                    state.Motion.Reset(); // new level: nothing to interpolate from
+                }
+                state.Motion.Add(positionSenderMs, LocalClockMs(), cx, cy);
                 state.X = cx;
                 state.Y = cy;
                 state.HasPosition = true;
+                state.LastPositionTicks = System.Diagnostics.Stopwatch.GetTimestamp();
                 if (!string.IsNullOrWhiteSpace(positionLevelId))
                     state.LevelId = ClampProtocolText(positionLevelId, MaxIdentityFieldChars);
                 if (hasDir)
@@ -1423,7 +1643,7 @@ public sealed partial class NetNode
                 forwardDir = state.Dir;
             }
             if (_role == NetRole.Host && senderId.HasValue)
-                forwardLine = BuildPosLine(remoteId, cx, cy, forwardDir, positionLevelId, positionSequence);
+                forwardLine = BuildPosLine(remoteId, cx, cy, forwardDir, positionLevelId, positionSequence, positionSenderMs);
         }
 
         return true;

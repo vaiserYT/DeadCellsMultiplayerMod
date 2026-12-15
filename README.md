@@ -10,6 +10,12 @@ English • [Русский](README_ru.md)
 The mod adds **co-op / multiplayer gameplay** via a **local or virtual network**:  
 one player hosts a server, another connects — and both players can **play through levels together in real time**.
 
+**Two players on one Windows PC** — open **Play multiplayer → Create local lobby**. Choose names, two different multiplayer slots and controls, then create the lobby. Player 2 joins automatically in the right half of the host window. [Local co-op controls (RU)](local-play/LOCAL-COOP.md)
+
+Both players need protocol 31. Each player's two weapon slots are restored when their character reappears. KingSkin follows the owner's animation frames during attacks and cutscenes.
+
+Shrine guardians share health and death, and each player picks up their own rune. A teammate who enters the room later can still collect their drop.
+
 ---
 
 ## 🎮 Features

@@ -30,9 +30,20 @@ namespace DeadCellsMultiplayerMod
             return IsRemotePlayerDowned(MultiplayerHostAssignedId);
         }
 
-        internal static void ApplyLocalDownedExitPenaltyIfNeeded()
+        internal static void PrepareDownedExit(Entity target)
         {
-            Instance?.ApplyLocalDownedExitPenaltyIfNeededCore();
+            var instance = Instance;
+            var hero = me;
+            if (instance == null || hero == null || !instance._localFakeDead)
+                return;
+
+            // The exit cinematic must be the only owner of motion during the load.
+            // Keep the down state until onLevelChanged. A refused door can then resume
+            // normal downed maintenance when the transition watchdog releases it.
+            instance.ApplyLocalDownedExitPenaltyIfNeededCore();
+            instance.StopLocalDeadCine();
+            instance.RestoreLocalHeroPhysics(hero);
+            try { hero.setPosCase(target.cx, target.cy, 0.5, 1.0); } catch { }
         }
 
         internal static bool IsRemotePlayerDowned(int userId)

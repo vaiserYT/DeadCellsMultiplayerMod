@@ -1,52 +1,28 @@
-using HaxeProxy.Runtime;
-using ModCore.Utilities;
-
 namespace DeadCellsMultiplayerMod.Core.Models;
 
-/// <summary>
-/// Represents the state of a nickname label attached to a ghost entity.
-/// </summary>
-public sealed class GhostLabelState
+public sealed class GhostLabelState(dc.h2d.Object label, string textValue, int size, dc.h3d.mat.Texture? texture = null)
 {
-    public dc.ui.Text Label { get; }
-    public string TextValue { get; set; }
-    public int TextLength { get; set; }
+    public dc.h2d.Object Label { get; } = label;
+    public string TextValue { get; } = textValue;
+    internal int Size { get; } = size;
+    internal dc.h3d.mat.Texture? Texture { get; } = texture;
+    internal double AppliedScale { get; set; }
 
-    public GhostLabelState(dc.ui.Text label, string textValue)
+    internal object? TextMetrics()
     {
-        Label = label ?? throw new ArgumentNullException(nameof(label));
-        TextValue = textValue ?? throw new ArgumentNullException(nameof(textValue));
-        TextLength = textValue.Length;
-    }
-
-    public bool IsAttached => Label.parent != null;
-
-    public void UpdateText(string newText)
-    {
-        if (string.Equals(TextValue, newText, StringComparison.Ordinal))
-            return;
-
-        try
-        {
-            Label.set_text(newText.AsHaxeString());
-            TextValue = newText;
-            TextLength = newText.Length;
-        }
-        catch
-        {
-            // Label update failed, will be cleaned up on next pass
-        }
+        if (Label is dc.ui.Text native) return Tools.TestHarness.LabelMetric(native);
+        if (Texture is not { } tex || Label.parent == null) return null;
+        var t = Label;
+        return new { x = t.x, y = t.y, w = tex.width * System.Math.Abs(t.scaleX),
+            h = tex.height * System.Math.Abs(t.scaleY), parentScale = System.Math.Abs(t.parent.matD),
+            renderedHeight = tex.height * System.Math.Abs(t.matD), face = "Segoe UI", size = Size };
     }
 
     public void Remove()
     {
-        try
-        {
-            Label.remove();
-        }
-        catch
-        {
-            // Already removed or invalid
-        }
+        try { Label.remove(); }
+        catch { /* Parent may already be gone during a level change. */ }
+        try { Texture?.dispose(); }
+        catch { /* The renderer may already have shut down. */ }
     }
 }

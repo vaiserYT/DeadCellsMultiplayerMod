@@ -132,6 +132,7 @@ public sealed partial class NetNode
             _pendingInterTreasureChestEvents.Clear();
             _pendingInterVineLadderEvents.Clear();
             _pendingInterTeleportEvents.Clear();
+            _pendingInterFixtureEvents.Clear();
             _pendingInterBreakableGroundEvents.Clear();
             _pendingBossRuneUpdateCells.Clear();
             _pendingInterPortalEvents.Clear();

@@ -26,12 +26,18 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
     {
         private const string DefaultBodySkinId = "PrisonerDefault";
         public StringMap? animationTracks;
+        private StringMap? _headTracks;
+        private dc.String? _headGroup;
+        private ArrayBytes_Int? _headBone;
 
         public Inventory? inventory;
         public HeroHead? head;
         public string? RemoteSkinId;
         public string? RemoteHeadSkinId;
         public KingWeaponsManager? kingWeaponsManager;
+        internal readonly KingActions Actions = new();
+        internal string? LastGlow;
+        internal nint GlowSprite;
         private DiveAttack? remoteDiveAttack;
         private virtual_cooldown_duration_flags_forbiddenItem_props_requiredItem_skill_? remoteDiveSkillInfos;
         private long _lastRemoteDiveStartTicks;
@@ -53,13 +59,32 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
         public GhostKing(Level lvl, int x, int y) : base(lvl, x, y)
         {
         }
+        private static long s_lastSerializedReportTicks;
+
         object IHxbitSerializable<object>.GetData()
         {
+            // Being asked for save data means something that IS saved still points at this
+            // avatar. It should never happen; when it does, say so, because the only other trace
+            // is a type name buried in the save file.
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            var last = Interlocked.Read(ref s_lastSerializedReportTicks);
+            if (last == 0 || System.Diagnostics.Stopwatch.GetElapsedTime(last, now).TotalSeconds >= 5.0)
+            {
+                Interlocked.Exchange(ref s_lastSerializedReportTicks, now);
+                Serilog.Log.Warning(
+                    "[NetMod][SaveGuard] A remote player avatar is being written into a save: a saved object still references it");
+            }
+
             return new();
         }
 
         void IHxbitSerializable<object>.SetData(object data)
         {
+            // Restored from a save: this is a husk, not a player. An entity that was saved while
+            // pointing at it (an enemy's target) points at the husk again now, so make it read as
+            // dead and untargetable. onReload still destroys it when the level owns it.
+            try { life = 0; } catch { }
+            try { _targetable = false; } catch { }
         }
 
         /// <summary>
@@ -1046,6 +1071,31 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
             base.disposeGfx();
         }
 
+        /// <summary>
+        /// KingSkin's own frame update can destroy the entity (seen in Dracula's second-form pit,
+        /// where the shell's position briefly leaves what KingSkin considers valid ground). This
+        /// shell is a network avatar, not a level object: its position is replaced by the next
+        /// snapshot, and losing it made the partner vanish and become untargetable for the rest
+        /// of the level. Level teardown and the mod's own disposal still destroy it normally.
+        /// </summary>
+        public override void destroy()
+        {
+            if (_inNativeFixedUpdate && !_networkTransitionRetired)
+            {
+                var now = System.Environment.TickCount64;
+                if (now - _lastSelfDestroyLogMs > 5000)
+                {
+                    _lastSelfDestroyLogMs = now;
+                    Serilog.Log.Information("[GhostKing] kept remote avatar alive: native update tried to destroy it at cell {Cx}:{Cy}", cx, cy);
+                }
+                return;
+            }
+            base.destroy();
+        }
+
+        private bool _inNativeFixedUpdate;
+        private long _lastSelfDestroyLogMs;
+
         public override void dispose()
         {
             PrepareForNetworkTransition();
@@ -1061,6 +1111,7 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
         internal void PrepareForNetworkTransition()
         {
             _networkTransitionRetired = true;
+            Actions.Clear();
             DisposeKingWeaponsManager();
             DisposeRemoteDiveAttack();
             remoteDiveSkillInfos = null;
@@ -1219,7 +1270,15 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
         public override void fixedUpdate()
         {
             EnsureRuntimeDependencies();
-            base.fixedUpdate();
+            _inNativeFixedUpdate = true;
+            try
+            {
+                base.fixedUpdate();
+            }
+            finally
+            {
+                _inNativeFixedUpdate = false;
+            }
             scarf?.push(0.0, Ref<bool>.Null);
         }
 
@@ -1265,7 +1324,9 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
             return y == 0.0 ? base.get_headY() : y;
         }
 
-        private ArrayBytes_Int? ResolveHeadSkeleton()
+        // Body coordinates and the particle anchor read the same track. Keep
+        // the bone, not its frame-dependent coordinates, local to this ghost.
+        internal ArrayBytes_Int? ResolveHeadSkeleton()
         {
             var tracks = animationTracks;
             var groupName = spr?.groupName;
@@ -1274,13 +1335,13 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
                 return null;
             }
 
-            var groupTracks = tracks.get(groupName) as StringMap;
-            if (groupTracks == null)
-            {
-                return null;
-            }
+            if (ReferenceEquals(_headTracks, tracks) && ReferenceEquals(_headGroup, groupName) && _headBone != null)
+                return _headBone;
 
-            return groupTracks.get("headBone".AsHaxeString()) as ArrayBytes_Int;
+            _headTracks = tracks;
+            _headGroup = groupName;
+            _headBone = (tracks.get(groupName) as StringMap)?.get("headBone".AsHaxeString()) as ArrayBytes_Int;
+            return _headBone;
         }
 
     }

@@ -54,6 +54,7 @@ namespace DeadCellsMultiplayerMod
             }
             TryDisconnectWhenReturningToMainMenu();
             StoreTitleScreen(self);
+            try { SeedBetaSavesFromStableOnce(); } catch { }
             _mainMenuButtonAdded = false;
             // Ensure a live ConnectionUI before any visibility toggle: returning mid-run
             // destroys the previous TitleScreen tree and leaves a stale Instance.root.

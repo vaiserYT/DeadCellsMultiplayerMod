@@ -29,8 +29,52 @@ namespace DeadCellsMultiplayerMod
         private bool _automaticDownedSpectateActive;
         private HlAction<Event>? _cameraSpectateWindowEventHandler;
 
+        private dc.en.Hero? _cameraFrozenForHero;
+        private long _cameraFrozenUntilTicks;
+
+        /// <summary>
+        /// A restart is about to dispose the remote ghosts and this hero. Aim the camera at the
+        /// local hero now, while every object is still valid, then leave the camera alone until a
+        /// new hero exists (bounded, in case the hero object survives the teardown).
+        /// </summary>
+        internal void FreezeCameraSpectateForWorldTeardown()
+        {
+            var tracksRemote = _spectatedRemoteCameraId > 0 || _automaticDownedSpectateActive;
+            _automaticDownedSpectateActive = false;
+            _spectatedRemoteCameraId = 0;
+            _spectatedCameraOrderIndex = 0;
+            _cameraRefollowUntilTicks = 0;
+            if (tracksRemote)
+                TrackLocalCameraTarget(immediate: true, forceTrack: true);
+
+            _cameraFrozenForHero = me;
+            _cameraFrozenUntilTicks = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5;
+        }
+
+        private bool IsCameraFrozenForWorldTeardown()
+        {
+            if (_cameraFrozenForHero == null)
+                return false;
+            if (!ReferenceEquals(me, _cameraFrozenForHero) || Stopwatch.GetTimestamp() >= _cameraFrozenUntilTicks)
+            {
+                _cameraFrozenForHero = null;
+                return false;
+            }
+            return true;
+        }
+
         private void ProcessCameraSpectateInput()
         {
+            if (IsCameraFrozenForWorldTeardown())
+            {
+                // Bookkeeping only: the downed state was cleared by the teardown, so do not let the
+                // "spectate ended" path re-aim a camera whose targets are being destroyed.
+                _automaticDownedSpectateActive = false;
+                _spectatedRemoteCameraId = 0;
+                _cameraRefollowUntilTicks = 0;
+                return;
+            }
+
             EnsureCameraSpectateTextInputHook();
             MaintainAutomaticDownedSpectate();
             EnsureSpectatedRemoteCameraStillValid();

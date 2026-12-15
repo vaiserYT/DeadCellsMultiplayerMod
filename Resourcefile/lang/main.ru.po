@@ -512,3 +512,6 @@ msgstr "Прогресс кооператива синхронизирован: 
 #: Multiplayer online sync hardening
 msgid "Level failed to synchronize with the host. Return to the menu and rejoin."
 msgstr "Не удалось синхронизировать уровень с хостом. Вернитесь в меню и подключитесь снова."
+
+msgid "Reviving requires a flask charge."
+msgstr "Для воскрешения нужен заряд фляги."

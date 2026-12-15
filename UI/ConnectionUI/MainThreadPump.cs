@@ -39,8 +39,14 @@ internal static class MainThreadPump
     private const int MainThreadQueueMaxActionsPerPump = 64;
     private const double MainThreadQueueBudgetMs = 4.0;
 
+    // Must hold everything that arrives while the game thread loads a level. The receive loops wait
+    // when it is full, and the game thread can itself be waiting for a level layout that is still
+    // unread behind that wait: with 2048 entries (about 8 s of traffic) a joiner who loaded faster
+    // than the host was dropped from the session.
+    private const int NetworkQueueCapacity = 65536;
+
     private static readonly Channel<Action> _networkMainThreadQueue = Channel.CreateBounded<Action>(
-        new BoundedChannelOptions(2048)
+        new BoundedChannelOptions(NetworkQueueCapacity)
         {
             SingleReader = true,
             SingleWriter = false,
@@ -55,6 +61,12 @@ internal static class MainThreadPump
     private const int MainThreadQueueBurstActionsPerPump = 768;
     private const int MainThreadQueueBurstBacklogThreshold = 96;
     private static long _lastMainThreadCoalescedDropLogTicks;
+
+    internal static object PendingCounts() => new
+    {
+        critical = _criticalCoalescedKeys.Count, ui = _mainThreadQueue.Count,
+        network = _networkMainThreadQueue.Reader.CanCount ? _networkMainThreadQueue.Reader.Count : -1
+    };
 
     internal static void ResetMainThreadQueuesLocked()
     {
@@ -204,7 +216,7 @@ internal static class MainThreadPump
             }
             catch (Exception ex)
             {
-                LobbySession.Log?.Warning("[NetMod] Main thread task failed: {Message}", ex.Message);
+                LobbySession.Log?.Warning(ex, "[NetMod] Main thread task failed in {Task}", action.Method.Name);
             }
         }
 
@@ -263,7 +275,7 @@ internal static class MainThreadPump
             }
             catch (Exception ex)
             {
-                LobbySession.Log?.Warning("[NetMod] Main thread task failed: {Message}", ex.Message);
+                LobbySession.Log?.Warning(ex, "[NetMod] Main thread task failed in {Task}", action.Method.Name);
             }
             finally
             {

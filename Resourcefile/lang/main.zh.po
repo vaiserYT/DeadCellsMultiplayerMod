@@ -516,3 +516,6 @@ msgstr "合作进度已同步：+{0} 项解锁"
 #: Multiplayer online sync hardening
 msgid "Level failed to synchronize with the host. Return to the menu and rejoin."
 msgstr "关卡未能与主机同步。请返回菜单并重新加入。"
+
+msgid "Reviving requires a flask charge."
+msgstr "复活队友需要一次血瓶使用次数。"

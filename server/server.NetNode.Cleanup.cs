@@ -31,6 +31,7 @@ public sealed partial class NetNode
             _pendingInterTreasureChestEvents.Clear();
             _pendingInterVineLadderEvents.Clear();
             _pendingInterTeleportEvents.Clear();
+            _pendingInterFixtureEvents.Clear();
             _pendingInterBreakableGroundEvents.Clear();
             _pendingBossRuneUpdateCells.Clear();
             _pendingInterPortalEvents.Clear();
@@ -84,6 +85,29 @@ public sealed partial class NetNode
         _pendingExitReadyStates.RemoveAll(s => s.UserId == userId);
         _pendingPlayerDownStates.RemoveAll(s => s.UserId == userId);
         _pendingPlayerReviveRequests.RemoveAll(s => s.ReviverId == userId || s.TargetId == userId);
+    }
+
+    /// <summary>
+    /// Host: tell the players who stay that somebody left. Only the host sees a connection end, so
+    /// the others kept the departed player in their world and waited for them at every exit.
+    /// </summary>
+    private void AnnounceDepartedPlayer(int userId, bool othersRemain)
+    {
+        if (othersRemain)
+            _ = SendLineSafe(string.Create(CultureInfo.InvariantCulture, $"LEFT|{userId}\n"));
+    }
+
+    private void HandleDepartedPlayer(string payload)
+    {
+        if (!int.TryParse(payload, NumberStyles.Integer, CultureInfo.InvariantCulture, out var userId) ||
+            userId <= 1 || userId == ID)
+        {
+            return;
+        }
+
+        lock (_sync)
+            RemovePendingPeerStateLocked(userId);
+        ModEntry.Instance?.RemoveDepartedPlayer(userId);
     }
 
     private static int? ResolvePayloadId(string payload, int? senderId, out string cleanedPayload)

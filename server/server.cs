@@ -42,8 +42,8 @@ public sealed partial class NetNode : IDisposable
     private readonly CSteamID _steamHostId;
     private ISteamP2PBridge? _steamBridge;
     private SteamConnect.HostLobbyResult? _steamHostStartupResult;
-    private const int SteamP2PChannelClientToHost = 0;
-    private const int SteamP2PChannelHostToClient = 1;
+    internal const int SteamP2PChannelClientToHost = 0;
+    internal const int SteamP2PChannelHostToClient = 1;
     private const uint SteamMaxPacketSizeBytes = 16u * 1024u * 1024u;
     private const int SteamMinReceiveBufferBytes = 64 * 1024;
     private int _connectedClientCount;
@@ -140,7 +140,7 @@ public sealed partial class NetNode : IDisposable
     private int _disposeState;
     private bool _disposed => Volatile.Read(ref _disposeState) != 0;
     private long _lastSteamPacketReceivedTicks;
-    private long _nextPositionSequence;
+    private long _nextPositionSequence = DeadCellsMultiplayerMod.PortableCore.SequenceClock.Start();
     private long _lastSteamKeepAliveSentTicks;
     /// <summary>
     /// Must comfortably exceed the worst realistic gap between two keep-alives on a peer that is
@@ -188,7 +188,7 @@ public sealed partial class NetNode : IDisposable
     /// </remarks>
     private readonly Dictionary<string, string> _cachedHostLevelSeedsByLevelId = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _cachedHostLevelGraphsByLevelId = new(StringComparer.Ordinal);
-    private const int MaxCachedHostLevelPayloads = 12;
+    private const int MaxCachedHostLevelPayloads = DeadCellsMultiplayerMod.PortableCore.LevelHistory.Limit;
     private string? _cachedHostHeroSkin;
     private string? _cachedHostHeroHeadSkin;
     /// <summary>

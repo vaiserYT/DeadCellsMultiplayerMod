@@ -30,36 +30,175 @@ public partial class InteractionSync
         }
     }
 
-    private void Hook_Door_open(Hook_Door.orig_open orig, Door self, int durationMs, int? finalRatio, double? _tween)
+    /// <summary>Which way each door last swung open (-1 or 1), so a replayed open matches.</summary>
+    private readonly Dictionary<Door, int> _doorLastOpenDir = new();
+
+    /// <summary>Last lock state seen per door, for detecting a local unlock on a client.</summary>
+    private readonly Dictionary<Door, bool> _doorLockedState = new();
+
+    private long _lastDoorUnlockPollTickMs;
+
+    private const int DoorUnlockPollIntervalMs = 150;
+
+    // Door.open is (openDir, durationMs, finalRatio). The first argument was long treated as a
+    // duration, so every replayed open passed 300 or 180 as the swing DIRECTION.
+    private void Hook_Door_open(Hook_Door.orig_open orig, Door self, int openDir, int? durationMs, double? finalRatio)
     {
-        orig(self, durationMs, finalRatio, _tween);
-        _openedDoors.Add(self);
-        TrySendDoorEvent(self, "open");
+        orig(self, openDir, durationMs, finalRatio);
+        try
+        {
+            var dir = openDir < 0 ? -1 : 1;
+            _openedDoors.Add(self);
+            _doorLastOpenDir[self] = dir;
+            TrySendDoorEvent(self, dir < 0 ? "open:-1" : "open:1");
+        }
+        catch (Exception ex)
+        {
+            DeadCellsMultiplayerMod.Tools.HookGuard.Report("Door.open", ex);
+        }
     }
 
     private void Hook_Door_close(Hook_Door.orig_close orig, Door self, Ref<int> delayMs)
     {
         orig(self, delayMs);
-        _openedDoors.Remove(self);
-        TrySendDoorEvent(self, "close");
+        try
+        {
+            _openedDoors.Remove(self);
+            TrySendDoorEvent(self, "close");
+        }
+        catch (Exception ex)
+        {
+            DeadCellsMultiplayerMod.Tools.HookGuard.Report("Door.close", ex);
+        }
     }
 
     private void Hook_Door_onDamage(Hook_Door.orig_onDamage orig, Door self, AttackData a)
     {
         orig(self, a);
-        TrySendDoorEvent(self, "damage");
+        try
+        {
+            TrySendDoorEvent(self, "damage");
+        }
+        catch (Exception ex)
+        {
+            DeadCellsMultiplayerMod.Tools.HookGuard.Report("Door.onDamage", ex);
+        }
     }
 
     private void Hook_Door_onDie(Hook_Door.orig_onDie orig, Door self)
     {
         orig(self);
-        _openedDoors.Remove(self);
-        TrySendDoorEvent(self, "die");
+        try
+        {
+            _openedDoors.Remove(self);
+            TrySendDoorEvent(self, "die");
+        }
+        catch (Exception ex)
+        {
+            DeadCellsMultiplayerMod.Tools.HookGuard.Report("Door.onDie", ex);
+        }
     }
+
+    /// <summary>Splits "open:-1" / "state_open:1" into the action name and its swing direction.</summary>
+    private static string SplitDoorAction(string action, out int dir)
+    {
+        dir = 0;
+        if (string.IsNullOrEmpty(action))
+            return string.Empty;
+
+        var separator = action.IndexOf(':');
+        if (separator < 0)
+            return action;
+
+        if (int.TryParse(
+                action.AsSpan(separator + 1),
+                System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out var parsed))
+        {
+            dir = parsed < 0 ? -1 : (parsed > 0 ? 1 : 0);
+        }
+
+        return action[..separator];
+    }
+
+    private int ResolveDoorOpenDir(Door door, int requestedDir)
+    {
+        if (requestedDir != 0)
+            return requestedDir;
+        return _doorLastOpenDir.TryGetValue(door, out var known) && known != 0 ? known : 1;
+    }
+
+    private void SetDoorLocked(Door door, bool locked)
+    {
+        try
+        {
+            if (door.locked != locked)
+                door.locked = locked;
+        }
+        catch
+        {
+        }
+
+        // Remember what was just applied so the local-unlock poll does not report it back.
+        _doorLockedState[door] = locked;
+    }
+
+    /// <summary>
+    /// Client: notice a door this player just unlocked and tell the host.
+    /// </summary>
+    /// <remarks>
+    /// A key belongs to one player's inventory, so only that player's game can unlock the door -
+    /// and the unlock itself was never sent. The door then opened locally, the open was rejected
+    /// on the other machine because the door was still locked there, and the player without the
+    /// key was shut out for good. Lock state is polled rather than hooked because several
+    /// unrelated vanilla paths clear it (keys, cards, scripted doors). Boss doors are excluded:
+    /// their lock is the fight's seal, and the host's own fight decides when it lifts.
+    /// </remarks>
+    private void PollLocalDoorUnlocks(Level? level, NetNode net)
+    {
+        if (level == null || net.IsHost || _applyingRemoteDoorEvents)
+            return;
+
+        var now = System.Environment.TickCount64;
+        if (now - _lastDoorUnlockPollTickMs < DoorUnlockPollIntervalMs)
+            return;
+        _lastDoorUnlockPollTickMs = now;
+
+        var doors = GetInteractionCache(level).Doors;
+        for (var i = 0; i < doors.Count; i++)
+        {
+            var door = doors[i];
+            if (door == null)
+                continue;
+
+            var locked = SafeRead(() => door.locked, false);
+            if (!_doorLockedState.TryGetValue(door, out var wasLocked))
+            {
+                _doorLockedState[door] = locked;
+                continue;
+            }
+
+            _doorLockedState[door] = locked;
+            if (wasLocked && !locked && door is not dc.en.inter.door.BossDoor)
+                TrySendDoorEvent(door, "unlock");
+        }
+    }
+
+    /// <summary>
+    /// The gates of the rooms between biomes answer to one player: the Collector lets a player
+    /// through who has spent their cells, the mutation keeper one who has picked a mutation. Each
+    /// game already decides that for its own hero, so sharing the gate could only shut it in
+    /// front of a player who had done their part.
+    /// </summary>
+    private static bool IsPerPlayerGate(Door door) => door is dc.en.inter.door.TriggeredDoor gate && IsTransitionRoom(gate);
+
+    private static bool IsTransitionRoom(Entity entity) =>
+        SafeRead(() => entity._level.map.id.ToString(), string.Empty).StartsWith("T_", StringComparison.Ordinal);
 
     private void TrySendDoorEvent(Door self, string action)
     {
-        if (_applyingRemoteDoorEvents)
+        if (_applyingRemoteDoorEvents || IsPerPlayerGate(self))
             return;
         var net = LobbySession.NetRef;
         if (!IsNetReadyForSend(net))
@@ -183,10 +322,7 @@ public partial class InteractionSync
 
         var now = System.Environment.TickCount64;
 
-        // Polling every door's native state costs several cached-reflection reads + boxed numeric
-        // conversions per door per frame. Door transitions are seconds-long animations; a 100ms
-        // poll is indistinguishable to the receiving client while cutting this to ~10% of the
-        // per-frame cost. The 2s heartbeat below still guarantees convergence after packet loss.
+        // Limit native door reads while keeping the periodic state heartbeat.
         if (now - _lastDoorPollTickMs < DoorStatePollIntervalMs)
             return;
         _lastDoorPollTickMs = now;
@@ -199,10 +335,15 @@ public partial class InteractionSync
             if (door == null)
                 continue;
 
+            if (IsPerPlayerGate(door))
+                continue;
+
             var state = GetAuthoritativeDoorState(door);
             var changed = !_lastAuthoritativeDoorState.TryGetValue(door, out var previous) ||
                           !string.Equals(previous, state, StringComparison.Ordinal);
-            var activeHeartbeat = state != "state_closed" &&
+            // Closed doors (locked or not) are the resting state and need no repeat; an open or
+            // broken door is re-asserted so a peer that missed the change still converges.
+            var activeHeartbeat = !state.StartsWith("state_closed", StringComparison.Ordinal) &&
                                   (!_lastDoorStateSentTickMs.TryGetValue(door, out var lastSent) ||
                                    now - lastSent >= DoorStateHeartbeatMs);
             if (!changed && !activeHeartbeat)
@@ -218,26 +359,44 @@ public partial class InteractionSync
     private const int DoorStatePollIntervalMs = 100;
     private long _lastDoorPollTickMs;
 
+    /// <summary>
+    /// The host's door state as the client should mirror it, including whether it is locked.
+    /// </summary>
+    /// <remarks>
+    /// Read from the door's real members. The previous version probed for "opened"/"ratio" style
+    /// names that do not exist on this game's Door, so it always fell through to the open-hook
+    /// cache, and it reported a locked door simply as closed - which told the client nothing
+    /// when a key door or a boss-arena seal came UNLOCKED.
+    /// </remarks>
     private string GetAuthoritativeDoorState(Door door)
     {
         if (IsDoorBroken(door))
             return "state_broken";
 
-        // A locked door is script-controlled (boss arena seals). Never advertise it as open:
-        // the stale _openedDoors entry from walking through it earlier otherwise made the 2s
-        // heartbeat force the client's sealed door back open for the whole fight.
-        if (TryReadBooleanMember(door, LockedMemberNames))
-            return "state_closed";
+        var triggered = door is dc.en.inter.door.TriggeredDoor && door is not dc.en.inter.door.BossDoor;
+        var locked = SafeRead(() => door.locked, false);
+        var closed = SafeRead(() => door._closed, true);
+        return PortableCore.InteractionState.DoorState(locked, closed, triggered,
+            closed || (locked && !triggered) ? 0 : ResolveDoorOpenDir(door, 0));
+    }
 
-        if (TryReadBooleanMember(door, OpenedMemberNames))
-            return "state_open";
+    /// <summary>
+    /// Whether a client copies the lock the host reports for this door.
+    /// </summary>
+    /// <remarks>
+    /// Ordinary doors: always. A boss arena door is different - each game seals its own arena when
+    /// its own copy of the fight starts, so the host's seal is never copied (a player still outside
+    /// when the host's fight began would be shut out for good), and the local seal is never lifted
+    /// while the boss is alive. Only the seal lifting after the fight is copied, so a won fight
+    /// opens for everyone.
+    /// </remarks>
+    private static bool MayMirrorHostDoorLock(Door door, bool hostLocked)
+    {
+        if (door is not dc.en.inter.door.BossDoor)
+            return true;
 
-        var ratio = TryReadNumericMember(door, RatioMemberNames);
-        if (ratio.HasValue)
-            return ratio.Value > 0.45 ? "state_open" : "state_closed";
-
-        // Only when no native state is readable at all, fall back to the open-hook cache.
-        return _openedDoors.Contains(door) ? "state_open" : "state_closed";
+        return !hostLocked &&
+               !DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.HasLivingTrackedBoss();
     }
 
     private bool ShouldRejectRemoteDoorOpen(Door door)
@@ -274,8 +433,6 @@ public partial class InteractionSync
     // Passed to params helpers as pre-built arrays so the per-frame door broadcast does not
     // allocate a fresh params String[] per door per frame.
     private static readonly string[] LockedMemberNames = { "locked", "isLocked" };
-    private static readonly string[] OpenedMemberNames = { "opened", "isOpen", "open" };
-    private static readonly string[] RatioMemberNames = { "ratio", "openRatio", "openingRatio", "curRatio" };
 
     private static DoorMemberResolution ResolveDoorMember(System.Type type, string name)
     {
@@ -302,32 +459,6 @@ public partial class InteractionSync
         return resolution;
     }
 
-    private static double? TryReadNumericMember(object instance, params string[] names)
-    {
-        if (instance == null)
-            return null;
-
-        var type = instance.GetType();
-        foreach (var name in names)
-        {
-            try
-            {
-                var member = ResolveDoorMember(type, name);
-                if (member.Property?.GetValue(instance) is { } pv)
-                    return Convert.ToDouble(pv, System.Globalization.CultureInfo.InvariantCulture);
-
-                if (member.Field?.GetValue(instance) is { } fv)
-                    return Convert.ToDouble(fv, System.Globalization.CultureInfo.InvariantCulture);
-            }
-            catch
-            {
-                // Ignore optional/generated members that cannot be read in this game build.
-            }
-        }
-
-        return null;
-    }
-
     private void ApplyRemoteDoorEvents(List<InterDoorEvent> events)
     {
         var level = ModEntry.me?._level;
@@ -337,7 +468,9 @@ public partial class InteractionSync
         _applyingRemoteDoorEvents = true;
         try
         {
-            var localId = LobbySession.NetRef?.id ?? 0;
+            var net = LobbySession.NetRef;
+            var localId = net?.id ?? 0;
+            var localIsHost = net?.IsHost == true;
             foreach (var ev in events)
             {
                 if (ev.UserId == localId)
@@ -346,20 +479,27 @@ public partial class InteractionSync
                     continue;
 
                 var door = FindDoorByPos(level, ev.X, ev.Y);
-                if (door == null)
+                if (door == null || IsPerPlayerGate(door))
                     continue;
+
+                // "state_*" is the host describing its own door. A client mirrors it outright,
+                // lock included; anything else is a peer's one-off action and stays subject to the
+                // local door's own rules.
+                var fromHost = !localIsHost && ev.UserId == HostUserId;
+                var action = SplitDoorAction(ev.Action, out var requestedDir);
+                var broken = SafeRead(() => door.broken, false);
 
                 try
                 {
-                    switch (ev.Action)
+                    switch (action)
                     {
                         case "open":
                             if (ShouldRejectRemoteDoorOpen(door))
                                 break;
-                            door.open(300, null, null);
+                            door.open(ResolveDoorOpenDir(door, requestedDir), 300, null);
                             break;
                         case "close":
-                            if (SafeRead(() => door.broken, false))
+                            if (broken)
                                 break;
                             _openedDoors.Remove(door);
                             try
@@ -372,6 +512,12 @@ public partial class InteractionSync
                                 _log.Warning(ex, "[InteractionSync] close failed (door may be broken)");
                             }
                             break;
+                        case "unlock":
+                            // A peer used its key. The seal on a boss arena is not a key lock and
+                            // is never lifted this way.
+                            if (!broken && door is not dc.en.inter.door.BossDoor)
+                                SetDoorLocked(door, false);
+                            break;
                         case "damage":
                             if (ev.Broken)
                                 ApplyDoorDie(door);
@@ -380,17 +526,39 @@ public partial class InteractionSync
                         case "state_broken":
                             ApplyDoorDie(door);
                             break;
+                        case "state_open_locked":
+                            // Only the host can assert a raised plate gate. Leave
+                            // its native manual lock and auto-close flags intact.
+                            if (!fromHost || broken || door is not dc.en.inter.door.TriggeredDoor ||
+                                door is dc.en.inter.door.BossDoor) break;
+                            if (SafeRead(() => door._closed, true))
+                                door.open(ResolveDoorOpenDir(door, requestedDir), 180, null);
+                            break;
                         case "state_open":
-                            if (!SafeRead(() => door.broken, false) && !ShouldRejectRemoteDoorOpen(door))
-                            {
-                                door.open(180, null, null);
-                                _openedDoors.Add(door);
-                            }
+                            if (broken)
+                                break;
+                            if (fromHost && MayMirrorHostDoorLock(door, false))
+                                SetDoorLocked(door, false);
+                            else if (ShouldRejectRemoteDoorOpen(door))
+                                break;
+
+                            // Only swing a door that is actually shut; re-opening an open door on
+                            // every heartbeat replayed its animation and sound every two seconds.
+                            if (SafeRead(() => door._closed, true))
+                                door.open(ResolveDoorOpenDir(door, requestedDir), 180, null);
+                            _openedDoors.Add(door);
                             break;
                         case "state_closed":
-                            if (!SafeRead(() => door.broken, false))
+                        case "state_closed_locked":
+                            if (broken)
+                                break;
+                            var hostLocked = action == "state_closed_locked";
+                            if (fromHost && MayMirrorHostDoorLock(door, hostLocked))
+                                SetDoorLocked(door, hostLocked);
+
+                            _openedDoors.Remove(door);
+                            if (!SafeRead(() => door._closed, false))
                             {
-                                _openedDoors.Remove(door);
                                 int stateDelayMs = 0;
                                 door.close(Ref<int>.From(ref stateDelayMs));
                             }

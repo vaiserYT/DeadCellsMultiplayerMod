@@ -13,15 +13,16 @@ public static class BossStateSync
     private const string PhasePrefix = "bp:";
     private const string ActionPrefix = "ba:";
     private const string EmergedPrefix = "bemg:";
+    // The player the host's boss is after, as a co-op user id. Bosses chain skills, so waiting
+    // for the next attack event left the client's copy aiming at the old player for seconds.
+    private const string TargetPrefix = "bt:";
     // NOTE: there are deliberately no "bproj:" / "btent:" / "barena:" payload fields.
     //
-    // Boss-owned entities — Conjunctivius' tentacles, Death's scythe, spawner projectiles and the
-    // arena objects a fight creates — are NOT special-cased here. They are ordinary Mobs in
-    // dc.en.mob.*, so IsSyncMobByType already admits them to the normal authoritative registry and
-    // they inherit the full pipeline: a host-assigned sync id, MOBREG (re-armed for runtime spawns
-    // by QueueInitialMobSync), authoritative HP, authoritative death with tombstone resends, and
-    // ScanHostBossPartDespawns for parts that vanish without dying. Duplicating that state into the
-    // boss payload would create a second, competing description of the same entities.
+    // Boss-owned Mob subclasses use the normal authoritative mob registry. This does NOT
+    // cover all boss actors: the installed API exposes TimeKeeperSword, DeathChain, DookuHead,
+    // Bullet subclasses and various arena objects as plain Entity descendants. They need
+    // their own replication/reconstruction adapters; phase/action snapshots alone do not
+    // guarantee their existence or matching behaviour. See Tools/Audit-GameSync.ps1.
     //
     // This file therefore carries only state that belongs to the boss ENTITY ITSELF and has no
     // entity of its own: phase, action and emergence.
@@ -29,6 +30,26 @@ public static class BossStateSync
     // client can rebind the boss by identity across native phase/proxy rebuilds and sync-id churn
     // instead of guessing by proximity. Absent (id <= 0) => pre-Phase-2 behaviour.
     private const string EntityIdPrefix = "bid:";
+
+    /// <summary>Test harness: the boss state this file syncs, as the local game sees it.</summary>
+    internal static string DescribeForDiagnostics(Mob mob)
+    {
+        static string Opt(int? v) => v.HasValue ? v.Value.ToString(CultureInfo.InvariantCulture) : "-";
+        int? phase = null, action = null;
+        try
+        {
+            if (mob is AmazonBase amazon) phase = amazon.manager?.phase;
+            else if (mob is GardenerBoss g) phase = g.phase;
+            else if (mob is Collector c) phase = c.phase;
+            else phase = GetBossPhase(mob);
+        }
+        catch
+        {
+        }
+        try { action = GetBossActionIndex(mob); } catch { }
+        var extra = mob is Giant giant ? $" giant={(int)GiantArenaSync.Read(giant)}" : "";
+        return $"phase={Opt(phase)} action={Opt(action)}" + extra;
+    }
 
     public static string AppendBossState(string basePayload, Mob mob, int bossEntityId = 0)
     {
@@ -46,6 +67,10 @@ public static class BossStateSync
         // authoritative boss after a native phase/proxy rebuild without guessing from coordinates
         // or requiring the client's (potentially stale) HP to match the host first.
         parts.Add(BossMarker);
+        if (BossFinaleSync.IsPlaying(mob)) parts.Add("bf:1");
+
+        var hostTargetUserId = DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.GetHostTargetUserIdForBossState(mob);
+        parts.Add(TargetPrefix + hostTargetUserId.ToString(CultureInfo.InvariantCulture));
 
         if (bossEntityId > 0)
             parts.Add(EntityIdPrefix + bossEntityId.ToString(CultureInfo.InvariantCulture));
@@ -127,6 +152,11 @@ public static class BossStateSync
         // Boss-specific arena state that has no entity of its own (Conjunctivius vulnerability and
         // arena platforms). Appended last so it never interferes with the generic fields above.
         BeholderArenaSync.AppendState(parts, mob);
+        if (mob is Giant giant)
+        {
+            parts.Add("gi:" + ((int)GiantArenaSync.Read(giant)).ToString(CultureInfo.InvariantCulture));
+            parts.Add($"gc:{giant.leftSuperCharges}{giant.rightSuperCharges}");
+        }
 
         return parts.Count == 0 ? (basePayload ?? string.Empty) : string.Join(".", parts);
     }
@@ -192,6 +222,7 @@ public static class BossStateSync
         bool? emergedVal = null;
         bool? vulnerableVal = null;
         bool? platformsVal = null;
+        int? targetVal = null;
 
         var parts = payload.Split('.', StringSplitOptions.RemoveEmptyEntries);
         foreach (var token in parts)
@@ -212,6 +243,11 @@ public static class BossStateSync
                 if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var p))
                     platformsVal = p != 0;
             }
+            else if (t.StartsWith(TargetPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                if (int.TryParse(t[TargetPrefix.Length..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var u))
+                    targetVal = u;
+            }
             else if (t.StartsWith(EmergedPrefix, StringComparison.OrdinalIgnoreCase))
             {
                 var s = t[EmergedPrefix.Length..].Trim();
@@ -231,6 +267,9 @@ public static class BossStateSync
                     actionVal = a;
             }
         }
+
+        if (targetVal.HasValue)
+            DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.ApplyHostPlayerTargetUserId(mob, targetVal.Value);
 
         if (mob is GardenerBoss gardener)
         {
@@ -307,6 +346,23 @@ public static class BossStateSync
                         catch { aliveForInterrupt = false; }
                         if (!isFirstObservation && aliveForInterrupt)
                             BossReflection.TryInterruptMobSkills(mob);
+
+                        // Bosses whose phase IS Boss.bossLevel (Time Keeper and others) cannot be
+                        // written (see BossPhaseWriteMemberNames), and vanilla only levels up from
+                        // damage - which a replica never takes, its HP is copied from the host. So
+                        // the client's Time Keeper stayed in phase 1 (measured: host phase=2,
+                        // client phase=1 for the rest of the fight). Run vanilla's own level-up once
+                        // per observed change: the HP-threshold check first (client HP mirrors the
+                        // host's), the transition itself if that did not fire.
+                        if (!isFirstObservation && aliveForInterrupt && mob is dc.en.mob.Boss levelBoss &&
+                            levelBoss.bossLevel < phaseVal.Value)
+                        {
+                            levelBoss.checkForLevelUp();
+                            if (levelBoss.bossLevel < phaseVal.Value)
+                                levelBoss.prepareLevelUp();
+                            BossSyncDiag.Trace("boss level-up replayed host={Host} local={Local} type={Type}",
+                                phaseVal.Value, levelBoss.bossLevel, mob.GetType().Name);
+                        }
                         BossSyncDiag.Trace("generic boss phase applied phase={Phase} type={Type}", phaseVal.Value, mob.GetType().Name);
                     }
                 }
@@ -353,9 +409,8 @@ public static class BossStateSync
         // because it is keyed on the concrete Beholder type and is a no-op for anything else.
         BeholderArenaSync.ApplyState(mob, vulnerableVal, platformsVal);
 
-        // Boss-owned entities (tentacles, projectiles, arena parts) are intentionally not applied
-        // here — see the note on the payload prefixes above: they are synchronized as ordinary
-        // authoritative registry mobs, not as fields of the boss payload.
+        // Mob-derived helpers are handled by the mob registry. Non-Mob projectiles/arena actors
+        // remain a separate adapter requirement; do not mistake this payload for full coverage.
     }
 
     private static int? TryGetBossActionIndex(BossAction? action)
@@ -519,8 +574,9 @@ public static class BossStateSync
         if (mob == null)
             return;
 
-        var action = TryGetBossActionMember(mob);
-        if (action != null)
-            BossReflection.TryWriteMember(action, "Index", actionIndex);
+        foreach (var name in BossActionMemberNames)
+        {
+            if (BossReflection.TryWriteEnumIndex(mob, name, actionIndex)) return;
+        }
     }
 }

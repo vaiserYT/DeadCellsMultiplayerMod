@@ -1,5 +1,6 @@
 ﻿using System;
 using dc;
+using DeadCellsMultiplayerMod.Ghost.Rendering;
 using dc.h2d;
 using dc.haxe.ds;
 using dc.hl.types;
@@ -28,15 +29,12 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private const string DefaultLobbySkin = "PrisonerDefault";
         private const string DefaultLobbyHead = "BaseFlame";
 
-        /// <summary>Log each head's detail once per session so lobby rebuilds don't spam the log.</summary>
-        private static readonly System.Collections.Generic.HashSet<string> _loggedHeadIds = new();
         private static readonly System.Collections.Generic.HashSet<string> _loggedHeadBone = new();
 
         /// <summary>Four lobby beheaded seats under / beside the lobby code card.</summary>
         private dc.h2d.Object? _lobbyBeheadedRoot;
         private MainPageLightingInitializer? _lobbyLighting;
         private readonly List<string> _lobbyBeheadedSkinIds = new();
-        private readonly List<string> _lobbyBeheadedHeadIds = new();
         private readonly List<dc.h2d.Object> _lobbyHeadSprites = new();
         private readonly List<bool> _lobbyBeheadedSilhouette = new();
         private readonly List<int> _lobbyBodyLastAnimCursor = new();
@@ -47,6 +45,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 
         private void ClearLobbyBeheadedSprites()
         {
+            RemoveNames(connectionLabels);
             for (int i = 0; i < this.sprites.Count; i++)
             {
                 try { this.sprites[i]?.remove(); } catch { }
@@ -60,7 +59,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             try { this._lobbyBeheadedRoot?.remove(); } catch { }
             this._lobbyBeheadedRoot = null;
             this._lobbyBeheadedSkinIds.Clear();
-            this._lobbyBeheadedHeadIds.Clear();
             for (int i = 0; i < this._lobbyHeadSprites.Count; i++)
             {
                 try { this._lobbyHeadSprites[i]?.remove(); } catch { }
@@ -87,7 +85,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             List<_ConnectionUI.LobbyPlayerSlot> slots,
             double panelW,
             double uiScale,
-            double textUi,
             double screenPad)
         {
             ClearLobbyBeheadedSprites();
@@ -107,13 +104,24 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             const double boxPadX = 20.0;
             const double boxPadY = 28.0;
             // Whole row on screen (negative = left).
-            const double rootXNudge = -5.0;
+            double fullScale = uiScale;
             // Plate vs beheaded — tune so the art sits in the middle of the box.
             // Negative X = box left; negative Y = box up.
             const double boxOffsetX = 5.0;
             const double boxOffsetY = -95.0;
             const double headOffsetY = -48.0;
 
+            int slotCount = System.Math.Max(slots.Count, _ConnectionUI.LobbySlotCount);
+            if (LocalCoop.LocalSeat.Current != null && !slots.Skip(2).Any(s => s.Occupied)) slotCount = 2;
+            // On narrower aspect ratios the four seats are wider than the lobby code card.
+            // Keep the left menu clear, fitting the sprites before fitting individual nicks.
+            double rowUnits = (approxTileWidth * beheadedScale + 2 * boxPadX) * slotCount
+                + gapBetweenBeheaded * (slotCount - 1);
+            double space = this._layoutW - (SideContentWidth + 84) * uiScale;
+            if (this._keepLobbyVisible && space > 0 && space < rowUnits * uiScale)
+            {
+                uiScale = space / rowUnits;
+            }
             double scale = beheadedScale * uiScale;
             double bodyW = approxTileWidth * scale;
             double bodyH = approxTileHeight * scale;
@@ -128,15 +136,14 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             this._lobbyBeheadedRoot = new dc.h2d.Object(null);
             this._panelRoot.addChild(this._lobbyBeheadedRoot);
 
-            int slotCount = System.Math.Max(slots.Count, _ConnectionUI.LobbySlotCount);
             double rowW = step * slotCount - gapBetweenBeheaded * uiScale;
-            this._lobbyBeheadedRoot.x = this._layoutW - System.Math.Max(panelW, rowW) - screenPad + rootXNudge;
-
-            double belowCode = this._lobbyPanelHeight > 0
-                ? this._lobbyPanelHeight + 12.0 * uiScale
-                : 72.0 * uiScale;
-            // Near the top, but not flush against the window edge.
-            this._lobbyBeheadedRoot.y = screenPad * 0.85 + belowCode;
+            double left = _keepLobbyVisible ? (SideContentWidth + 56) * fullScale : screenPad;
+            _lobbyBeheadedRoot.x = left + (_layoutW - left - screenPad - rowW) / 2 - plateDX;
+            double top = screenPad + _lobbyPanelHeight;
+            _lobbyBeheadedRoot.y = top + (_layoutH-screenPad-top-slotH-76*uiScale)/2 - plateDY;
+            int joined = slots.Count(slot => slot.Occupied && !slot.IsConnecting);
+            MenuLine(connectionLabels, _lobbyBeheadedRoot, T("Players", "Игроки") + $"   {joined} / {slotCount}",
+                Gold, 28*uiScale, plateDX, plateDY-58*uiScale, rowW, 42*uiScale, true);
 
             for (int i = 0; i < slotCount; i++)
             {
@@ -150,17 +157,16 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 double plateY = plateDY;
 
                 var plate = new Graphics(this._lobbyBeheadedRoot);
-                UiChrome.DrawRaisedPlate(
-                    plate,
-                    plateX,
-                    plateY,
-                    slotW,
-                    slotH,
-                    FieldCornerRadius * uiScale,
-                    occupied && slot.IsHost ? 0x3A5A7E : PanelInnerEdge,
-                    occupied ? PanelInner : 0x1A2233,
-                    occupied && slot.IsHost ? 0x4A6A8E : PanelInnerTop,
-                    enabled: true);
+                int tint = !occupied ? PanelInnerEdge : slot.IsHost ? Gold : slot.IsYou ? AccentColor : Lilac;
+                Frame(plate, plateX, plateY, slotW, slotH, uiScale, tint);
+                Rect(plate, plateX+3*uiScale, plateY+3*uiScale, slotW-6*uiScale, slotH-6*uiScale, tint, occupied ? .07 : .025);
+                string role = slot.IsHost ? T("Host", "Хост") : T("Player ", "Игрок ") + (i+1);
+                if (slot.IsYou) role += T(" · You", " · Вы");
+                MenuLine(connectionLabels, _lobbyBeheadedRoot, occupied ? role : T("Open", "Свободно"),
+                    occupied ? tint : HelpColor, 20*uiScale, plateX+4*uiScale, plateY+8*uiScale, slotW-8*uiScale, 27*uiScale, true);
+                if (occupied)
+                    MenuLine(connectionLabels, _lobbyBeheadedRoot, slot.Ready ? T("Ready", "Готов") : T("Not ready", "Не готов"),
+                        slot.Ready ? AccentColor : HelpColor, 19*uiScale, plateX+4*uiScale, plateY+slotH-36*uiScale, slotW-8*uiScale, 26*uiScale, true);
 
                 try
                 {
@@ -182,15 +188,14 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                             ApplyLobbyBeheadedSilhouette(spr);
                         this.sprites.Add(spr);
                         this._lobbyBeheadedSkinIds.Add(skinId);
-                        this._lobbyBeheadedHeadIds.Add(headId);
                         this._lobbyBeheadedSilhouette.Add(!occupied);
                         this._lobbyBodyLastAnimCursor.Add(-1);
 
-                        var head = CreateLobbyHead(headId, scale);
+                        var head = occupied ? LobbyHeadFx.Create(headId, spr, scale) : new dc.h2d.Object(null);
                         if (head != null)
                         {
                             this._lobbyBeheadedRoot.addChild(head);
-                            PositionLobbyHeadOnBone(head, spr, skinId, headOffsetY * uiScale, headId);
+                            PositionLobbyHeadOnBone(head, spr, skinId, headOffsetY * uiScale);
                             if (!occupied)
                                 ApplyLobbyBeheadedSilhouette(head);
                             this._lobbyHeadSprites.Add(head);
@@ -209,27 +214,13 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                     continue;
                 }
 
-                var nickText = Assets.Class.makeText(
-                    nick.AsHaxeString(),
-                    Tools.MultiColor.ColorFromHex(slot.IsConnecting ? "#9098a8" : "#e8eef7"),
-                    false,
-                    this._lobbyBeheadedRoot);
-                double nickScale = 0.42 * textUi;
-                nickText.customScale = nickScale;
-                nickText.onResize();
-                nickText.textColor = slot.IsConnecting ? HelpColor : (slot.IsYou ? 0xE8EEF7 : TextColor);
-                try
-                {
-                    double textW = nickText.textWidth;
-                    nickText.x = plateX + (slotW - textW) * 0.5;
-                }
-                catch
-                {
-                    nickText.x = plateX + 4.0 * uiScale;
-                }
-                // Nick follows the box, not the geometric slot.
-                nickText.y = plateY + slotH + nickGap * uiScale;
-                this.connectionLabels.Add(nickText);
+                double width = slotW - 4 * uiScale;
+                int size = UiScale.NicknamePixels(uiScale);
+                var name = NicknameFont.Create(_lobbyBeheadedRoot, nick, size,
+                    slot.IsConnecting ? HelpColor : (slot.IsYou ? 0xE8EEF7 : TextColor), maxWidth: (int)width);
+                PlaceName(name, plateX + 2 * uiScale, plateY + slotH + nickGap * uiScale,
+                    width, size + 2, centered: true);
+                connectionLabels.Add(name);
                 BringLobbyHeadsToFront();
             }
 
@@ -396,8 +387,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                     this._lobbyBodyLastAnimCursor.Add(-1);
                 this._lobbyBodyLastAnimCursor[i] = cursor;
 
-                string headId = i < this._lobbyBeheadedHeadIds.Count ? this._lobbyBeheadedHeadIds[i] : DefaultLobbyHead;
-                PositionLobbyHeadOnBone(head, body, this._lobbyBeheadedSkinIds[i], fallbackLocalY: 0, headId);
+                PositionLobbyHeadOnBone(head, body, this._lobbyBeheadedSkinIds[i], fallbackLocalY: 0);
             }
         }
 
@@ -405,8 +395,8 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         {
             try
             {
-                if (this.tmod > 0.0)
-                    return this.tmod;
+                if (this.parent.tmod > 0.0)
+                    return this.parent.tmod;
             }
             catch
             {
@@ -657,225 +647,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             }
         }
 
-        private static dc.h2d.Object? CreateLobbyHead(string headId, double scale)
-        {
-            if (string.IsNullOrWhiteSpace(headId))
-                headId = DefaultLobbyHead;
-
-            var root = new dc.h2d.Object(null);
-
-            if (!LobbyHeadSkin.TryResolve(headId, out var atlas, out var parts, out var glowData, out var particleEffects))
-            {
-                AttachDefaultLobbyHeadContent(root, scale, headId);
-                return root;
-            }
-
-            if (parts.Count == 0)
-            {
-                AttachDefaultLobbyHeadContent(root, scale, headId);
-                return root;
-            }
-
-            var lib = LobbyHeadSkin.LoadAtlas(atlas);
-            if (lib == null)
-            {
-                AttachDefaultLobbyHeadContent(root, scale, headId);
-                return root;
-            }
-
-            int mainIndex = 0;
-            for (int i = 1; i < parts.Count; i++)
-            {
-                if (parts[i].PartNumber == 0)
-                {
-                    mainIndex = i;
-                    break;
-                }
-            }
-
-            // Game layout: every part is a sibling of the head container at its (unscaled)
-            // CDB offset, scaled by headScale * part.Scale. Nesting parts under a mirrored,
-            // scaled root is what mis-placed the eye.
-            bool firstTime = _loggedHeadIds.Add(headId);
-            int added = 0;
-            for (int i = 0; i < parts.Count; i++)
-            {
-                var part = parts[i];
-                if (!LobbyHeadSkin.TryResolveGroup(lib, part.Group, part.IdleAnim, out var group))
-                    continue;
-
-                var partSpr = CreateLobbyHeadPart(lib, group, scale * part.Scale, part, glowData);
-                if (partSpr == null)
-                    continue;
-
-                try { root.addChild(partSpr); } catch { }
-                added++;
-                if (firstTime)
-                {
-                    Log.Information(
-                        "[ConnectionUI] Lobby head part head={Head} part={Part} group={Group} anim={Anim} spd={Spd} offset={OX},{OY} scale={S}",
-                        headId, part.PartNumber, group, part.IdleAnim ?? group, part.IdleAnimSpeed ?? 0.5,
-                        part.OffsetX, part.OffsetY, global::System.Math.Round(scale * part.Scale, 3));
-                }
-            }
-
-            if (added == 0)
-            {
-                AttachDefaultLobbyHeadContent(root, scale, headId);
-                return root;
-            }
-
-            // Body faces left. Flip the whole custom-head assembly on X so part offsets
-            // (eye, flame) stay on the correct side.
-            try { root.scaleX = -1; } catch { }
-
-            return root;
-        }
-
-        private static void AttachDefaultLobbyHeadContent(dc.h2d.Object root, double scale, string headId)
-        {
-            try { LobbyHeadFx.AttachDefaultHeadFx(root, scale, headId, mirrorX: true); } catch { }
-
-            try
-            {
-                var star = CreateDefaultLobbyHeadStar(scale);
-                if (star != null)
-                {
-                    try { root.addChild(star); } catch { }
-                }
-            }
-            catch
-            {
-            }
-
-            if (_loggedHeadIds.Add(headId))
-                Log.Information("[ConnectionUI] Lobby default head head={Head} (star + particle FX)", headId);
-        }
-
-        /// <summary>
-        /// Game-accurate default head: no customHead sprite exists for BaseFlame (it is particles only),
-        /// so the game renders the homunculus eye (fxSmallStar, Add blend) as the visible head sprite.
-        /// </summary>
-        private static HSprite? CreateDefaultLobbyHeadStar(double scale)
-        {
-            try
-            {
-                SpriteLib fx = Assets.Class.fx;
-                if (fx == null)
-                    return null;
-
-                var spr = new HSprite(fx, "fxSmallStar".AsHaxeString(), Ref<int>.Null, null);
-                SpritePivot pivot = spr.pivot;
-                pivot.centerFactorX = 0.5;
-                pivot.centerFactorY = 0.5;
-                pivot.usingFactor = true;
-                pivot.isUndefined = false;
-
-                try { spr.rotation = 1.57; } catch { }
-                try { spr.posChanged = true; } catch { }
-                try { spr.blendMode = new dc.h2d.BlendMode.Add(); } catch { }
-
-                // The game tints the homunculus eye warm-orange (0xFFBF00) when the skill is usable.
-                try
-                {
-                    var color = spr.color;
-                    color.x = 1.0;
-                    color.y = 191.0 / 255.0;
-                    color.z = 0.0;
-                }
-                catch { }
-
-                double absScale = System.Math.Abs(scale);
-                // The homunculus eye star sits on the black head; keep it visible.
-                double starScale = absScale * 0.55;
-                spr.scaleX = -starScale;
-                spr.scaleY = starScale;
-                try { spr.smooth = false; } catch { }
-                spr.set_visible(true);
-                return spr;
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        private static HSprite? CreateLobbyHeadPart(
-            SpriteLib lib,
-            string group,
-            double scale,
-            LobbyHeadSkin.Part part,
-            dc.hl.types.ArrayObj? glowData)
-        {
-            if (lib == null || string.IsNullOrWhiteSpace(group))
-                return null;
-
-            var spr = new HSprite(lib, group.AsHaxeString(), Ref<int>.Null, null);
-            SpritePivot pivot = spr.pivot;
-            pivot.centerFactorX = 0.5;
-            pivot.centerFactorY = 0.5;
-            pivot.usingFactor = true;
-            pivot.isUndefined = false;
-
-            // The violet head tint: the game colors the head parts with GradientHiLo
-            // (lo = colorDark ?? colorLight, hi = colorLight). The body-skin ColorMap
-            // must NOT be applied to the head — that is what rendered it gray.
-            if (part.ColorDark.HasValue || part.ColorLight.HasValue)
-            {
-                try
-                {
-                    int? lo = part.ColorDark ?? part.ColorLight;
-                    int? hi = part.ColorLight ?? part.ColorDark;
-                    if (lo.HasValue && hi.HasValue)
-                        spr.addShader(new GradientHiLo(lo.Value, hi.Value, null));
-                }
-                catch
-                {
-                }
-            }
-
-            if (glowData != null && glowData.length > 0)
-            {
-                try { spr.addShader(new GlowKey(glowData)); } catch { }
-            }
-
-            try
-            {
-                var normal = lib.getNormalMapFromSprite(spr);
-                if (normal != null)
-                    spr.addShader(new NormalMap(normal));
-            }
-            catch
-            {
-            }
-
-            // Eye (part 1) is additive in the game, matching the glowing homunculus eye.
-            if (part.PartNumber == 1)
-            {
-                try { spr.blendMode = new dc.h2d.BlendMode.Add(); } catch { }
-            }
-
-            try
-            {
-                AnimManager anim = spr.get_anim().play(group.AsHaxeString(), null, null).loop(null);
-                anim.genSpeed = part.IdleAnimSpeed ?? 0.5;
-            }
-            catch
-            {
-            }
-
-            double absScale = System.Math.Abs(scale);
-            // Facing is applied on the head root (scaleX = -1). Parts keep a positive scale
-            // so CDB offsets are mirrored with the assembly instead of flipping in place.
-            spr.scaleX = absScale;
-            spr.scaleY = absScale;
-            spr.x = part.OffsetX;
-            spr.y = part.OffsetY;
-            try { spr.smooth = false; } catch { }
-            spr.set_visible(true);
-            return spr;
-        }
-
         private static dc.h3d.mat.Texture? ResolveLobbyHeroColorMap(
             virtual_colorMap_consoleCmdId_glowData_group_head_incompatibleHeads_item_model_onlyDefaultHead_scarfBlendMode_scarfs_ skinInfo,
             string skinId)
@@ -908,64 +679,19 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             dc.h2d.Object head,
             HSprite body,
             string skinId,
-            double fallbackLocalY,
-            string? headId)
+            double fallbackLocalY)
         {
-            if (head == null || body == null)
-                return;
-
             if (TryGetLobbyHeadBonePosition(body, skinId, out var hx, out var hy))
             {
-                hy -= CustomLobbyHeadNeckLift(head, headId, body.scaleY);
                 head.x = hx;
                 head.y = hy;
-                try { head.posChanged = true; } catch { }
-                return;
             }
-
-            if (fallbackLocalY == 0)
+            else if (fallbackLocalY != 0)
             {
-                double lift = CustomLobbyHeadNeckLift(head, headId, body.scaleY);
-                if (lift == 0)
-                    return;
                 head.x = body.x;
-                head.y = body.y - lift;
-                try { head.posChanged = true; } catch { }
-                return;
+                head.y = body.y + fallbackLocalY;
             }
-
-            head.x = body.x;
-            head.y = body.y + fallbackLocalY - CustomLobbyHeadNeckLift(head, headId, body.scaleY);
-            try { head.posChanged = true; } catch { }
-        }
-
-        /// <summary>
-        /// Custom heads (root scaleX = -1) sit a bit low on the stump vs in-game.
-        /// </summary>
-        private static double CustomLobbyHeadNeckLift(dc.h2d.Object head, string? headId, double bodyScaleY)
-        {
-            bool custom = false;
-            try
-            {
-                if (head != null && head.scaleX < 0)
-                    custom = true;
-            }
-            catch
-            {
-            }
-
-            if (!custom &&
-                !string.IsNullOrWhiteSpace(headId) &&
-                !string.Equals(headId, DefaultLobbyHead, StringComparison.Ordinal))
-                custom = true;
-
-            if (!custom)
-                return 0;
-
-            double s = System.Math.Abs(bodyScaleY);
-            if (s < 0.001)
-                s = 1.0;
-            return 5.0 * s;
+            head.posChanged = true;
         }
 
         private static bool TryGetLobbyHeadBonePosition(HSprite sprite, string skinId, out double headX, out double headY)

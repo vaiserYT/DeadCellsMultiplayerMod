@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using dc;
 using dc.en;
 using dc.libs.heaps.slib;
 using dc.pr;
@@ -19,7 +20,41 @@ internal static class KingWeaponSupport
     private static readonly ConditionalWeakTable<OldSkill, SkillHooks> WrappedSkills = new();
     private static readonly ConditionalWeakTable<Weapon, object> RetiredRemoteWeapons = new();
     private static readonly ConditionalWeakTable<InventItem, object> RetiredRemoteItems = new();
+    // Projectiles (Bullet/Grenade/Ammo entities) spawned by a remote-weapon replay. They land
+    // AFTER the king-context window closed and carry source/carrier = local Hero, so field checks
+    // alone misread them as genuine local damage — the visual replay dealt a second hit on top of
+    // the authoritative MobSync damage. AttackData itself is POOLED and must never be used as a
+    // stamp key (a reused instance would suppress real hero damage); projectile entities are fresh
+    // instances living until impact, so a weak stamp on the entity is exact and leak-free.
+    private static readonly ConditionalWeakTable<Entity, object> ReplayedProjectiles = new();
     private static readonly object RetiredMarker = new();
+
+    internal static void MarkReplayedProjectile(Entity? projectile)
+    {
+        if(projectile == null)
+            return;
+        try
+        {
+            ReplayedProjectiles.AddOrUpdate(projectile, RetiredMarker);
+        }
+        catch
+        {
+        }
+    }
+
+    internal static bool IsReplayedProjectile(Entity? entity)
+    {
+        if(entity == null)
+            return false;
+        try
+        {
+            return ReplayedProjectiles.TryGetValue(entity, out _);
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     [ThreadStatic]
     private static int _contextDepth;
@@ -31,136 +66,59 @@ internal static class KingWeaponSupport
     internal static bool IsInKingContext => _contextDepth > 0;
     internal static bool IsLocalHeroDamageAllowedInKingContext => _allowLocalHeroDamageDepth > 0;
 
-    /// <summary>
-    /// Some Dead Cells weapons are not safe to instantiate or advance against the detached remote
-    /// ghost. Flint is the confirmed case: its powered feedback/timing path can dereference local
-    /// runtime state that does not exist for the ghost. These weapons stay visual-only; MobSync
-    /// remains responsible for authoritative enemy damage and death.
-    /// </summary>
-    internal static bool RequiresVisualOnlyRemoteReplay(string? kindId)
+    // Bow controllers have private ammo and charge state (including lantern
+    // souls). Running them on a ghost can lock its pose after release.
+    // The owner sends body frames and projectile visuals. Only shields use
+    // the native remote controller for their sustained defensive stance.
+    internal static bool RequiresVisualOnlyRemoteReplay(string kindId) =>
+        RuntimeVisualOnlyKinds.ContainsKey(kindId);
+
+    internal static bool RequiresVisualOnlyRemoteReplay(string kindId, Weapon weapon, out string reason)
     {
-        return RequiresVisualOnlyRemoteReplay(kindId, null, out _);
+        if (weapon is not dc.tool.weap.BaseShield)
+        {
+            reason = "body-frame";
+            return true;
+        }
+        bool failed = RequiresVisualOnlyRemoteReplay(kindId);
+        reason = failed ? "runtime-fault" : string.Empty;
+        return failed;
     }
 
     /// <summary>
-    /// Detects Flint and any powered-feedback weapon before a detached ghost is allowed to bind,
-    /// patch or advance its runtime. The kind-id check covers known data aliases while the runtime
-    /// reflection check catches generated proxy names/members such as stopPoweredFeedback even when
-    /// the item id itself does not contain the display name "Flint".
+    /// Weapon kinds whose replica proved unable to run in this session, on this machine or a
+    /// teammate's. Kept for the life of the process: a weapon that faulted once will fault again.
     /// </summary>
-    internal static bool RequiresVisualOnlyRemoteReplay(string? kindId, Weapon? runtimeWeapon, out string reason)
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> RuntimeVisualOnlyKinds =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Demotes a weapon kind to presentation-only. From then on its owner stops requesting a
+    /// replica and sends ordinary body animations instead (the route Flint already takes), and
+    /// receivers stop building one - so the teammate still sees the swing, without the replica
+    /// that could not run. Returns true only the first time a kind is marked.
+    /// </summary>
+    internal static bool MarkKindVisualOnly(string? kindId)
     {
         var kind = kindId?.Trim() ?? string.Empty;
-        var compactKind = CompactWeaponId(kind);
-
-        if(compactKind.Contains("flint", StringComparison.OrdinalIgnoreCase))
-        {
-            reason = "kind-flint";
-            return true;
-        }
-
-        // Flint has appeared under a non-display internal id in some game/proxy revisions.
-        if(compactKind.Contains("powerfulmelee", StringComparison.OrdinalIgnoreCase) ||
-           compactKind.Contains("poweredmelee", StringComparison.OrdinalIgnoreCase))
-        {
-            reason = "kind-powered-melee";
-            return true;
-        }
-
-        if(runtimeWeapon != null && TryFindPoweredFeedbackRuntimeSignal(runtimeWeapon, out var signal))
-        {
-            reason = signal;
-            return true;
-        }
-
-        reason = string.Empty;
-        return false;
+        return kind.Length > 0 && kind.Length <= 128 && RuntimeVisualOnlyKinds.TryAdd(kind, 0);
     }
 
-    private static string CompactWeaponId(string value)
+    internal static bool TryGetWeaponKindId(Weapon? weapon, out string kindId)
     {
-        if(string.IsNullOrEmpty(value))
-            return string.Empty;
-
-        return value
-            .Replace("_", string.Empty, StringComparison.Ordinal)
-            .Replace("-", string.Empty, StringComparison.Ordinal)
-            .Replace(" ", string.Empty, StringComparison.Ordinal)
-            .Replace("/", string.Empty, StringComparison.Ordinal)
-            .Replace(".", string.Empty, StringComparison.Ordinal);
-    }
-
-    private static bool TryFindPoweredFeedbackRuntimeSignal(Weapon weapon, out string signal)
-    {
-        signal = string.Empty;
-        if(weapon == null)
-            return false;
-
-        System.Type? runtimeType;
+        kindId = string.Empty;
         try
         {
-            runtimeType = weapon.GetType();
+            if(weapon?.item?.kind is InventItemKind.Weapon weaponKind)
+                kindId = weaponKind.Param0?.ToString() ?? string.Empty;
         }
         catch
         {
-            return false;
         }
 
-        while(runtimeType != null)
-        {
-            var typeName = runtimeType.FullName ?? runtimeType.Name ?? string.Empty;
-            var compactTypeName = CompactWeaponId(typeName);
-            if(compactTypeName.Contains("flint", StringComparison.OrdinalIgnoreCase) ||
-               compactTypeName.Contains("powerfulmelee", StringComparison.OrdinalIgnoreCase) ||
-               compactTypeName.Contains("poweredmelee", StringComparison.OrdinalIgnoreCase))
-            {
-                signal = "runtime-type:" + typeName;
-                return true;
-            }
-
-            try
-            {
-                var members = runtimeType.GetMembers(
-                    System.Reflection.BindingFlags.Instance |
-                    System.Reflection.BindingFlags.Static |
-                    System.Reflection.BindingFlags.Public |
-                    System.Reflection.BindingFlags.NonPublic |
-                    System.Reflection.BindingFlags.DeclaredOnly);
-
-                for(int i = 0; i < members.Length; i++)
-                {
-                    var memberName = members[i]?.Name ?? string.Empty;
-                    if(memberName.Contains("poweredFeedback", StringComparison.OrdinalIgnoreCase) ||
-                       memberName.Contains("stopPoweredFeedback", StringComparison.OrdinalIgnoreCase))
-                    {
-                        signal = "runtime-member:" + memberName;
-                        return true;
-                    }
-                }
-            }
-            catch
-            {
-                // Generated Hashlink proxy reflection is best-effort only.
-            }
-
-            runtimeType = runtimeType.BaseType;
-        }
-
-        return false;
+        return kindId.Length > 0;
     }
 
-    /// <summary>Rejects remote-only powered feedback animations that can reference a missing weapon controller.</summary>
-    internal static bool IsUnsafeRemoteGhostAnimation(string? anim)
-    {
-        if(string.IsNullOrWhiteSpace(anim))
-            return false;
-
-        var value = anim.Trim();
-        if(value.IndexOf("stopPoweredFeedback", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-        if(value.IndexOf("poweredFeedback", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-        if(value.IndexOf("flint", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-        return false;
-    }
     internal static bool TryGetCurrentContextSource(out KingSkin source)
     {
         if(!IsInKingContext || _currentContextSource == null)

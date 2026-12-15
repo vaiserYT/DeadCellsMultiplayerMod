@@ -23,6 +23,9 @@ namespace DeadCellsMultiplayerMod
         static Serilog.ILogger? _log;
         static public int Seed;
 
+        /// <summary>Counts run starts, so a restart on the same seed is still a new world.</summary>
+        internal static int RunStartCount { get; private set; }
+
         static public virtual_baseLootLevel_biome_bonusTripleScrollAfterBC_cellBonus_dlc_doubleUps_eliteRoomChance_eliteWanderChance_flagsProps_group_icon_id_index_loreDescriptions_mapDepth_minGold_mobDensity_mobs_name_nextLevels_parallax_props_quarterUpsBC3_quarterUpsBC4_specificLoots_specificSubBiome_transitionTo_tripleUps_worldDepth_ _isTwitch = default!;
         static public bool _isCustom;
         static public bool _mode;
@@ -68,16 +71,22 @@ namespace DeadCellsMultiplayerMod
         /// the last and the joiner had no seed for the level it was actually loading. Keyed by level
         /// id, each level keeps its own seed and consumption stays per level.
         /// </remarks>
+        /// <param name="Level">What the host passed to LevelGen.generate; places rooms, mobs and altars.</param>
+        /// <param name="Game">The host's run seed at that moment; a re-rolled level replaces it.</param>
+        public readonly record struct LevelGenerationSeeds(int Level, int Game);
+
         private sealed class RemoteLevelSeedSync
         {
             public double Seed { get; init; }
             public long Seq { get; init; }
+            /// <summary>The seed the host passed to LevelGen.generate; places rooms, mobs and altars.</summary>
+            public LevelGenerationSeeds? Generation { get; init; }
         }
 
         private static readonly Dictionary<string, RemoteLevelSeedSync> _remoteLevelSeedsByLevelId = new(StringComparer.Ordinal);
         private static readonly Dictionary<string, long> _lastReceivedLevelSeedSequenceByLevelId = new(StringComparer.Ordinal);
         private static readonly Dictionary<string, long> _lastAppliedLevelSeedSequenceByLevelId = new(StringComparer.Ordinal);
-        private const int MaxRemoteLevelSeeds = 16;
+        private const int MaxRemoteLevelSeeds = PortableCore.LevelHistory.Limit;
         private static readonly object _serializerSyncLock = new();
         private static int _remoteSerializerSeq;
         private static int _remoteSerializerUid;
@@ -220,6 +229,7 @@ namespace DeadCellsMultiplayerMod
             mode = effectiveCustomMode;
             gdata = effectiveLaunch;
 
+            RunStartCount++;
             Seed = sameRunRestart ? restartSeed : lvl;
             ModEntry.me = null!;
             ModEntry.ResetClientSlots();
@@ -704,18 +714,25 @@ namespace DeadCellsMultiplayerMod
                 double.IsNaN(seed) || double.IsInfinity(seed))
                 return;
 
+            LevelGenerationSeeds? generation = parts.Length >= 5 &&
+                int.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out var levelSeed) &&
+                int.TryParse(parts[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out var gameSeed)
+                    ? new LevelGenerationSeeds(levelSeed, gameSeed)
+                    : null;
+
             lock (_levelSeedLock)
             {
                 if (sequence > 0)
                 {
                     if (_lastAppliedLevelSeedSequenceByLevelId.TryGetValue(levelId, out var appliedSeq) && sequence <= appliedSeq)
                         return;
-                    if (_lastReceivedLevelSeedSequenceByLevelId.TryGetValue(levelId, out var receivedSeq) && sequence <= receivedSeq)
+                    if (_lastReceivedLevelSeedSequenceByLevelId.TryGetValue(levelId, out var receivedSeq) &&
+                        PortableCore.LevelHistory.IsStale(sequence, receivedSeq, _remoteLevelSeedsByLevelId.ContainsKey(levelId)))
                         return;
                     _lastReceivedLevelSeedSequenceByLevelId[levelId] = sequence;
                 }
 
-                _remoteLevelSeedsByLevelId[levelId] = new RemoteLevelSeedSync { Seed = seed, Seq = sequence };
+                _remoteLevelSeedsByLevelId[levelId] = new RemoteLevelSeedSync { Seed = seed, Seq = sequence, Generation = generation };
                 while (_remoteLevelSeedsByLevelId.Count > MaxRemoteLevelSeeds)
                 {
                     var oldest = default(string);
@@ -761,10 +778,34 @@ namespace DeadCellsMultiplayerMod
         /// delayed packet from a previous visit/restart cannot win the race.
         /// </summary>
         public static bool TryWaitApplyRemoteLevelSeed(string levelId, Rand rng, int timeoutMs)
-        {
-            if (rng == null || string.IsNullOrWhiteSpace(levelId))
-                return false;
+            => rng != null && !string.IsNullOrWhiteSpace(levelId) &&
+               WaitForRemoteLevelSeed(levelId, timeoutMs, () => TryConsumeRemoteLevelSeedLocked(levelId, rng));
 
+        /// <summary>
+        /// The seed the host generated this level from. It is read before generation starts and
+        /// leaves the level seed in place for the generator's own step.
+        /// </summary>
+        public static bool TryWaitRemoteGenerationSeeds(string levelId, int timeoutMs, out LevelGenerationSeeds seeds)
+        {
+            LevelGenerationSeeds? found = null;
+            if (!string.IsNullOrWhiteSpace(levelId))
+            {
+                WaitForRemoteLevelSeed(levelId, timeoutMs, () =>
+                {
+                    if (!_remoteLevelSeedsByLevelId.TryGetValue(levelId, out var state))
+                        return false;
+                    found = state.Generation;
+                    return true;
+                });
+            }
+
+            seeds = found ?? default;
+            return found.HasValue;
+        }
+
+        /// <summary>Runs <paramref name="take"/> under the seed lock until it succeeds or time runs out.</summary>
+        private static bool WaitForRemoteLevelSeed(string levelId, int timeoutMs, Func<bool> take)
+        {
             var deadline = Environment.TickCount64 + System.Math.Max(0, timeoutMs);
             var nextRequestAt = 0L;
 
@@ -772,7 +813,7 @@ namespace DeadCellsMultiplayerMod
             {
                 lock (_levelSeedLock)
                 {
-                    if (TryConsumeRemoteLevelSeedLocked(levelId, rng))
+                    if (take())
                         return true;
                 }
 
@@ -789,21 +830,21 @@ namespace DeadCellsMultiplayerMod
 
                 lock (_levelSeedLock)
                 {
-                    if (TryConsumeRemoteLevelSeedLocked(levelId, rng))
+                    if (take())
                         return true;
                     Monitor.Wait(_levelSeedLock, (int)System.Math.Min(System.Math.Max(1, remaining), 250));
                 }
             }
         }
 
-        public static void SendLevelSeed(string levelId, Rand rng, NetNode? net)
+        public static void SendLevelSeed(string levelId, Rand rng, LevelGenerationSeeds? generation, NetNode? net)
         {
             if (net == null || !net.IsAlive || rng == null || string.IsNullOrWhiteSpace(levelId))
                 return;
 
             LobbySession.PublishInitialLevelSeed(levelId, rng.seed, net);
             SendSerializerSync(net);
-            net.SendLevelSeed(levelId, rng.seed);
+            net.SendLevelSeed(levelId, rng.seed, generation);
         }
 
         public static void ReceiveSerializerSync(string payload)

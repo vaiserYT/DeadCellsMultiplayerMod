@@ -1,17 +1,26 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <SupportedOSPlatformVersion>7.0</SupportedOSPlatformVersion>
     <SupportedOSPlatform>Windows</SupportedOSPlatform>
     <NoWarn>$(NoWarn);CA1416;CS0414;CS9107</NoWarn>
     <!-- Release version -->
-    <Version>0.5.1</Version>
-    <AssemblyVersion>0.5.1</AssemblyVersion>
-    <FileVersion>0.5.1</FileVersion>
-    <InformationalVersion>0.5.1-vanilla-host-authoritative-mobsync</InformationalVersion>
+    <Version>0.9.0</Version>
+    <!--
+      AssemblyVersion is NOT the release number and must never go down.
+      Saves record mod objects with this exact assembly version, and .NET refuses to resolve
+      them against a loaded assembly with a LOWER one. Development builds used 0.8.74 / 0.8.91;
+      resetting this to 0.5.1 for the public release made every such save fail to load and then
+      corrupt on its next write. It is pinned above everything ever shipped and stays fixed -
+      change Version / FileVersion for releases, not this. See Tools/SaveTypeIdentity.cs.
+    -->
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>$(Version)</FileVersion>
+    <InformationalVersion>$(Version)</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <ModType>mod</ModType>
     <ModMain>DeadCellsMultiplayerMod.ModEntry</ModMain>
     
@@ -25,10 +34,18 @@
 
     <SteamApi64HintPath Condition="'$(SteamApi64HintPath)' == '' and '$(DCCM_MDK_ROOT)' != ''">$(DCCM_MDK_ROOT)\..\native\win-x64\steam_api64.dll</SteamApi64HintPath>
   </PropertyGroup>
+
+  <!-- Keep test saves isolated. The test launcher checks ProductName before allowing
+       a run because the release version is shared by both builds. -->
+  <PropertyGroup Condition="'$(DcmmChannel)' == 'beta'">
+    <Product>DeadCellsMultiplayerMod (isolated playtest)</Product>
+    <DefineConstants>$(DefineConstants);DCMM_BETA</DefineConstants>
+  </PropertyGroup>
   
   <ItemGroup>
     <PackageReference Include="DeadCellsCoreModding.MDK" Version="1.0.1" />
-    <PackageReference Include="MonoMod.RuntimeDetour" Version="25.3.3" />
+    <!-- Matches the copy DCCM 35.17.1 ships in core/host (25.3.x refuses net11). -->
+    <PackageReference Include="MonoMod.RuntimeDetour" Version="25.4.0-prerelease.3" />
     <Reference Include="Steamworks.NET">
       <HintPath Condition="Exists('$(SteamworksNetHintPath)')">$(SteamworksNetHintPath)</HintPath>
     </Reference>
@@ -43,6 +60,12 @@
       <_ModOutputDir>$(OutputPath)output\$(AssemblyName)\</_ModOutputDir>
     </PropertyGroup>
     <Copy SourceFiles="$(SteamApi64HintPath)" DestinationFolder="$(_ModOutputDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="CopyLocalCoopLauncher" AfterTargets="CopyOutputFiles">
+    <ItemGroup>
+      <_LocalCoopFiles Include="local-play\Start-LocalCoop.ps1;local-play\Play Local.cmd;local-play\LOCAL-COOP.md" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_LocalCoopFiles)" DestinationFolder="$(OutputPath)output\$(AssemblyName)\" SkipUnchangedFiles="true" />
   </Target>
   <PropertyGroup>
     <GenerateSinglePakFile>true</GenerateSinglePakFile>

@@ -5,14 +5,8 @@ namespace DeadCellsMultiplayerMod.Core.Constants;
 /// </summary>
 public static class GameConstants
 {
-    // Display modes
-    public const int WindowedDisplayMode = 0;
-    public const int FullscreenDisplayMode = 1;
-    public const int BorderlessDisplayMode = 2;
-
-    // Nickname scaling
-    public const double NicknameScaleWindowed = 0.8;
-    public const double NicknameScaleFullscreen = 0.5;
+    // Size relative to the world sprite at the reference font resolution.
+    public const double NicknameScale = 0.5;
 
     // Default skins
     public const string DefaultBodySkin = "PrisonerDefault";

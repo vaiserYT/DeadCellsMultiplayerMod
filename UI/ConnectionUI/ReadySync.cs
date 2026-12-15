@@ -24,6 +24,7 @@ namespace DeadCellsMultiplayerMod
         internal static void ResetLobbyLaunchStateLocked()
         {
             StopHostRunLaunchBeacon("lobby_launch_state_reset");
+            ClearClientRestartPending();
             _clientLevelGraphWaitStartedTicks = 0;
             _clientLevelGraphWaitExpired = false;
             // A pending join spawn belongs to the session that observed the host playing; it must
@@ -48,6 +49,9 @@ namespace DeadCellsMultiplayerMod
 
         internal static void PrepareLobbyForNewNetworkSession(bool clearRemoteCoopState = false)
         {
+            // A saved world received from a previous host belongs to that connection.
+            ResetContinueWorldTransfer();
+
             lock (Sync)
             {
                 ResetLobbyLaunchStateLocked();
@@ -93,6 +97,9 @@ namespace DeadCellsMultiplayerMod
 
             try
             {
+                // The DLC set goes first on the same ordered channel, so the host knows it before
+                // this player can count as ready for a launch.
+                DeadCellsMultiplayerMod.AdvancedCoop.DlcMaskSync.SendOwnMaskNow(net);
                 net.SendReady(ready);
             }
             catch (Exception ex)
@@ -203,7 +210,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static string GetReadyButtonLabel()
         {
-            return ReadSessionSnapshot().LocalReady ? "Ready: On" : "Ready: Off";
+            return ReadSessionSnapshot().LocalReady ? LocalText("Ready", "Готов") : LocalText("Not ready", "Не готов");
         }
 
         internal static string GetPendingLaunchSummaryLabel(TitleScreen? screen)
@@ -217,7 +224,7 @@ namespace DeadCellsMultiplayerMod
                 var continueCustom = ResolveCurrentSaveIsCustom(screen);
                 return string.Create(
                     CultureInfo.InvariantCulture,
-                    $"Continue ({GetModeLabel(continueCustom)})");
+                    $"{LocalText("Continue", "Продолжить")} ({GetModeLabel(continueCustom)})");
             }
 
             return GetModeLabel(custom);

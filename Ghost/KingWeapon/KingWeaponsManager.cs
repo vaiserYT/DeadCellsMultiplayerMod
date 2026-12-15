@@ -21,7 +21,9 @@ namespace DeadCellsMultiplayerMod.Ghost
         private const double ShieldPulseIgnoreAfterReleaseSeconds = 0.25;
 
         private readonly GhostKing king;
-        private Inventory inventory = null!;
+        // Detached effect inputs. Inventory.equip may move an item into the other slot.
+        private readonly InventItem?[] _slots = new InventItem?[2];
+        private readonly Queue<(int Slot, InventItem Item, bool Interrupt, long Time)> _effects = new();
         private Weapon weapon = null!;
         private InventItem weaponItem = null!;
         private int pendingAttacks;
@@ -31,13 +33,9 @@ namespace DeadCellsMultiplayerMod.Ghost
         private bool _shieldActive;
         private long _lastShieldReleaseTimestamp;
         private string _activeKindId = string.Empty;
-        private bool _meleeSwingActive;
         private readonly HashSet<string> _quarantinedKinds = new(StringComparer.OrdinalIgnoreCase);
 
-        // Per-frame verdict memoization. GetWeaponKindId allocates (Param0.ToString()) and
-        // RequiresVisualOnlyRemoteReplay runs five chained Replace allocations through
-        // CompactWeaponId — for every remote player, every frame, to re-decide something that can
-        // only change when the equipped InventItem instance changes.
+        // Reuse the kind string while the bound item remains in this slot.
         private InventItem? _verdictItemRef;
         private string _verdictKindId = string.Empty;
         private bool _verdictVisualOnly;
@@ -62,24 +60,64 @@ namespace DeadCellsMultiplayerMod.Ghost
 
         public bool IsShieldActive => _shieldActive;
 
+        // Diagnostics surface for the local game-control API (gitignored GameControl/): proves a
+        // remote attack actually bound a weapon runtime on this peer. Read-only.
+        internal string DebugActiveWeaponName => weapon == null ? string.Empty : SafeRuntime(() => weapon.GetType().Name);
+        internal string DebugActiveKindId => _activeKindId;
+        internal int DebugPendingAttacks => pendingAttacks;
+
+        private static string SafeRuntime(Func<string> fn)
+        {
+            try { return fn(); } catch { return "<error>"; }
+        }
+
         public KingWeaponsManager(Hero hero, GhostKing king) : base(hero)
         {
             this.king = king;
         }
 
-        public override void init()
+        public override void init() { }
+
+        internal InventItem? SlotItem(int slot) => slot is 0 or 1 ? _slots[slot] : null;
+
+        internal void BindSlot(int slot, InventItem? item)
         {
-            var inv = king.inventory;
-            if(inv != null)
-                inventory = inv;
+            if (ReferenceEquals(item, _slots[slot])) return;
+            if (pendingSlot == slot) ResetActiveEffect();
+            _slots[slot] = item;
         }
 
-        /// <summary>
-        /// Runs remote weapon visuals defensively. A remote weapon is never important enough to let a
-        /// Hashlink/weapon-specific failure terminate the co-op run: known-dangerous kinds are visual-only,
-        /// and any unexpected runtime failure quarantines that kind for this ghost until it is recreated.
-        /// Real enemy HP/death remains authoritative through MobSync.
-        /// </summary>
+        internal bool QueueEffect(int slot, string? kind, int permanentId, bool interrupt)
+        {
+            var item = SlotItem(slot);
+            if (item == null || permanentId != item.permanentId ||
+                !string.Equals(kind, GetWeaponKindId(item), StringComparison.Ordinal)) return false;
+            if (_effects.Count >= 8) _effects.Dequeue();
+            _effects.Enqueue((slot, item, interrupt, Environment.TickCount64));
+            return true;
+        }
+
+        private void AdvanceEffect()
+        {
+            while (_effects.TryDequeue(out var next))
+            {
+                if (!ReferenceEquals(next.Item, SlotItem(next.Slot)) || Environment.TickCount64 - next.Time > 350) continue;
+                if (next.Interrupt)
+                {
+                    if (next.Slot != pendingSlot) continue;
+                    pendingAttacks = 0;
+                    pendingInterrupts = 1;
+                }
+                else
+                {
+                    if (next.Slot != pendingSlot) ResetActiveEffect();
+                    pendingSlot = next.Slot;
+                    pendingAttacks = 1;
+                }
+                break;
+            }
+        }
+
         public void update()
         {
             try
@@ -97,11 +135,9 @@ namespace DeadCellsMultiplayerMod.Ghost
             var hitchStart = RuntimeHitchWatch.Start();
             var perfEnabled = RuntimeHitchWatch.Enabled;
             if(hero == null) return;
-            var inv = king.inventory;
-            if(inventory == null && inv != null)
-                inventory = inv;
-
-            var item = GetWeaponItem(pendingSlot);
+            AdvanceEffect();
+            if (pendingAttacks == 0 && weapon == null) return;
+            var item = SlotItem(pendingSlot);
             if(item == null || item.kind?.Index == InventItemKind.Indexes.Meta) return;
 
             TryGetCachedWeaponVerdict(item, out var kindId, out var visualOnly);
@@ -127,7 +163,6 @@ namespace DeadCellsMultiplayerMod.Ghost
                 _shieldActive = false;
                 _shieldLastPulseTicks = 0;
                 _lastShieldReleaseTimestamp = 0;
-                _meleeSwingActive = false;
                 ClearShieldAffects();
 
                 // Do not construct an idle detached weapon merely because the remote player equipped it.
@@ -253,7 +288,7 @@ namespace DeadCellsMultiplayerMod.Ghost
                 KingWeaponSupport.SyncSource(activeWeapon);
                 activeWeapon.prepare(getWeaponAttackSpeed(activeWeapon));
                 pendingAttacks--;
-                _meleeSwingActive = true;
+                Tools.GameTrace.Event("weapon", "remote weapon prepare() kind={Kind} runtime={Runtime}", _activeKindId, activeWeapon.GetType().Name);
             }
 
             if(pendingAttacks > 1)
@@ -284,20 +319,7 @@ namespace DeadCellsMultiplayerMod.Ghost
                     try { activeWeapon.postUpdate(); } catch { }
                 }
 
-                _meleeSwingActive = false;
-                RestoreRemoteIdlePose();
             }
-            else if(_meleeSwingActive &&
-                     !activeWeapon.destroyed &&
-                     !activeWeapon.isCharging() &&
-                     activeWeapon.isReady())
-            {
-                // Melee/ranged ATK uses stopOnLastFrame; without a locomotion ANIM change the
-                // ghost stays frozen on the last attack frame while the player stands still.
-                _meleeSwingActive = false;
-                RestoreRemoteIdlePose();
-            }
-
             var hitchMs = RuntimeHitchWatch.GetElapsedMilliseconds(hitchStart);
             if(hitchMs >= RuntimeHitchWatch.GhostRuntimeSlowThresholdMs)
             {
@@ -311,23 +333,18 @@ namespace DeadCellsMultiplayerMod.Ghost
             }
         }
 
-        public void queueAttack(int slot = -1)
-        {
-            if(slot >= 0) pendingSlot = slot;
-            if(pendingAttacks < 3)
-                pendingAttacks++;
-        }
-
-        public void queueInterrupt(int slot = -1)
-        {
-            if(slot >= 0) pendingSlot = slot;
-            if(pendingInterrupts < 3)
-                pendingInterrupts++;
-        }
-
-        /// <summary>Disposes the managed weapon and clears shield state; call when GhostKing is torn down to avoid use-after-dispose.</summary>
         internal void DisposeManagedWeapon()
         {
+            ResetActiveEffect();
+            Array.Clear(_slots);
+            _effects.Clear();
+            _quarantinedKinds.Clear();
+            _visualOnlyNoticeKinds.Clear();
+        }
+
+        private void ResetActiveEffect()
+        {
+            _verdictItemRef = null;
             ClearShieldAffects();
             DisposeCurrentWeaponSafely();
             weaponItem = null!;
@@ -338,9 +355,7 @@ namespace DeadCellsMultiplayerMod.Ghost
             _shieldActive = false;
             _shieldLastPulseTicks = 0;
             _lastShieldReleaseTimestamp = 0;
-            _meleeSwingActive = false;
-            _quarantinedKinds.Clear();
-            _visualOnlyNoticeKinds.Clear();
+
         }
 
         private void EnterVisualOnlyMode(InventItem item, string kindId, string reason, bool disposeCurrent = true)
@@ -421,30 +436,8 @@ namespace DeadCellsMultiplayerMod.Ghost
             try { KingWeaponSupport.RetireRemoteWeapon(current); } catch { }
         }
 
-        private bool NeedsWeaponRebuild(InventItem item)
-        {
-            if(item == null)
-                return false;
-            if(weapon == null || weapon.destroyed || weaponItem == null)
-                return true;
-            if(ReferenceEquals(weaponItem, item))
-                return false;
-
-            var oldPermanentId = weaponItem.permanentId;
-            var newPermanentId = item.permanentId;
-            if(oldPermanentId != 0 && newPermanentId != 0 && oldPermanentId != newPermanentId)
-                return true;
-
-            var oldKind = GetWeaponKindId(weaponItem);
-            var newKind = GetWeaponKindId(item);
-            if(!string.Equals(oldKind, newKind, StringComparison.Ordinal))
-                return true;
-
-            if(weaponItem.posID != item.posID)
-                return true;
-
-            return false;
-        }
+        private bool NeedsWeaponRebuild(InventItem item) =>
+            weapon == null || weapon.destroyed || !ReferenceEquals(weaponItem, item);
 
         private static string? GetWeaponKindId(InventItem? item)
         {
@@ -476,7 +469,6 @@ namespace DeadCellsMultiplayerMod.Ghost
             _shieldLastPulseTicks = 0;
             _lastShieldReleaseTimestamp = now;
             ClearShieldAffects();
-            RestoreRemoteIdlePose();
             if(RuntimeHitchWatch.Enabled)
                 LogKingWeaponsStepIfSlow(
                     "KingWeaponsManager.ReleaseShield",
@@ -484,11 +476,6 @@ namespace DeadCellsMultiplayerMod.Ghost
                     string.Create(
                         System.Globalization.CultureInfo.InvariantCulture,
                         $"weapon={weapon?.GetType().Name ?? "null"}"));
-        }
-
-        private void RestoreRemoteIdlePose()
-        {
-            try { king.spr?._animManager?.play("idle".AsHaxeString(), null, null)?.loop(null); } catch { }
         }
 
         private static void LogKingWeaponsStepIfSlow(string key, long stepStart, string? details)
@@ -500,25 +487,5 @@ namespace DeadCellsMultiplayerMod.Ghost
             RuntimeHitchWatch.LogSlow(ModEntry.Instance?.Logger, key, stepMs, details);
         }
 
-        private InventItem? GetWeaponItem(int slot)
-        {
-            var inv = inventory;
-            if(inv != null)
-            {
-                if(slot >= 0)
-                {
-                    var prefer = inv.getEquippedWeaponOn(slot);
-                    if(prefer != null) return prefer;
-                }
-                var w0 = inv.getEquippedWeaponOn(0);
-                if(w0 != null) return w0;
-                var w1 = inv.getEquippedWeaponOn(1);
-                if(w1 != null) return w1;
-            }
-
-            if(ModEntry._net == null)
-                return ModEntry.Instance?.inventItem;
-            return null;
-        }
     }
 }

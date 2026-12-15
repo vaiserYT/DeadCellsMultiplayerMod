@@ -340,3 +340,6 @@ msgstr ""
 #: Multiplayer online sync hardening
 msgid "Level failed to synchronize with the host. Return to the menu and rejoin."
 msgstr ""
+
+msgid "Reviving requires a flask charge."
+msgstr "Reviving requires a flask charge."

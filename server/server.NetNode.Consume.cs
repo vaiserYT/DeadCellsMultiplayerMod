@@ -75,6 +75,82 @@ public sealed partial class NetNode
         }
     }
 
+    /// <summary>
+    /// Latest level context a remote player reported: its main level id and the branch token that
+    /// distinguishes the main level (0) from each sub-room. False until that player has sent one.
+    /// </summary>
+    public bool TryGetRemoteRoom(int userId, out string? levelId, out int branchToken)
+    {
+        lock (_sync)
+        {
+            if (userId > 0 &&
+                _remotes.TryGetValue(userId, out var state) &&
+                state.HasRemote &&
+                state.HasRoom &&
+                state.RoomId.HasValue &&
+                !string.IsNullOrWhiteSpace(state.RoomLevelId))
+            {
+                levelId = state.RoomLevelId;
+                branchToken = state.RoomId.Value;
+                return true;
+            }
+        }
+
+        levelId = null;
+        branchToken = -1;
+        return false;
+    }
+
+    internal bool AllPeersInRoom(string levelId, int branch)
+    {
+        lock (_sync)
+        {
+            var found = false;
+            foreach (var peer in _remotes.Values)
+            {
+                if (!peer.HasRemote) continue;
+                if (!peer.HasRoom || peer.RoomLevelId != levelId || peer.RoomId != branch)
+                    return false;
+                found = true;
+            }
+            return found;
+        }
+    }
+
+    /// <summary>
+    /// Where to draw a remote player this frame: its positions played back through the jitter
+    /// buffer (<see cref="DeadCellsMultiplayerMod.Network.RemoteMotionSmoother"/>) rather than the
+    /// newest packet, which arrives unevenly.
+    /// </summary>
+    public bool TryGetSmoothedRemotePosition(int remoteId, out double x, out double y)
+    {
+        lock (_sync)
+        {
+            if (_remotes.TryGetValue(remoteId, out var state) && state.HasPosition)
+                return state.Motion.TryGet(LocalClockMs(), out x, out y);
+        }
+
+        x = 0;
+        y = 0;
+        return false;
+    }
+
+    /// <summary>Test harness: the jitter buffer's current delay and fill for each remote.</summary>
+    public string DescribeRemoteMotion()
+    {
+        lock (_sync)
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (var state in _remotes.Values)
+            {
+                sb.Append("remote").Append(state.Id)
+                  .Append(" delayMs=").Append(state.Motion.DelayMs.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture))
+                  .Append(" buffered=").Append(state.Motion.Count).Append(' ');
+            }
+            return sb.Length == 0 ? "no remotes" : sb.ToString().TrimEnd();
+        }
+    }
+
     public bool TryConsumeRemoteSnapshot(out List<RemoteSnapshot> snapshot)
     {
         lock (_sync)
@@ -141,12 +217,8 @@ public sealed partial class NetNode
             snapshot = RentConsumedList<RemoteWeaponSnapshot>(_remotes.Count);
             foreach (var state in _remotes.Values)
             {
-                if (!state.HasRemote || !state.HasPosition || !state.HasWeaponUpdate)
-                    continue;
-
-                int? ammo = state.WeaponAmmo != int.MinValue ? state.WeaponAmmo : (int?)null;
-                snapshot.Add(new RemoteWeaponSnapshot(state.Id, state.WeaponKind, state.WeaponSlot, state.WeaponPermanentId, ammo));
-                state.HasWeaponUpdate = false;
+                if (state.HasRemote && state.HasPosition)
+                    state.Loadout.Drain(snapshot);
             }
 
             return snapshot.Count > 0;
@@ -280,6 +352,9 @@ public sealed partial class NetNode
 
     public bool TryConsumeInterTeleportEvents(out List<InterTeleportEvent> events)
         => TryConsumePending(_pendingInterTeleportEvents, out events);
+
+    public bool TryConsumeInterFixtureEvents(out List<InterFixtureEvent> events)
+        => TryConsumePending(_pendingInterFixtureEvents, out events);
 
     public bool TryConsumeInterBreakableGroundEvents(out List<InterBreakableGroundEvent> events)
         => TryConsumePending(_pendingInterBreakableGroundEvents, out events);
@@ -457,6 +532,26 @@ public sealed partial class NetNode
                 if (!includePrimary && state.Id == _primaryRemoteId)
                     continue;
                 if (state.Id > 0)
+                    target.Add(state.Id);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A hero reports its position every frame. After this long without one the player has quit to
+    /// the menu (the connection stays up there); it is longer than a slow level load.
+    /// </summary>
+    private const double InRunPositionSeconds = 60.0;
+
+    /// <summary>Remote players whose hero is in the run.</summary>
+    public void CopyPlayersInRunTo(HashSet<int> target)
+    {
+        lock (_sync)
+        {
+            foreach (var state in _remotes.Values)
+            {
+                if (state.Id > 0 && state.HasPosition &&
+                    System.Diagnostics.Stopwatch.GetElapsedTime(state.LastPositionTicks).TotalSeconds < InRunPositionSeconds)
                     target.Add(state.Id);
             }
         }

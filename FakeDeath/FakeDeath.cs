@@ -37,6 +37,16 @@ namespace DeadCellsMultiplayerMod
             var net = _net;
             var suppressBroadcast = GameDataSync.ConsumeSuppressDeathBroadcast();
 
+            // Match kill/onDie's session guard. A stale NetNode after disconnect cannot provide
+            // a teammate or revive handshake, so converting a new death would strand the player.
+            if (_netRole == NetRole.None || net == null || !net.IsAlive || !net.HasRemote)
+            {
+                if (_localFakeDead || _remoteDowned.Count > 0 || _revival.Pending != 0 || _revival.Holding != 0)
+                    ResetFakeDeathState(unlockLocalHero: true, sendNetworkUpState: false);
+                orig(self);
+                return;
+            }
+
             if (me != null &&
                 ReferenceEquals(self, me) &&
                 (_localFakeDead || _localDeathConversionInProgress))
@@ -201,7 +211,7 @@ namespace DeadCellsMultiplayerMod
 
         private bool CanConvertLocalHeroDeathToFakeDeath(Hero? self, NetNode? net)
         {
-            if (_netRole == NetRole.None || net == null || !net.IsAlive)
+            if (_netRole == NetRole.None || net == null || !net.IsAlive || !net.HasRemote)
                 return false;
             if (self == null || me == null || !ReferenceEquals(self, me))
                 return false;
@@ -277,7 +287,7 @@ namespace DeadCellsMultiplayerMod
         {
             var net = _net;
             var hero = me;
-            if (_netRole == NetRole.None || net == null || hero == null)
+            if (_netRole == NetRole.None || net == null || !net.IsAlive || hero == null)
                 return;
             if (_localFakeDead)
                 return;
@@ -310,9 +320,9 @@ namespace DeadCellsMultiplayerMod
             try
             {
                 var net = _net;
-                if (_netRole == NetRole.None || net == null || me == null)
+                if (_netRole == NetRole.None || net == null || !net.IsAlive || !net.HasRemote || me == null)
                 {
-                    if (_localFakeDead || _remoteDowned.Count > 0)
+                    if (_localFakeDead || _remoteDowned.Count > 0 || _revival.Pending != 0 || _revival.Holding != 0)
                         ResetFakeDeathState(unlockLocalHero: true, sendNetworkUpState: false);
                     ClearReviveHints();
                     return;
@@ -322,8 +332,23 @@ namespace DeadCellsMultiplayerMod
                     UpdateLocalSafeReviveAnchor(me);
 
                 ConsumeRemoteDownedStates(net);
-                ConsumeReviveRequests(net);
+                var replyTime = Stopwatch.GetTimestamp();
+                SettleRevival(_revival.Tick(replyTime));
+                if (_testLateReply is { } late && replyTime >= late.Due)
+                {
+                    _testLateReply = null;
+                    SettleRevival(_revival.Observe(late.Target, late.Down, false, late.By, net.id));
+                }
+                var leaving = MultiplayerModUI.LevelExit.LevelExitSync.TransitionInProgress;
+                if (!leaving)
+                    ConsumeReviveRequests(net);
                 PruneRemoteDownedStates(net);
+                if (leaving)
+                {
+                    ResetReviveHold();
+                    ClearReviveHints();
+                    return;
+                }
                 ApplyRemoteDownedGhostPositions(net);
 
                 if (_localFakeDead)
@@ -358,6 +383,19 @@ namespace DeadCellsMultiplayerMod
                     var state = states[i];
                     if (state.UserId <= 0 || state.UserId == localId)
                         continue;
+
+                    if (_remoteDowned.TryGetValue(state.UserId, out var current) &&
+                        current.DownId > 0 && state.DownId > 0 && state.DownId < current.DownId)
+                        continue;
+                    if (_testDelayReply && Tools.TestHarness.Enabled && !state.IsDowned &&
+                        state.UserId == _revival.Pending && state.RevivedBy == localId)
+                    {
+                        _testDelayReply = false;
+                        _testLateReply = (state.UserId, state.DownId, state.RevivedBy,
+                            Stopwatch.GetTimestamp() + 5 * Stopwatch.Frequency);
+                    }
+                    else
+                        SettleRevival(_revival.Observe(state.UserId, state.DownId, state.IsDowned, state.RevivedBy, localId));
 
                     if (!state.IsDowned)
                     {
@@ -398,6 +436,7 @@ namespace DeadCellsMultiplayerMod
                     if (_downedAnnouncements.Add(state.UserId))
                         NotifyRemotePlayerDowned(net, state.UserId);
 
+                    existing.DownId = state.DownId;
                     existing.X = state.X;
                     existing.Y = state.Y;
                     existing.HasHeadPosition = state.HasHeadPosition;
@@ -480,16 +519,26 @@ namespace DeadCellsMultiplayerMod
                 for (int i = 0; i < requests.Count; i++)
                 {
                     var req = requests[i];
-                    if (req.TargetId != localId)
+                    if (req.TargetId != localId || !_revival.CanAccept(req.DownId) ||
+                        req.ReviverId == localId || _remoteDowned.ContainsKey(req.ReviverId))
                         continue;
 
-                    if (_localDeadCine == null || !_localDeadCine.IsHomunculusNearCorpse(ReviveHomunculusBodyMaxDistancePx))
+                    // The cinematic can be delayed or unavailable. The pinned point sent
+                    // in PDOWN remains authoritative even without a rendered corpse.
+                    if (!_hasLocalDownedAnchor || _localDownedLevelId != GetCurrentLevelId() ||
+                        (_localDeadCine != null && _localDeadCine.TryGetHomunculusPixelPosition(out var hx, out var hy) &&
+                         !HeadInReach(hx, hy, _localDownedX, _localDownedY)))
                         continue;
 
                     if (!IsReviverPositionValidForLocalCorpse(net, req.ReviverId))
                         continue;
 
-                    ReviveLocalPlayer(net);
+                    if (_testDropForDownId == _revival.LocalDownId && Tools.TestHarness.Enabled)
+                    {
+                        _testDropForDownId = 0;
+                        continue;
+                    }
+                    ReviveLocalPlayer(net, req.ReviverId);
                     return;
                 }
             }
@@ -501,7 +550,7 @@ namespace DeadCellsMultiplayerMod
 
         private bool IsReviverPositionValidForLocalCorpse(NetNode net, int reviverId)
         {
-            if (net == null || reviverId <= 0 || _localDeadCine == null)
+            if (net == null || reviverId <= 0 || !_hasLocalDownedAnchor)
                 return false;
 
             // Position validation is intentionally best-effort. A missing snapshot should not make
@@ -517,11 +566,8 @@ namespace DeadCellsMultiplayerMod
                 return false;
             }
 
-            if (!_localDeadCine.TryGetCorpsePixelPosition(out var corpseX, out var corpseY))
-                return true;
-
-            var dx = reviverX - corpseX;
-            var dy = reviverY - corpseY;
+            var dx = reviverX - _localDownedX;
+            var dy = reviverY - _localDownedY;
             return dx * dx + dy * dy <=
                    ReviveRemotePositionValidationPx * ReviveRemotePositionValidationPx;
         }
@@ -563,6 +609,9 @@ namespace DeadCellsMultiplayerMod
             for (int i = 0; i < _scratchStaleRemoteIds.Count; i++)
             {
                 var staleId = _scratchStaleRemoteIds[i];
+                _revival.Forget(staleId);
+                if (_revival.Pending == staleId)
+                    SettleRevival(_revival.Cancel());
                 if (TryGetClientIndex(localId, staleId, out var staleIdx))
                 {
                     var staleClient = clients[staleIdx];
@@ -654,13 +703,15 @@ namespace DeadCellsMultiplayerMod
 
         private void EnterLocalFakeDeath(Hero hero, NetNode net)
         {
-            if (hero == null || net == null || _localFakeDead || _localDeathConversionInProgress)
+            if (hero == null || net == null || !net.IsAlive || !net.HasRemote || _netRole == NetRole.None ||
+                _localFakeDead || _localDeathConversionInProgress)
                 return;
 
             _localDeathConversionInProgress = true;
             // Set this before cancelling skills so any re-entrant kill/onDie/startDeathCine call is
             // stopped before it can enter vanilla death teardown.
-            _localFakeDead = true;
+            _revival.Down(Stopwatch.GetTimestamp());
+            ResetReviveHold();
             try
             {
                 AbortLocalDiveStateForFakeDeath(hero, "enter-fake-death");
@@ -706,7 +757,6 @@ namespace DeadCellsMultiplayerMod
                 _hasLocalDownedAnchor = true;
                 _localDownedLevelId = GetCurrentLevelId();
                 _nextDownedStateSendTicks = 0;
-                _nextReviveAttemptTicks = 0;
                 _postReviveLockUntilTicks = 0;
 
                 try
@@ -717,6 +767,14 @@ namespace DeadCellsMultiplayerMod
                 catch { }
 
                 try { hero._targetable = false; } catch { }
+                if (MultiplayerModUI.LevelExit.LevelExitSync.TransitionInProgress)
+                {
+                    // A lethal hit can land after the commit but before the map changes.
+                    // Leave the native stairs/portal animation in control of movement.
+                    ApplyLocalDownedExitPenaltyIfNeededCore();
+                    SendLocalDownedState(net, isDowned: true, force: true);
+                    return;
+                }
                 CaptureAndFreezeLocalHeroPhysics(hero);
                 global::DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.NotifyPlayerCombatStateChanged("local-player-downed");
                 try { hero.lockControlsS(10.0); } catch { }
@@ -824,19 +882,18 @@ namespace DeadCellsMultiplayerMod
             try { hero.setPosPixel(x, y); } catch { }
         }
 
-        private void ReviveLocalPlayer(NetNode net)
+        private void ReviveLocalPlayer(NetNode net, int reviverId)
         {
             if (me == null)
                 return;
 
             ResetAllDownedGameOverState();
             var hero = me;
-            _localFakeDead = false;
+            var downId = _revival.StandUp();
             _localExitPenaltyApplied = false;
             _localFakeDeadStartedTicks = 0;
             _localDeadCineCreateAfterTicks = 0;
             _nextDownedStateSendTicks = 0;
-            _nextReviveAttemptTicks = 0;
             _localDownedLevelId = string.Empty;
             _hasLocalDownedAnchor = false;
             _localDownedAnchorX = 0;
@@ -884,7 +941,7 @@ namespace DeadCellsMultiplayerMod
                 try { hero.fullHeal(); } catch { }
             }
 
-            SendLocalDownedState(net, isDowned: false, force: true);
+            SendLocalDownedState(net, isDowned: false, force: true, downId, reviverId);
         }
 
         private void ApplyLocalDownedExitPenaltyIfNeededCore()
@@ -963,16 +1020,102 @@ namespace DeadCellsMultiplayerMod
             }
         }
 
+        /// <summary>
+        /// Test harness only: what a completed revive hold sends (the hold and the flask are the
+        /// local input side; the network and both games' revive handling are the part under test).
+        /// </summary>
+        internal static string TestReviveNearest()
+        {
+            var self = Instance;
+            var net = _net;
+            if (self == null || net == null || !net.IsAlive || !net.HasRemote)
+                return "ERR no session";
+            if (me == null)
+                return "ERR no hero";
+            var nearest = self.FindNearestReviveTarget();
+            if (nearest == null)
+                return $"ERR no downed player in reach (downed known={self._remoteDowned.Count})";
+            net.SendPlayerReviveRequest(nearest.UserId, nearest.DownId);
+            return $"OK revive requested for user {nearest.UserId}";
+        }
+
+        internal static string TestDownedState()
+        {
+            var self = Instance;
+            if (self == null)
+                return "ERR no mod";
+            return $"localDowned={(self._localFakeDead ? 1 : 0)} remoteDowned={self._remoteDowned.Count}";
+        }
+
+        // Synthetic input stays on one target until a request, timeout or reset.
+        private long _testDropForDownId;
+        private bool _testDelayReply;
+        private (int Target, long Down, int By, long Due)? _testLateReply;
+
+        internal static string TestDelayReviveReply()
+        {
+            if (!Tools.TestHarness.Enabled || Instance is not { } entry) return "ERR no test session";
+            entry._testDelayReply = true;
+            return "OK";
+        }
+
+        internal static string TestDropNextRevive()
+        {
+            var self = Instance;
+            if (!Tools.TestHarness.Enabled || self == null || !self._localFakeDead)
+                return "ERR no downed hero";
+            self._testDropForDownId = self._revival.LocalDownId;
+            return "OK ignoring the next valid request for this down";
+        }
+
+        private int _testHoldTarget;
+        private long _testHoldDeadline, _testHoldDownId;
+
+        internal static object TestRevivalProbe()
+        {
+            int? flasks = null;
+            try { flasks = (me?.mainSkillsManager?.getMainSkill(Heal.Class) as Heal)?.get_healings(); }
+            catch { }
+            var self = Instance;
+            return new
+            {
+                flasks,
+                remote = self?._remoteDowned.Keys.ToArray() ?? Array.Empty<int>(),
+                nearest = self?.FindNearestReviveTarget()?.UserId,
+                holding = self?._revival.Holding ?? 0,
+                pending = self?._revival.Pending ?? 0,
+                phase = self?._revival.Phase,
+                downId = self?._revival.LocalDownId ?? 0
+            };
+        }
+
+        internal static string TestHoldRevive()
+        {
+            var self = Instance;
+            if (!Tools.TestHarness.Enabled || self == null || _net?.IsAlive != true || self._localFakeDead)
+                return "ERR no active reviver";
+            var target = self.FindNearestReviveTarget();
+            if (target == null) return "ERR no downed player in reach";
+            self.ResetReviveHold();
+            self._testHoldTarget = target.UserId;
+            self._testHoldDownId = target.DownId;
+            self._testHoldDeadline = Stopwatch.GetTimestamp() + 3 * Stopwatch.Frequency;
+            return $"OK holding revive for user {target.UserId}";
+        }
+
         private void ProcessReviveHold(NetNode net)
         {
-            if (me == null || _remoteDowned.Count == 0)
+            if (me == null || _remoteDowned.Count == 0 || _revival.Pending != 0)
             {
                 ResetReviveHold();
                 ClearReviveHints();
                 return;
             }
 
-            var isHoldPressed = ReviveInput.IsReviveHoldInputDown(me);
+            var isHoldPressed = _testHoldTarget != 0
+                ? Stopwatch.GetTimestamp() < _testHoldDeadline &&
+                  _remoteDowned.TryGetValue(_testHoldTarget, out var held) && held.DownId == _testHoldDownId
+                : ReviveInput.IsReviveHoldInputDown(me);
 
             if (!isHoldPressed)
             {
@@ -981,47 +1124,33 @@ namespace DeadCellsMultiplayerMod
             }
 
             var nearest = FindNearestReviveTarget();
-            if (nearest == null)
+            if (!HasReviveCharge() || nearest == null || (_testHoldTarget != 0 && nearest.UserId != _testHoldTarget))
             {
-                ResetReviveHold();
+                // A physically held key remains pressed after a brief loss of
+                // range. Mirror it for tests, but always restart the 0.7 s timer.
+                if (_testHoldTarget != 0 && nearest == null)
+                    _revival.CancelHold();
+                else
+                    ResetReviveHold();
                 return;
             }
 
-            ShowReviveHintFor(nearest.UserId);
             var now = Stopwatch.GetTimestamp();
-            var holdTicks = (long)(Stopwatch.Frequency * ReviveHoldSeconds);
+            if (!_revival.Hold(nearest.UserId, nearest.DownId, now))
+                return;
 
-            if (_reviveHoldTargetId != nearest.UserId)
+            if (TryReserveFlask(me))
             {
-                _reviveHoldTargetId = nearest.UserId;
-                _reviveHoldStartedTicks = now;
-                return;
+                _revival.Reserve(now);
+                net.SendPlayerReviveRequest(nearest.UserId, nearest.DownId);
+                ClearReviveHints();
             }
-
-            if (_reviveHoldStartedTicks == 0)
-                _reviveHoldStartedTicks = now;
-
-            if (now - _reviveHoldStartedTicks < holdTicks)
-                return;
-
-            if (_nextReviveAttemptTicks != 0 && now < _nextReviveAttemptTicks)
-                return;
-
-            if (!TryConsumeOneFlask(me))
-            {
-                ResetReviveHold();
-                return;
-            }
-
-            net.SendPlayerReviveRequest(nearest.UserId);
-            _nextReviveAttemptTicks = now + (long)(Stopwatch.Frequency * ReviveAttemptCooldownSeconds);
             ResetReviveHold();
-            ClearReviveHints();
         }
 
         private void UpdateReviveHintsByProximity()
         {
-            if (me == null || _remoteDowned.Count == 0)
+            if (me == null || _remoteDowned.Count == 0 || _revival.Pending != 0)
             {
                 ClearReviveHints();
                 return;
@@ -1034,7 +1163,7 @@ namespace DeadCellsMultiplayerMod
                 return;
             }
 
-            ShowReviveHintFor(nearest.UserId);
+            ShowReviveHintFor(nearest.UserId, HasReviveCharge());
         }
 
         private RemoteDownedState? FindNearestReviveTarget()
@@ -1044,8 +1173,8 @@ namespace DeadCellsMultiplayerMod
 
             var localLevelId = GetCurrentLevelId();
             RemoteDownedState? nearest = null;
-            var x = me.spr?.x ?? 0;
-            var y = me.spr?.y ?? 0;
+            if (!TryGetHeroLogicalPixelPosition(me, out var x, out var y))
+                return null;
             var bestDistSq = double.MaxValue;
 
             foreach (var state in _remoteDowned.Values)
@@ -1066,15 +1195,8 @@ namespace DeadCellsMultiplayerMod
                 if (distSq > ReviveUseDistancePx * ReviveUseDistancePx)
                     continue;
 
-                if (state.HasHeadPosition)
-                {
-                    var hdx = state.HeadX - state.X;
-                    var hdy = state.HeadY - state.Y;
-                    var headBodyDistSq = hdx * hdx + hdy * hdy;
-                    var maxHeadBodySq = ReviveHomunculusBodyMaxDistancePx * ReviveHomunculusBodyMaxDistancePx * 16.0;
-                    if (headBodyDistSq > maxHeadBodySq)
-                        continue;
-                }
+                if (state.HasHeadPosition && !HeadInReach(state.HeadX, state.HeadY, state.X, state.Y))
+                    continue;
 
                 if (distSq < bestDistSq)
                 {
@@ -1088,52 +1210,97 @@ namespace DeadCellsMultiplayerMod
 
         private void ResetReviveHold()
         {
-            _reviveHoldTargetId = 0;
-            _reviveHoldStartedTicks = 0;
+            _testHoldTarget = 0;
+            _testHoldDeadline = 0;
+            _revival.CancelHold();
         }
 
-        private bool TryConsumeOneFlask(Hero hero)
+        private static bool HeadInReach(double hx, double hy, double x, double y)
         {
-            if (hero == null)
-                return false;
+            var dx = hx - x;
+            var dy = hy - y;
+            return dx * dx + dy * dy <= ReviveHomunculusBodyMaxDistancePx * ReviveHomunculusBodyMaxDistancePx;
+        }
 
+        private Heal? _reservedFlask;
+
+        private static Heal? GetFlask(Hero hero)
+        {
+            try { return hero.mainSkillsManager?.getMainSkill(Heal.Class) as Heal; }
+            catch { return null; }
+        }
+
+        private static void RefreshFlaskHud(Heal heal)
+        {
+            try { heal.setFlaskGlow(); } catch { }
+            try { dc.ui.HUD.Class.ME?.setHealings(heal.get_healings(), heal.get_maxHealings()); } catch { }
+        }
+
+        private static bool HasReviveCharge()
+        {
+            try { return me != null && GetFlask(me)?.get_healings() > 0; }
+            catch { return false; }
+        }
+
+        private bool TryReserveFlask(Hero hero)
+        {
+            var heal = GetFlask(hero);
+            if (heal == null || _reservedFlask != null)
+                return false;
             try
             {
-                var manager = hero.mainSkillsManager;
-                if (manager == null)
-                    return false;
-
-                var heal = manager.getMainSkill(Heal.Class) as Heal;
-                if (heal == null)
-                    return false;
-
                 var current = heal.get_healings();
                 if (current <= 0)
                     return false;
-
-                var next = current - 1;
-                if (next < 0)
-                    next = 0;
-                heal.set_healings(next);
-                heal.setFlaskGlow();
-
-                try
-                {
-                    var max = heal.get_maxHealings();
-                    var hud = dc.ui.HUD.Class.ME;
-                    hud?.setHealings(heal.get_healings(), max);
-                }
-                catch { }
-
+                heal.set_healings(current - 1);
+                _reservedFlask = heal;
+                RefreshFlaskHud(heal);
                 return true;
             }
-            catch
+            catch { return false; }
+        }
+
+        private void SettleRevival(RevivalCoordinator.Result result)
+        {
+            if (result == RevivalCoordinator.Result.None)
+                return;
+            if (result == RevivalCoordinator.Result.LateSpent)
             {
-                return false;
+                // A different revive may already own _reservedFlask.
+                var currentFlask = me == null ? null : GetFlask(me);
+                try
+                {
+                    var count = currentFlask?.get_healings() ?? 0;
+                    if (count > 0 && currentFlask != null)
+                    {
+                        currentFlask.set_healings(count - 1);
+                        RefreshFlaskHud(currentFlask);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Serilog.Log.Warning("[Revival] Cannot settle delayed flask: {Message}", ex.Message);
+                }
+                return;
+            }
+            var heal = _reservedFlask;
+            _reservedFlask = null;
+            if (result != RevivalCoordinator.Result.Refund || heal == null)
+                return;
+            try
+            {
+                var current = heal.get_healings();
+                if (current < heal.get_maxHealings())
+                    heal.set_healings(current + 1);
+                RefreshFlaskHud(heal);
+            }
+            catch (Exception ex)
+            {
+                Logger.Warning("[Revival] Could not restore the reserved flask: {Message}", ex.Message);
             }
         }
 
-        private void SendLocalDownedState(NetNode net, bool isDowned, bool force)
+        private void SendLocalDownedState(NetNode net, bool isDowned, bool force, long downId = 0, int revivedBy = 0)
         {
             if (net == null || net.id <= 0)
                 return;
@@ -1165,7 +1332,8 @@ namespace DeadCellsMultiplayerMod
             var x = isDowned ? _localDownedX : (me?.spr?.x ?? _localDownedX);
             var y = isDowned ? _localDownedY : (me?.spr?.y ?? _localDownedY);
 
-            net.SendPlayerDownState(isDowned, x, y, level, headX, headY, headAnim);
+            net.SendPlayerDownState(isDowned, x, y, level, headX, headY, headAnim,
+                isDowned ? _revival.LocalDownId : downId, revivedBy);
             _nextDownedStateSendTicks = now + resend;
         }
 
@@ -1197,9 +1365,12 @@ namespace DeadCellsMultiplayerMod
             bool clearDownedAnnouncements = true)
         {
             ResetAllDownedGameOverState();
+            _testDelayReply = false;
+            _testLateReply = null;
+            SettleRevival(_revival.Reset());
             var wasFakeDead = _localFakeDead;
             var hadRemoteDowned = _remoteDowned.Count > 0;
-            _localFakeDead = false;
+            var downId = _revival.StandUp();
             _localDeathConversionInProgress = false;
             _fakeDeathFlowInProgress = false;
             _localExitPenaltyApplied = false;
@@ -1211,7 +1382,6 @@ namespace DeadCellsMultiplayerMod
             _localHeldX = 0;
             _localHeldY = 0;
             _localDownedLevelId = string.Empty;
-            _nextReviveAttemptTicks = 0;
             _nextDownedStateSendTicks = 0;
             _postReviveLockUntilTicks = 0;
             _postReviveLockX = 0;
@@ -1250,7 +1420,7 @@ namespace DeadCellsMultiplayerMod
 
             if (sendNetworkUpState && wasFakeDead && _net != null && _netRole != NetRole.None)
             {
-                try { _net.SendPlayerDownState(false, me?.spr?.x ?? 0, me?.spr?.y ?? 0, GetCurrentLevelId()); } catch { }
+                try { _net.SendPlayerDownState(false, me?.spr?.x ?? 0, me?.spr?.y ?? 0, GetCurrentLevelId(), downId: downId); } catch { }
             }
 
             if (wasFakeDead || hadRemoteDowned)

@@ -10,7 +10,12 @@ namespace DeadCellsMultiplayerMod
     {
         private const int CurrentVersion = 1;
         private const int MaxCoopIdLength = 128;
+        // Beta builds keep co-op saves apart so a test build can never touch Stable co-op worlds.
+#if DCMM_BETA
+        private const string MultiplayerSaveFolderName = "MSave-beta";
+#else
         private const string MultiplayerSaveFolderName = "MSave";
+#endif
         private const string MetadataExtension = ".coop.json";
         private static readonly object Sync = new();
         private static int _cachedSlot = -1;
@@ -245,6 +250,7 @@ namespace DeadCellsMultiplayerMod
             if (slot.HasValue && slot.Value >= 0)
                 return slot.Value;
 
+            if (LocalCoop.LocalSeat.Current?.MenuHost == true) return LobbySession.ResolveSaveSlotNumber(null);
             // Per-process slot override. options.curSlot lives in a shared config file, so two
             // game processes on one machine (local co-op testing) race on it and can silently
             // converge onto the SAME save slot — concurrent writes to one user_N.dat corrupted

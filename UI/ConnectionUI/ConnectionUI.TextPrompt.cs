@@ -2,6 +2,8 @@ using System;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using dc;
+using DeadCellsMultiplayerMod.Ghost.Rendering;
+using DeadCellsMultiplayerMod.Core.Models;
 using dc.h2d;
 using dc.hxd;
 using Hashlink.Virtuals;
@@ -48,12 +50,27 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private static readonly int PromptValueColor = 0xE8EEF7;
         private static readonly int PromptCaretColor = 0x59D5FF;
         private static readonly int PromptSelectionColor = 0x2F6FA8;
-        private static readonly int PromptFieldBorder = 0x46546F;
-        private static readonly int PromptFieldFace = 0x0C121D;
 
         private dc.h2d.Object? _promptRoot;
         private dc.h2d.Object? _promptFieldParent;
         private dc.ui.Text? _promptValueText;
+        private GhostLabelState? _promptName;
+        private int[]? _promptAdvances;
+
+        private void ClearPromptName()
+        {
+            _promptName?.Remove();
+            _promptName = null;
+            _promptAdvances = null;
+        }
+
+        private double PromptOffset(string buffer, int index)
+        {
+            if (index <= 0) return 0;
+            if (_promptAdvances != null && _promptName != null && index <= _promptAdvances.Length)
+                return _promptAdvances[index - 1] * _promptName.Label.scaleX;
+            return MeasurePromptTextWidth(buffer[..index]);
+        }
         private dc.ui.Text? _promptPlaceholderText;
         private dc.ui.Text? _promptMeasureText;
         private Graphics? _promptSelectionGfx;
@@ -73,7 +90,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private bool _promptOpen;
         private Action<string>? _promptOnOk;
         private Action? _promptOnCancel;
-        private HlAction<Event>? _promptWindowHandler;
+        private static HlAction<Event>? _promptWindowHandler;
         private double _promptCaretBlink;
         private bool _promptBackspaceHandledFrame;
         private bool _promptCharFromEventFrame;
@@ -163,6 +180,9 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             this._promptFieldParent = null;
             this._promptRenderedBuffer = "\u0001";
 
+            _promptHits.Clear();
+            ClearPromptName();
+            RemoveNames(_dialogLabels);
             try { this._promptRoot?.remove(); } catch { }
             this._promptRoot = null;
 
@@ -290,15 +310,17 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 
         private void EnsurePromptWindowHook()
         {
-            if (this._promptWindowHandler != null)
+            if (_promptWindowHandler != null)
                 return;
             try
             {
                 var win = Window.Class.getInstance();
                 if (win == null)
                     return;
-                this._promptWindowHandler = new HlAction<Event>(OnPromptWindowEvent);
-                win.addEventTarget(this._promptWindowHandler);
+                // One window subscription for the process. Never capture a retired menu.
+                var handler = new HlAction<Event>(e => Instance?.OnPromptWindowEvent(e));
+                win.addEventTarget(handler);
+                _promptWindowHandler = handler;
             }
             catch
             {
@@ -653,15 +675,17 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 
         private void RebuildTextPromptUi()
         {
+            _promptHits.Clear();
+            ClearPromptName();
+            RemoveNames(_dialogLabels);
             try { this._promptRoot?.remove(); } catch { }
             this._promptRoot = new dc.h2d.Object(null);
             this.root.addChild(this._promptRoot);
 
-            var win = Window.Class.getInstance();
-            double screenW = win?.get_width() ?? 1280;
-            double screenH = win?.get_height() ?? 720;
+            double screenW = _layoutW;
+            double screenH = _layoutH;
             var uiScale = UiScale.GetResolutionScale();
-            var textUi = System.Math.Max(uiScale, 1.0) * GetWindowedTextBoost();
+            var textUi = UiScale.ScreenText(uiScale);
             this._promptTextUi = textUi;
             this._promptValueScale = 0.92 * textUi;
 
@@ -695,39 +719,9 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             block.y = 0;
 
             var g = new Graphics(card);
-            UiChrome.DrawSoftShadow(g, 0, 0, panelW, panelH, CardCornerRadius * uiScale, offsetX: 5.0, offsetY: 8.0);
-            UiChrome.FillRoundRect(g, 0, 0, panelW, panelH, CardCornerRadius * uiScale, PanelInnerEdge, 0.85);
-            UiChrome.FillRoundRect(
-                g,
-                1.5,
-                1.5,
-                panelW - 3.0,
-                panelH - 3.0,
-                System.Math.Max(0.0, CardCornerRadius * uiScale - 1.5),
-                PanelInner,
-                0.98);
-            UiChrome.FillRoundRect(g, 0, 0, panelW, panelH, CardCornerRadius * uiScale, AccentColor, 0.18);
-            // Re-draw face so the cyan is only a soft outer lip, not a full tint.
-            UiChrome.FillRoundRect(
-                g,
-                2.0,
-                2.0,
-                panelW - 4.0,
-                panelH - 4.0,
-                System.Math.Max(0.0, CardCornerRadius * uiScale - 2.0),
-                PanelInner,
-                0.98);
-
-            var title = Assets.Class.makeText(
-                this._promptTitle.AsHaxeString(),
-                Tools.MultiColor.ColorFromHex("#f7fc65"),
-                false,
-                card);
-            title.customScale = 0.58 * textUi;
-            title.onResize();
-            title.textColor = 0xF7FC65;
-            CenterMenuText(title, this._promptTitle, pad, panelW - pad * 2, 0.58 * textUi);
-            title.y = pad;
+            Frame(g, 0, 0, panelW, panelH, uiScale, Gold);
+            MenuLine(_dialogLabels, card, _promptTitle, Gold, 28 * uiScale,
+                pad, pad, panelW - pad * 2, titleH, true);
 
             double fieldX = pad;
             double fieldY = pad + titleH + gap;
@@ -751,6 +745,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 card);
             this._promptPlaceholderText.customScale = this._promptValueScale;
             this._promptPlaceholderText.onResize();
+            UiScale.FitWidth(this._promptPlaceholderText, fieldW - 32.0 * uiScale);
             this._promptPlaceholderText.textColor = PromptPlaceholderColor;
             this._promptPlaceholderText.x = this._promptFieldTextX;
             this._promptPlaceholderText.y = this._promptFieldTextY;
@@ -781,8 +776,8 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 
             double btnW = (fieldW - 12.0 * uiScale) * 0.5;
             double btnY = panelH - pad - btnH;
-            PlacePromptButton(GetText.Instance.GetString("OK"), fieldX, btnY, btnW, btnH, textUi, uiScale, () => CloseTextPrompt(apply: true), card);
-            PlacePromptButton(GetText.Instance.GetString("Cancel"), fieldX + btnW + 12.0 * uiScale, btnY, btnW, btnH, textUi, uiScale, () => CloseTextPrompt(apply: false), card);
+            PlacePromptButton(GetText.Instance.GetString("OK"), fieldX, btnY, btnW, btnH, uiScale, () => CloseTextPrompt(apply: true), card);
+            PlacePromptButton(GetText.Instance.GetString("Cancel"), fieldX + btnW + 12.0 * uiScale, btnY, btnW, btnH, uiScale, () => CloseTextPrompt(apply: false), card);
         }
 
         private static void DrawPromptFieldBox(Graphics g, double x, double y, double w, double h)
@@ -795,8 +790,8 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 w,
                 h,
                 FieldCornerRadius * uiScale,
-                PromptFieldBorder,
-                PromptFieldFace,
+                FieldBorder,
+                FieldFace,
                 enabled: true);
         }
 
@@ -806,53 +801,27 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             double y,
             double w,
             double h,
-            double textUi,
             double uiScale,
             Action onClick,
             dc.h2d.Object parent)
         {
             var g = new Graphics(parent);
-            UiChrome.DrawRaisedPlate(
-                g,
-                x,
-                y,
-                w,
-                h,
-                ButtonCornerRadius * uiScale,
-                PanelInnerEdge,
-                PanelInner,
-                PanelInnerTop,
-                enabled: true);
+            bool confirm = label == GetText.Instance.GetString("OK");
+            Rect(g, x, y, w, h, confirm ? AccentColor : PanelInnerEdge);
+            Rect(g, x+2, y+2, w-4, h-4, confirm ? 0x153D49 : Slate);
+            MenuLine(_dialogLabels, parent, label, TextColor, 23 * uiScale,
+                x + 8 * uiScale, y, w - 16 * uiScale, h, true);
 
-            var text = Assets.Class.makeText(
-                label.AsHaxeString(),
-                Tools.MultiColor.ColorFromHex("#ffffff"),
-                false,
-                parent);
-            double scale = 0.78 * textUi;
-            text.customScale = scale;
-            text.onResize();
-            text.textColor = TextColor;
-            CenterMenuText(text, label, x, w, scale);
-            text.y = y + (h - 22.0 * uiScale) * 0.5;
-
+            var text = _dialogLabels[^1].Label;
             var hit = new dc.h2d.Interactive(w, h, parent, null);
             hit.x = x;
             hit.y = y;
             Graphics? hover = null;
-            hit.onOver = new HlAction<Event>(_ =>
+            hit.onOver = _promptHits.Bind(_ =>
             {
                 try { hover?.remove(); } catch { }
                 hover = new Graphics(parent);
-                UiChrome.DrawHoverRing(
-                    hover,
-                    x,
-                    y,
-                    w,
-                    h,
-                    ButtonCornerRadius * uiScale,
-                    HoverBorderColor,
-                    PanelInner);
+                Rect(hover, x, y, w, h, AccentColor, .18);
                 // Keep the ring under the label so text stays visible.
                 int textIndex = 0;
                 try { textIndex = parent.getChildIndex(text); } catch { textIndex = 0; }
@@ -860,12 +829,12 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                     textIndex = 0;
                 parent.addChildAt(hover, textIndex);
             });
-            hit.onOut = new HlAction<Event>(_ =>
+            hit.onOut = _promptHits.Bind(_ =>
             {
                 try { hover?.remove(); } catch { }
                 hover = null;
             });
-            hit.onClick = new HlAction<Event>(_ =>
+            hit.onClick = _promptHits.Bind(_ =>
             {
                 try { hover?.remove(); } catch { }
                 onClick();
@@ -879,7 +848,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private double GetPromptTextY()
         {
             // Same empty-ascent compensation as menu textblocks.
-            double boxH = 30.0 * System.Math.Max(this._promptValueScale, 0.4);
+            double boxH = 30.0 * this._promptValueScale / UiScale.FontFactor;
             const double emptyAscentFrac = 0.38;
             double inkTopInBox = boxH * emptyAscentFrac;
             double inkH = boxH * (1.0 - emptyAscentFrac);
@@ -925,11 +894,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             {
                 try
                 {
-                    this._promptFieldTextY = GetPromptTextY();
-                    this._promptPlaceholderText.customScale = this._promptValueScale;
-                    this._promptPlaceholderText.onResize();
-                    this._promptPlaceholderText.x = this._promptFieldTextX;
-                    this._promptPlaceholderText.y = this._promptFieldTextY;
                     this._promptPlaceholderText.set_visible(empty && !PromptHasSelection);
                 }
                 catch
@@ -944,9 +908,35 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             bool selChanged = this._promptRenderedSelStart != this._promptSelStart
                 || this._promptRenderedSelEnd != this._promptSelEnd;
 
-            if (!bufferChanged && !caretChanged && !selChanged && this._promptValueText != null)
+            if (!bufferChanged && !caretChanged && !selChanged && (empty || _promptName != null || _promptValueText != null))
                 return;
 
+            if (bufferChanged)
+            {
+                // Apply the same fitted scale to the text, selection and caret measurements.
+                this._promptValueScale = 0.92 * this._promptTextUi;
+                double available = this._promptFieldW - 2 * (this._promptFieldTextX - this._promptFieldX);
+                ClearPromptName();
+                if (!empty && buffer.Length <= 128 && OperatingSystem.IsWindows())
+                {
+                    // Measure the complete run with the same font used for drawing.
+                    // Cursor movement and blinking then require no new textures.
+                    int size = UiScale.NicknamePixels(UiScale.GetResolutionScale());
+                    var advances = new int[buffer.Length];
+                    var value = NicknameFont.Create(_promptFieldParent, buffer, size, PromptValueColor,
+                        advances, size * (buffer.Length + 2));
+                    if (value.Texture != null && advances[^1] < 2044)
+                    {
+                        _promptName = value;
+                        _promptAdvances = advances;
+                        PlaceName(value, _promptFieldTextX, _promptFieldY, available - 2, _promptFieldH, false);
+                        _promptValueText?.set_visible(false);
+                    }
+                    else value.Remove();
+                }
+                if (_promptName == null)
+                    this._promptValueScale = UiScale.Fit(this._promptValueScale, MeasurePromptTextWidth(buffer), available - 2);
+            }
             this._promptRenderedBuffer = buffer;
             this._promptRenderedCaret = this._promptCaret;
             this._promptRenderedSelStart = this._promptSelStart;
@@ -957,10 +947,9 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             try { this._promptSelectionGfx?.clear(); } catch { }
             if (this._promptSelectionGfx != null && PromptHasSelection)
             {
-                string before = buffer.Substring(0, this._promptSelStart);
-                string selected = buffer.Substring(this._promptSelStart, this._promptSelEnd - this._promptSelStart);
-                double x0 = this._promptFieldTextX + MeasurePromptTextWidth(before);
-                double selW = System.Math.Max(4.0, MeasurePromptTextWidth(selected));
+                double start = PromptOffset(buffer, _promptSelStart);
+                double x0 = _promptFieldTextX + start;
+                double selW = System.Math.Max(4.0, PromptOffset(buffer, _promptSelEnd) - start);
                 double padY = 6.0;
                 int col = PromptSelectionColor;
                 double a = 0.55;
@@ -973,33 +962,24 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 this._promptSelectionGfx.endFill();
             }
 
-            if (bufferChanged || this._promptValueText == null)
+            if (_promptName == null && (bufferChanged || this._promptValueText == null))
             {
-                try { this._promptValueText?.remove(); } catch { }
-                this._promptValueText = Assets.Class.makeText(
-                    buffer.AsHaxeString(),
-                    Tools.MultiColor.ColorFromHex("#e8eef7"),
-                    false,
-                    this._promptFieldParent);
-                this._promptValueText.customScale = this._promptValueScale;
-                this._promptValueText.onResize();
-                this._promptValueText.textColor = PromptValueColor;
-                this._promptValueText.x = this._promptFieldTextX;
-                this._promptValueText.y = this._promptFieldTextY;
-            }
-
-            try
-            {
-                this._promptFieldTextY = GetPromptTextY();
-                this._promptValueText!.set_text(buffer.AsHaxeString());
+                if (this._promptValueText == null)
+                {
+                    this._promptValueText = Assets.Class.makeText(
+                        buffer.AsHaxeString(), Tools.MultiColor.ColorFromHex("#e8eef7"), false, this._promptFieldParent);
+                }
+                else
+                {
+                    this._promptValueText.set_text(buffer.AsHaxeString());
+                }
                 this._promptValueText.customScale = this._promptValueScale;
                 this._promptValueText.textColor = PromptValueColor;
                 this._promptValueText.onResize();
                 this._promptValueText.x = this._promptFieldTextX;
-                this._promptValueText.y = this._promptFieldTextY;
+                this._promptValueText.y = GetPromptTextY();
                 this._promptValueText.set_visible(!empty);
             }
-            catch { }
 
             // Keep value under caret; selection gfx was created earlier so it stays behind.
             try { if (this._promptValueText != null) this._promptFieldParent.addChild(this._promptValueText); } catch { }
@@ -1009,8 +989,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             try { this._promptCaretGfx?.clear(); } catch { }
             if (this._promptCaretGfx != null && showCaret)
             {
-                string beforeCaret = buffer.Substring(0, this._promptCaret);
-                double caretX = this._promptFieldTextX + MeasurePromptTextWidth(beforeCaret);
+                double caretX = this._promptFieldTextX + PromptOffset(buffer, _promptCaret);
                 double caretH = this._promptFieldH - 16.0;
                 double caretY = this._promptFieldY + 8.0;
                 int col = PromptCaretColor;

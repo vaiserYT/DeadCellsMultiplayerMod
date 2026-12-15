@@ -106,7 +106,7 @@ public sealed partial class NetNode
             $"EXITCOMMIT|{commit.Sequence}|{commit.DoorCx}|{commit.DoorCy}|{Safe(commit.FromLevelId)}|{Safe(commit.DestinationLevelId)}\n");
     }
 
-    private static string BuildExitReadyLine(ExitReadyState state)
+    internal static string BuildExitReadyLine(ExitReadyState state)
     {
         var safeLevelId = (state.LevelId ?? string.Empty)
             .Replace("|", "/", StringComparison.Ordinal)
@@ -114,10 +114,10 @@ public sealed partial class NetNode
             .Replace("\n", string.Empty, StringComparison.Ordinal);
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"EXITREADY|{state.UserId}|{state.DoorCx}|{state.DoorCy}|{(state.Pressed ? 1 : 0)}|{(state.InsideCircle ? 1 : 0)}|{(state.IsOutOfGame ? 1 : 0)}|{(state.IsOnScreen ? 1 : 0)}|{safeLevelId}\n");
+            $"EXITREADY|{state.UserId}|{state.DoorCx}|{state.DoorCy}|{(state.Pressed ? 1 : 0)}|{(state.InsideCircle ? 1 : 0)}|{(state.IsOutOfGame ? 1 : 0)}|{(state.IsOnScreen ? 1 : 0)}|{safeLevelId}{(state.ChallengeRift ? "|Challenge" : "")}\n");
     }
 
-    private static string BuildPlayerDownLine(PlayerDownState state)
+    internal static string BuildPlayerDownLine(PlayerDownState state)
     {
         var safeLevelId = (state.LevelId ?? string.Empty)
             .Replace("|", "/", StringComparison.Ordinal)
@@ -127,6 +127,16 @@ public sealed partial class NetNode
             .Replace("|", "/", StringComparison.Ordinal)
             .Replace("\r", string.Empty, StringComparison.Ordinal)
             .Replace("\n", string.Empty, StringComparison.Ordinal);
+
+        // Optional trailing fields leave the original protocol 28 positions intact.
+        if (state.DownId > 0)
+        {
+            if (state.HasHeadPosition)
+                return string.Create(CultureInfo.InvariantCulture,
+                    $"PDOWN|{state.UserId}|{(state.IsDowned ? 1 : 0)}|{state.X}|{state.Y}|{safeLevelId}|{state.HeadX}|{state.HeadY}|{safeHeadAnim}|{state.DownId}|{state.RevivedBy}\n");
+            return string.Create(CultureInfo.InvariantCulture,
+                $"PDOWN|{state.UserId}|{(state.IsDowned ? 1 : 0)}|{state.X}|{state.Y}|{safeLevelId}||||{state.DownId}|{state.RevivedBy}\n");
+        }
 
         if (state.HasHeadPosition)
         {
@@ -147,18 +157,30 @@ public sealed partial class NetNode
             $"PDOWN|{state.UserId}|{(state.IsDowned ? 1 : 0)}|{state.X}|{state.Y}|{safeLevelId}\n");
     }
 
-    private static string BuildPlayerReviveLine(PlayerReviveRequest request)
+    internal static string BuildPlayerReviveLine(PlayerReviveRequest request)
     {
+        if (request.DownId > 0)
+            return string.Create(CultureInfo.InvariantCulture,
+                $"PREVIVE|{request.ReviverId}|{request.TargetId}|{request.DownId}\n");
         return string.Create(
             CultureInfo.InvariantCulture,
             $"PREVIVE|{request.ReviverId}|{request.TargetId}\n");
     }
 
-    private static string BuildPosLine(int id, double cx, double cy, int dir, string? levelId = null, long positionSequence = 0)
+    /// <summary>
+    /// <c>id|x|y|dir|level|sequence|senderMs</c>. senderMs is the original sender's clock, used by
+    /// the receiver's jitter buffer; peers that predate it ignore the extra field.
+    /// </summary>
+    internal static string BuildPosLine(int id, double cx, double cy, int dir, string? levelId = null, long positionSequence = 0, double senderMs = double.NaN)
     {
-        return string.Create(
-            CultureInfo.InvariantCulture,
-            $"{id}|{cx}|{cy}|{dir}|{SanitizeWireToken(levelId)}|{positionSequence}\n");
+        var safeLevelId = SanitizeWireToken(levelId);
+        return double.IsFinite(senderMs)
+            ? string.Create(
+                CultureInfo.InvariantCulture,
+                $"{id}|{cx}|{cy}|{dir}|{safeLevelId}|{positionSequence}|{senderMs:0.#}\n")
+            : string.Create(
+                CultureInfo.InvariantCulture,
+                $"{id}|{cx}|{cy}|{dir}|{safeLevelId}|{positionSequence}\n");
     }
 
     /// <summary>
@@ -178,4 +200,9 @@ public sealed partial class NetNode
             .Replace("\r", string.Empty, StringComparison.Ordinal)
             .Replace("\n", string.Empty, StringComparison.Ordinal);
     }
+
+    private static readonly double s_clockMsPerTick = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+
+    /// <summary>This process's monotonic clock in ms (the sender clock on position lines).</summary>
+    internal static double LocalClockMs() => System.Diagnostics.Stopwatch.GetTimestamp() * s_clockMsPerTick;
 }

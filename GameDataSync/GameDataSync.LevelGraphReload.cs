@@ -122,7 +122,8 @@ namespace DeadCellsMultiplayerMod
             {
                 try
                 {
-                    TryTriggerLevelReload(levelId);
+                    if (ReferenceEquals(net, LobbySession.NetRef))
+                        TryTriggerLevelReload(levelId);
                 }
                 catch (Exception ex)
                 {
@@ -179,6 +180,11 @@ namespace DeadCellsMultiplayerMod
             if (net == null || !net.IsAlive || net.IsHost)
                 return;
 
+            // The first graph after a reconnect belongs to the upcoming native load.
+            // The previous hero can still expose a map while its game and curCine are gone.
+            if (!LobbySession.IsClientInActualRun())
+                return;
+
             if (ShouldSuppressClientLevelReload())
             {
                 _log?.Information("[NetMod] Skipping level reload for {LevelId}: client downed/restart pending", graphLevelId);
@@ -187,7 +193,7 @@ namespace DeadCellsMultiplayerMod
 
             var hero = ModEntry.me;
             var level = hero?._level;
-            if (hero == null || level == null || level.map == null)
+            if (hero == null || hero.destroyed || level == null || level.game == null || level.map == null)
                 return;
 
             var currentLevelId = level.map.id?.ToString();
@@ -344,19 +350,10 @@ namespace DeadCellsMultiplayerMod
         {
             try
             {
-                var entitiesByClass = level.entitiesByClass;
-                if (entitiesByClass == null)
-                    return null;
-
-                var switchClassId = SwitchBossRune.Class.__clid;
-                var entries = entitiesByClass.get(switchClassId) as ArrayObj;
-                if (entries == null)
-                    return null;
-
-                for (int i = 0; i < entries.length; i++)
+                var entries = DeadCellsMultiplayerMod.Tools.LevelEntityScan.OfType<SwitchBossRune>(level);
+                for (int i = 0; i < entries.Count; i++)
                 {
-                    if (entries.getDyn(i) is not SwitchBossRune altar)
-                        continue;
+                    var altar = entries[i];
 
                     var room = TryGetRoomAt(level, altar.cx, altar.cy);
                     if (room != null)

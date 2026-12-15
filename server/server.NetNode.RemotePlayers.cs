@@ -9,6 +9,10 @@ public sealed partial class NetNode
         public int Dir = 1;
         public bool HasPosition;
         public long LastPositionSequence;
+        /// <summary>When the newest accepted position arrived (Stopwatch ticks).</summary>
+        public long LastPositionTicks;
+        /// <summary>Jitter buffer the teammate is drawn from (see RemoteMotionSmoother).</summary>
+        public readonly DeadCellsMultiplayerMod.Network.RemoteMotionSmoother Motion = new();
         public bool HasRemote;
         public string? LevelId;
         public string? RoomLevelId;
@@ -31,11 +35,10 @@ public sealed partial class NetNode
         public string? Head;
         public string HeadAnim = string.Empty;
         public bool HasHeadAnim;
-        public string? WeaponKind;
-        public int WeaponSlot;
-        public int WeaponPermanentId;
-        public int WeaponAmmo = int.MinValue;
-        public bool HasWeaponUpdate;
+        public readonly RemoteLoadout Loadout = new();
+        public readonly PoseHistory<HeroPose> Poses = new();
+        public readonly PoseHistory<HeadPose> Heads = new();
+        public ActionTrack? Actions;
 
         public RemotePlayerState(int id)
         {

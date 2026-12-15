@@ -19,7 +19,7 @@ public partial class InteractionSync
     private void Hook_PressurePlate_trigger(Hook_PressurePlate.orig_trigger orig, PressurePlate self, Entity by)
     {
         orig(self, by);
-        TrySendPressurePlateEvent(self);
+        if (self.multiUse) TrySendPressurePlateEvent(self);
     }
 
     /// <summary>
@@ -33,6 +33,16 @@ public partial class InteractionSync
             return;
 
         var cache = GetInteractionCache(level);
+        // One-shot plates can execute from native contact without going
+        // through trigger(). The falling active edge is the durable press.
+        foreach (var plate in cache.PressurePlates)
+        {
+            if (plate == null || plate.destroyed || plate.multiUse) continue;
+            var active = plate.active;
+            if (_plateActive.TryGetValue(plate, out var previous) && previous && !active)
+                TrySendPressurePlateEvent(plate);
+            _plateActive[plate] = active;
+        }
         PollLocalButtonCandidates(cache.Buttons);
         PollLocalButtonCandidates(cache.TriggerButtons);
     }
@@ -70,6 +80,8 @@ public partial class InteractionSync
                 TrySendActivatorEvent(button, button.GetType().Name);
         }
     }
+
+    private readonly Dictionary<PressurePlate, bool> _plateActive = new();
 
     private void TrySendPressurePlateEvent(PressurePlate self) => TrySendActivatorEvent(self, "PressurePlate");
 
@@ -158,7 +170,10 @@ public partial class InteractionSync
                         }
 
                         _lastRemotePlateTriggerTickMs[plate] = nowTicks;
+                        if (!plate.multiUse && !plate.active) continue;
                         plate.trigger(localHero);
+                        if (!plate.multiUse)
+                            _plateActive[plate] = plate.active;
                     }
                     else
                     {
