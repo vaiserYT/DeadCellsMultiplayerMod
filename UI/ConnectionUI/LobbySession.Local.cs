@@ -12,7 +12,7 @@ internal static partial class LobbySession
     private static long _localTitleAt;
     private static int _shownGuestProgress;
 
-    private static System.Diagnostics.Process? _guest;
+    private static Task? _guest;
     private static (string ip, int port, string user) _beforeLocal;
     private static bool _closingGuest;
     internal static string LocalText(string en, string ru) =>
@@ -120,7 +120,7 @@ internal static partial class LobbySession
         try
         {
             var pair = Guid.NewGuid();
-            var port = LocalGuest.PickPort();
+            var port = LocalLaunch.PickPort();
             // No game level exists here. A launcher error must not cause a
             // save deserialization, a network session or a world teardown.
             _localStart = LocalStart.Preparing;
@@ -190,7 +190,6 @@ internal static partial class LobbySession
     {
         if (LocalSeat.Current is not { MenuHost: true } seat) return;
         seat.Stop();
-        _guest?.Dispose();
         _guest = null;
         (_mpIp, _mpPort, _username) = _beforeLocal;
         _localStart = LocalStart.WaitForTitle;
@@ -220,7 +219,7 @@ internal static partial class LobbySession
             }
             return;
         }
-        if (seat.MenuHost && !_inActualRun && (seat.Fault || _guest?.HasExited == true) && GetTitleScreen() is { } title)
+        if (seat.MenuHost && !_inActualRun && (seat.Fault || _guest?.IsCompleted == true) && GetTitleScreen() is { } title)
         {
             LocalFailed(title);
             return;

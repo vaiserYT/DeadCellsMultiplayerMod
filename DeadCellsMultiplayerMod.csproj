@@ -61,11 +61,17 @@
     </PropertyGroup>
     <Copy SourceFiles="$(SteamApi64HintPath)" DestinationFolder="$(_ModOutputDir)" SkipUnchangedFiles="true" />
   </Target>
-  <Target Name="CopyLocalCoopLauncher" AfterTargets="CopyOutputFiles">
-    <ItemGroup>
-      <_LocalCoopFiles Include="local-play\Start-LocalCoop.ps1;local-play\Play Local.cmd;local-play\LOCAL-COOP.md" />
-    </ItemGroup>
-    <Copy SourceFiles="@(_LocalCoopFiles)" DestinationFolder="$(OutputPath)output\$(AssemblyName)\" SkipUnchangedFiles="true" />
+  <ItemGroup>
+    <Compile Remove="local-play\**" />
+    <ProjectReference Include="local-play\Launcher.csproj" ReferenceOutputAssembly="false" Private="false"
+                      AdditionalProperties="Version=$(Version)" />
+  </ItemGroup>
+  <Target Name="CopyLocalCoopLauncher" AfterTargets="CopyOutputFiles" BeforeTargets="InstallMod">
+    <MSBuild Projects="local-play\Launcher.csproj" Targets="PublishLauncher" Properties="Configuration=$(Configuration);Version=$(Version);NoBuild=true">
+      <Output TaskParameter="TargetOutputs" ItemName="_LauncherPublish" />
+    </MSBuild>
+    <Delete Files="$(MDKOutputPath)Start-LocalCoop.ps1;$(MDKOutputPath)Play Local.cmd" />
+    <Copy SourceFiles="@(_LauncherPublish);local-play\LOCAL-COOP.md" DestinationFolder="$(MDKOutputPath)" SkipUnchangedFiles="true" />
   </Target>
   <PropertyGroup>
     <GenerateSinglePakFile>true</GenerateSinglePakFile>

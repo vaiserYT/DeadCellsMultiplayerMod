@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <AssemblyName>Play Local</AssemblyName>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <SelfContained>false</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\LocalCoop\LocalProfile.cs;..\LocalCoop\LocalLaunch.cs;..\LocalCoop\LocalControls.cs" />
+  </ItemGroup>
+  <Target Name="PublishLauncher" DependsOnTargets="Publish" Returns="@(_Output)">
+    <ItemGroup>
+      <_Launcher Include="$(PublishDir)$(AssemblyName).exe" />
+      <_Output Include="@(_Launcher->'%(FullPath)')" />
+    </ItemGroup>
+  </Target>
+</Project>
