@@ -33,7 +33,7 @@ $ProfileRoot = [IO.Path]::GetFullPath($ProfileRoot).TrimEnd('\')
 if ($ProfileRoot -eq $GameRoot -or $ProfileRoot.StartsWith("$GameRoot\", [StringComparison]::OrdinalIgnoreCase)) {
     throw 'Local profiles must be outside the game directory.'
 }
-foreach ($file in 'res.pak','coremod\core\host\startup\DeadCellsModding.exe','coremod\ModCoreVersion.txt','save\dc_options.json') {
+foreach ($file in 'res.pak','coremod\core\host\startup\DeadCellsModding.exe','coremod\ModCoreVersion.txt') {
     if (!(Test-Path -LiteralPath "$GameRoot\$file" -PathType Leaf)) {
         throw "Missing $file. Install DCCM and run the game once before local play."
     }
@@ -117,6 +117,28 @@ function Initialize-GuestArchive([IO.FileInfo] $Source, [string] $Destination) {
         if (Test-Path -LiteralPath $temp) { [IO.File]::Delete($temp) }
     }
 }
+function Read-LocalOptions([string] $ProfileOptions) {
+    # The game's active save directory can differ from GameRoot\save.
+    # A previous guest profile takes priority. Host options are read-only.
+    $candidates = @($ProfileOptions)
+    if ($guestOnly) {
+        $candidates += Join-Path (Split-Path -Parent $SharedStore) 'dc_options.json'
+    }
+    $candidates += "$GameRoot\save\dc_options.json"
+    foreach ($path in ($candidates | Select-Object -Unique)) {
+        if (![IO.File]::Exists($path)) { continue }
+        try {
+            $settings = [IO.File]::ReadAllText($path) | ConvertFrom-Json
+            if ($settings -is [PSCustomObject]) { return $settings }
+        } catch {
+            Write-Host '[DCMM] Could not read an options template. Trying the next source.'
+        }
+    }
+    # Dead Cells loads missing fields from its own defaults. Only override
+    # the local seat settings and bindings, even on the very first launch.
+    Write-Host '[DCMM] No usable dc_options.json. Using game defaults for the local profile.'
+    return [PSCustomObject]@{}
+}
 function Initialize-LocalProfile([int] $Seat) {
     $root = if ($guestOnly) { Join-Path $ProfileRoot 'LobbyGuest' } else { Join-Path $ProfileRoot "Player$($Seat+1)" }
     $marker = "$root\.dcmm-local"
@@ -137,7 +159,11 @@ function Initialize-LocalProfile([int] $Seat) {
         }
     }
     if ($view) { $view.Write(28, [int]102) }
-    foreach ($tree in 'lang','coremod\core','coremod\plugins\ModCore.ModLoader.Default') {
+    # Some distributions (including GOG) have no loose language directory.
+    if (Test-Path -LiteralPath "$GameRoot\lang" -PathType Container) {
+        Copy-LocalTree "$GameRoot\lang" "$root\lang"
+    }
+    foreach ($tree in 'coremod\core','coremod\plugins\ModCore.ModLoader.Default') {
         Copy-LocalTree "$GameRoot\$tree" "$root\$tree"
     }
     Copy-LocalFile (Get-Item -LiteralPath "$GameRoot\coremod\ModCoreVersion.txt") "$root\coremod\ModCoreVersion.txt"
@@ -149,13 +175,15 @@ function Initialize-LocalProfile([int] $Seat) {
     }
     # Never import a save. Only the local copies get the virtual keyboard layout.
     $optionsPath = "$root\save\dc_options.json"
-    $from = if (Test-Path -LiteralPath $optionsPath) { $optionsPath } else { "$GameRoot\save\dc_options.json" }
-    $o = [IO.File]::ReadAllText($from) | ConvertFrom-Json
-    $o.displayMode = 0
-    $o.curSlot = if ($guestOnly) { $GuestSlot } else { $Seat }
-    $o.captureMouse = $false
-    $o.isEditingCustomBindings = $false
-    if ($Seat -eq 1) { $o.musicVolume = 0 }
+    if ((Test-Path -LiteralPath $optionsPath) -and
+        ((Get-Item -LiteralPath $optionsPath -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Linked options file $optionsPath"
+    }
+    $o = Read-LocalOptions $optionsPath
+    $slot = if ($guestOnly) { $GuestSlot } else { $Seat }
+    $overrides = @{ displayMode=0; curSlot=$slot; captureMouse=$false; isEditingCustomBindings=$false }
+    if ($Seat -eq 1) { $overrides.musicVolume = 0 }
+    $o | Add-Member -NotePropertyMembers $overrides -Force
     $layoutKeys = @{
         left=65;right=68;up=87;down=83;jump=32;dodge=16;main_weapon=49;side_weapon=50
         left_skill=81;right_skill=69;activate=82;heal=70;homunculus=86;map=9;menu=27
@@ -163,10 +191,15 @@ function Initialize-LocalProfile([int] $Seat) {
         ui_swap_bp=82;map_zoom_in=69;map_zoom_out=81;map_switch=49;map_focus=70
         map_left=74;map_right=76;map_up=73;map_down=75;cam_left=74;cam_right=76;cam_up=73;cam_down=75
     }
-    foreach ($b in $o.keyboard_normal,$o.keyboard_custom) {
-        foreach ($k in $layoutKeys.Keys) { $b.$k = @($layoutKeys[$k],$null,$null,$null) }
-        $b.validate = @(32,13,$null,$null)
-        $b.cancel = @(27,16,$null,$null)
+    $bindings = @{}
+    foreach ($k in $layoutKeys.Keys) { $bindings[$k] = @($layoutKeys[$k],$null,$null,$null) }
+    $bindings.validate = @(32,13,$null,$null)
+    $bindings.cancel = @(27,16,$null,$null)
+    foreach ($name in 'keyboard_normal','keyboard_custom') {
+        if ($o.$name -isnot [PSCustomObject]) {
+            $o | Add-Member -NotePropertyName $name -NotePropertyValue ([PSCustomObject]@{}) -Force
+        }
+        $o.$name | Add-Member -NotePropertyMembers $bindings -Force
     }
     [IO.File]::WriteAllText($optionsPath, ($o | ConvertTo-Json -Depth 40 -Compress), $utf8)
     return $root

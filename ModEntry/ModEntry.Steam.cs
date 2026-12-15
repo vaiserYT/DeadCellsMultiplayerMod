@@ -161,7 +161,10 @@ namespace DeadCellsMultiplayerMod
 
         internal static bool TryRunSteamCallbacksSerialized()
         {
-            if (Volatile.Read(ref s_steamCallbackShutdown) != 0 ||
+            // GOG/LAN can run without a Steam dispatcher. Registration is
+            // attempted separately and can also succeed via the game's Steam API.
+            if (s_steamUnavailable || (!s_steamApiReady && s_steamOverlayJoinCallback == null) ||
+                Volatile.Read(ref s_steamCallbackShutdown) != 0 ||
                 Environment.HasShutdownStarted ||
                 AppDomain.CurrentDomain.IsFinalizingForUnload())
             {

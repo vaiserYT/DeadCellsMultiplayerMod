@@ -132,6 +132,7 @@ internal sealed class LocalSeat
 
     internal void PublishHost() => _view.Write(8, Port);
     internal int GuestProgress => _view.ReadInt32(SharedWindow.GuestProgress);
+    internal bool GuestWindowReady => _view.ReadInt32(SharedWindow.GuestWindowReady) != 0;
     internal bool HostReady => _view.ReadInt32(8) == Port;
     internal void Tick()
     {
@@ -165,7 +166,9 @@ internal sealed class LocalSeat
             }
             GetWindowThreadProcessId(GetForegroundWindow(), out var pid);
             bool wasFocused = _focused;
-            _focused = _shared?.Focused ?? (pid != 0 && (pid == Environment.ProcessId || pid == _view.ReadInt32(4 * (1 - Seat))));
+            _focused = MenuHost && !GuestWindowReady
+                ? pid == Environment.ProcessId
+                : _shared?.Focused ?? (pid != 0 && (pid == Environment.ProcessId || pid == _view.ReadInt32(4 * (1 - Seat))));
             uint mask = 0;
             if (now < _testUntil) mask = _testMask;
             else if (_focused)

@@ -543,6 +543,10 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             _tryLoadLocalHeroSkinSlot = slot;
             try
             {
+                // tryLoad resets the game's serializer before opening the file.
+                // Empty slots have no preview and must never enter that path.
+                var path = Save.Class.fileName.Invoke(null);
+                if (path == null || !dc.tool.File.Class.exists.Invoke(path)) return null;
                 var loaded = Save.Class.tryLoad.Invoke();
                 if (loaded == null)
                     return null;

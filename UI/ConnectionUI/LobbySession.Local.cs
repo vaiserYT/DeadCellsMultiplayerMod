@@ -7,9 +7,10 @@ namespace DeadCellsMultiplayerMod;
 
 internal static partial class LobbySession
 {
-    private enum LocalStart { WaitForTitle, Starting, Connected, Finished }
+    private enum LocalStart { WaitForTitle, Preparing, Starting, Connected, Finished }
     private static LocalStart _localStart;
     private static long _localTitleAt;
+    private static int _shownGuestProgress;
 
     private static System.Diagnostics.Process? _guest;
     private static (string ip, int port, string user) _beforeLocal;
@@ -119,22 +120,14 @@ internal static partial class LobbySession
         try
         {
             var pair = Guid.NewGuid();
-            _mpPort = LocalGuest.PickPort();
-            _mpIp = "127.0.0.1";
-            _username = _localHostName;
-            _preferredMultiplayerSaveSlot = _localHostSlot;
-            if (dc.Main.Class.ME?.options is { } options) options.curSlot = _localHostSlot;
-            LocalSeat.StartMenuHost(pair, controls == "pads" ? Device.Pad1 : Device.KeyboardLeft, _mpPort);
-            _menuTransport = ConnectionTransport.Lan;
-            _menuSelection = NetRole.Host;
-            StartHostServerOnly();
-            if (NetRef?.IsAlive != true || NetRef.ListenerEndpoint?.Port != _mpPort)
-                throw new InvalidOperationException("Local listener unavailable");
-            LocalSeat.Current!.PublishHost();
-            _localStart = LocalStart.Starting;
+            var port = LocalGuest.PickPort();
+            // No game level exists here. A launcher error must not cause a
+            // save deserialization, a network session or a world teardown.
+            _localStart = LocalStart.Preparing;
+            LocalSeat.StartMenuHost(pair, controls == "pads" ? Device.Pad1 : Device.KeyboardLeft, port);
             _localTitleAt = Environment.TickCount64;
-            _guest = LocalGuest.Start(pair, _mpPort, controls, _localGuestName, _localHostSlot, _localGuestSlot);
-            ShowHostStatusMenu(screen);
+            _guest = LocalGuest.Start(pair, port, controls, _localGuestName, _localHostSlot, _localGuestSlot);
+            ShowLocalPreparation(screen, 0);
             screen.ShouldAutoHideConnectionUI(true);
         }
         catch (Exception ex)
@@ -142,6 +135,38 @@ internal static partial class LobbySession
             _log?.Error(ex, "[LocalCoop] Creation failed");
             LocalFailed(screen);
         }
+    }
+
+    private static void ShowLocalPreparation(TitleScreen screen, int progress)
+    {
+        _shownGuestProgress = progress;
+        UiBegin();
+        UiInfo(LocalText("Local co-op", "Локальная игра"), 0xF7FC65);
+        UiInfo(GuestLoadingText(progress), 0x9098A8);
+        UiButton(LocalText("Cancel", "Отмена"), () =>
+        {
+            if (_localStart != LocalStart.Preparing) return;
+            EndLocalLobby();
+            ShowLocalSetup(screen);
+        });
+        UiCommit();
+    }
+
+    private static void StartPreparedLocalHost(TitleScreen screen, LocalSeat seat)
+    {
+        _localStart = LocalStart.Starting;
+        _mpPort = seat.Port;
+        _mpIp = "127.0.0.1";
+        _username = _localHostName;
+        _preferredMultiplayerSaveSlot = _localHostSlot;
+        if (dc.Main.Class.ME?.options is { } options) options.curSlot = _localHostSlot;
+        _menuTransport = ConnectionTransport.Lan;
+        _menuSelection = NetRole.Host;
+        StartHostServerOnly();
+        if (NetRef?.IsAlive != true || NetRef.ListenerEndpoint?.Port != _mpPort)
+            throw new InvalidOperationException("Local listener unavailable");
+        seat.PublishHost();
+        ShowHostStatusMenu(screen);
     }
 
     internal static string GuestLoadingText(int progress) => progress switch
@@ -154,10 +179,11 @@ internal static partial class LobbySession
 
     private static void LocalFailed(TitleScreen screen)
     {
-        StopNetworkFromMenu("local_failed");
+        if (_localStart == LocalStart.Preparing) EndLocalLobby();
+        else StopNetworkFromMenu("local_failed");
         ShowConnectionErrorPopup(screen, LocalText("Local co-op", "Локальная игра"),
-            LocalText("Could not start Player 2. Check free space and the mod log.",
-                "Не удалось запустить игрока 2. Проверьте место на диске и лог мода."), () => ShowLocalSetup(screen));
+            LocalText("Player 2 could not start. See [LocalCoop] in log_latest.log.",
+                "Игрок 2 не запущен. См. [LocalCoop] в log_latest.log."), () => ShowLocalSetup(screen));
     }
 
     private static void EndLocalLobby()
@@ -212,9 +238,25 @@ internal static partial class LobbySession
         if (now - _localTitleAt < 1500) return;
         if (now - _localTitleAt > (seat.MenuHost ? 300000 : 90000))
         {
-            _localStart = LocalStart.Finished;
             _log?.Warning("[LocalCoop] Lobby startup timed out");
             if (seat.MenuHost) LocalFailed(screen);
+            else _localStart = LocalStart.Finished;
+            return;
+        }
+        if (seat.MenuHost && _localStart == LocalStart.Preparing)
+        {
+            if (!seat.GuestWindowReady)
+            {
+                var progress = seat.GuestProgress;
+                if (_shownGuestProgress != progress) ShowLocalPreparation(screen, progress);
+                return;
+            }
+            try { StartPreparedLocalHost(screen, seat); }
+            catch (Exception ex)
+            {
+                _log?.Error(ex, "[LocalCoop] Host startup failed");
+                LocalFailed(screen);
+            }
             return;
         }
         if (_localStart == LocalStart.WaitForTitle)
