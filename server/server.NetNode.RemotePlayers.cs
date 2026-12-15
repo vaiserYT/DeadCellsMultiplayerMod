@@ -36,7 +36,9 @@ public sealed partial class NetNode
         public string HeadAnim = string.Empty;
         public bool HasHeadAnim;
         public readonly RemoteLoadout Loadout = new();
-        public HeroPose? Pose;
+        public readonly PoseHistory<HeroPose> Poses = new();
+        public readonly PoseHistory<HeadPose> Heads = new();
+        public ActionTrack? Actions;
 
         public RemotePlayerState(int id)
         {

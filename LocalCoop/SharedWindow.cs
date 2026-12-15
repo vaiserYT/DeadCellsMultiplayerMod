@@ -86,14 +86,20 @@ internal sealed class SharedWindow(MemoryMappedViewAccessor view)
     internal static (int X,int Y,int W,int H) Area(int seat,int w,int h) =>
         seat == 0 ? (0, 0, w/2, h) : (w/2, 0, w-w/2, h);
 
+    // Bytes 24..27 are set by the guest on its render thread, not when
+    // the launcher starts. Leave the host window alone during file preparation.
+    internal const int GuestWindowReady = 24;
+    internal const int GuestProgress = 28;
     internal bool TryLayout(nint window, int seat, long now, out (int,int,int,int) area)
     {
         area = default;
         if (seat == 1 && view.ReadInt32(12) != 0) { HideGuest(); return false; }
         if (now < _next) return false;
         _next = now + 125;
+        if (Owner == 0 && seat == 0 && view.ReadInt32(GuestWindowReady) == 0) return false;
         if (Owner == 0 && seat == 1)
         {
+            view.Write(GuestWindowReady, 1);
             var frame = (nint)view.ReadInt64(16);
             if (frame == 0 || GetWindowThreadProcessId(frame, out var pid) == 0 ||
                 pid != view.ReadInt32(0)) return false;

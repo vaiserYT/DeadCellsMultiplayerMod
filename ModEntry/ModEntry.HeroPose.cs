@@ -8,6 +8,8 @@ public partial class ModEntry
 {
     private NetNode.HeroPose _sentPose;
     private long _poseHeartbeat;
+    private NetNode.HeadPose _sentHead;
+    private long _headHeartbeat;
     private long _equipmentHeartbeat;
 
     // Boot keeps updating while scripted sequences suspend Hero.update. Sample only after
@@ -25,13 +27,27 @@ public partial class ModEntry
             var now = Environment.TickCount64;
             if (!_localFakeDead && sprite.groupName is { } name)
             {
-                var pose = new NetNode.HeroPose(FrameCount, level, branch, name.ToString(), sprite.frame, hero.dir,
+                var stamp = (long)NetNode.LocalClockMs();
+                var pose = new NetNode.HeroPose(stamp, level, branch, name.ToString(), sprite.frame, hero.dir,
                     _glowSprite == sprite.HashlinkPointer ? _weaponGlow : "");
-                if (now >= _poseHeartbeat || pose != (_sentPose with { Sequence = FrameCount }))
+                if (now >= _poseHeartbeat || pose != (_sentPose with { Sequence = stamp }))
                 {
                     net.SendHeroPose(pose);
                     _sentPose = pose;
-                    _poseHeartbeat = now + 300;
+                    _poseHeartbeat = now + 120;
+                }
+                if (hero.heroHead is { } source)
+                {
+                    var skin = source.forcedCustomHead?.item?.ToString() ?? dc.Main.Class.ME?.user?.heroHeadSkin?.ToString() ?? "BaseFlame";
+                    var head = new NetNode.HeadPose(stamp, level, branch, skin,
+                        Velocity(hero.dx + hero.bdx), Velocity(hero.dy + hero.bdy),
+                        Part(source.customHeadSpr), Part(source.eye), Part(source.customBackSpr));
+                    if (now >= _headHeartbeat || head != (_sentHead with { Sequence = stamp }))
+                    {
+                        net.SendHeadPose(head);
+                        _sentHead = head;
+                        _headHeartbeat = now + 120;
+                    }
                 }
                 if (now >= _equipmentHeartbeat)
                 {
@@ -44,14 +60,28 @@ public partial class ModEntry
             {
                 var ghost = clients[i];
                 if (ghost == null || ghost.destroyed || clientLastDownedOffsets[i] ||
-                    !net.TryGetHeroPose(clientIds[i], out var pose) ||
+                    !net.TryGetHeroPose(clientIds[i], out var pose, out var head) ||
                     pose.Level != level || pose.Branch != branch) continue;
                 var target = ghost.spr;
                 if (target == null || target.destroyed || target.HashlinkPointer == sprite.HashlinkPointer) continue;
                 try
                 {
                     ghost.dir = pose.Dir;
-                    ApplyPose(target, pose);
+                    ApplyFrame(target, pose.Group, pose.Frame);
+                    if (clientHeads[i] is { } replica)
+                    {
+                        bool matches = head.Level == level && head.Branch == branch &&
+                            head.Skin == replica.forcedCustomHead?.item?.ToString();
+                        replica.HasHeadPose = matches;
+                        replica.MotionX = matches ? head.Dx / 64.0 : 0;
+                        replica.MotionY = matches ? head.Dy / 64.0 : 0;
+                        if (matches)
+                        {
+                            ApplyFrame(replica.customHeadSpr, head.Main.Group, head.Main.Frame);
+                            ApplyFrame(replica.eye, head.Eye.Group, head.Eye.Frame);
+                            ApplyFrame(replica.customBackSpr, head.Back.Group, head.Back.Frame);
+                        }
+                    }
                     if (pose.Glow.Length != 0 && (ghost.LastGlow != pose.Glow || ghost.GlowSprite != target.HashlinkPointer)
                         && NetNode.WeaponGlow.TryRead(pose.Glow, out var glow))
                     {
@@ -69,6 +99,7 @@ public partial class ModEntry
                 }
                 catch (Exception ex) { LogVisualSyncFailureOnce("remote pose", ex); }
             }
+            SyncKingActions(net, hero, sprite, level, branch, now);
             // Hero.update can still have the preceding pose, and can be skipped
             // by cinematics. Resolve every head bone after the final body frame.
             if (dc.pr.Game.Class.ME != null)
@@ -84,23 +115,32 @@ public partial class ModEntry
         catch (Exception ex) { LogVisualSyncFailureOnce("pose", ex); }
     }
 
-    private static void ApplyPose(HSprite sprite, NetNode.HeroPose pose)
+    private static int Velocity(double value) => Math.Clamp((int)Math.Round(value * 64), -1024, 1024);
+
+    private static NetNode.HeadPart Part(HSprite? sprite) =>
+        sprite?.groupName is { } name ? new(name.ToString(), sprite.frame) : new("", 0);
+
+    private static void ApplyFrame(HSprite? sprite, string groupName, int frame)
     {
-        // Never dispatch network-provided animation names to play() or its gameplay callbacks.
-        if (sprite.groupName?.ToString() == pose.Group)
+        if (sprite == null || sprite.destroyed || string.IsNullOrEmpty(groupName)) return;
+        // HSprite.sync runs AFTER Boot.update. An old idle/jump state would
+        // advance again after anchoring the head, even on unchanged groups.
+        if (sprite._animManager is { needUpdates: true } manager)
         {
-            if (sprite.frame != pose.Frame && sprite.group?.frames is { } frames && pose.Frame < frames.length)
-                sprite.setFrame(pose.Frame);
+            manager.stopWithoutStateAnims(null, null);
+            manager.needUpdates = false;
+        }
+        // Never dispatch network-provided animation names to play() or its gameplay callbacks.
+        if (sprite.groupName?.ToString() == groupName)
+        {
+            if (sprite.frame != frame && sprite.group?.frames is { } frames && frame < frames.length)
+                sprite.setFrame(frame);
             return;
         }
         var lib = sprite.lib;
-        var name = pose.Group.AsHaxeString();
-        if (lib?.groups?.get(name) is not LibGroup group || group.frames == null || pose.Frame >= group.frames.length)
+        var name = groupName.AsHaxeString();
+        if (lib?.groups?.get(name) is not LibGroup group || group.frames == null || frame >= group.frames.length)
             return;
-        int frame = pose.Frame;
-        // stopAllAnims=true re-enables KingSkin's state machine. It selects jump
-        // during HSprite.sync, after Boot.update, even for a grounded remote player.
-        sprite._animManager?.stopWithoutStateAnims(name, frame);
         bool stop = false;
         sprite.set(lib, name, ref frame, ref stop);
     }

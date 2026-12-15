@@ -160,6 +160,31 @@ public sealed class MobWireTransportTests
     }
 
     [Theory]
+    [InlineData("EXITREADY|2|708|45|1|1|0|1|PrisonRoof|Challenge", "EXITREADY|2|725|45|1|1|0|1|PrisonRoof|Challenge")]
+    [InlineData("EXITCOMMIT|8|708|45|PrisonRoof|Challenge", "EXITCOMMIT|8|725|45|PrisonRoof|Challenge")]
+    [InlineData("INTERFIX|1|btn|702|42|secret|PrisonRoof#0", "INTERFIX|1|btn|719|42|secret|PrisonRoof#0")]
+    [InlineData("EXITCOMMIT|8|12|24|Challenge|PrisonRoof", null)]
+    [InlineData("EXITREADY|2|10|20|1|1|0|1|PrisonRoof", null)]
+    [InlineData("INTERFIX|1|btn|702|42|bridge|PrisonRoof#0", null)]
+    public void RiftSimulationOnlyMovesRiftEntrances(string line, string? expected)
+    {
+        Assert.Equal(expected ?? line, Tools.NetConditionSimulator.ShiftRift(line, 17));
+        Assert.Equal(line, Tools.NetConditionSimulator.ShiftRift(expected ?? line, -17));
+    }
+
+    [Theory]
+    [InlineData("2|708|45|1|1|0|1|PrisonRoof", false)]
+    [InlineData("2|708|45|1|1|0|1|PrisonRoof|Challenge", true)]
+    public void ExitReadyPreservesRiftIdentityAcrossHostForwarding(string payload, bool rift)
+    {
+        Assert.True(NetNode.TryParseExitReadyPayload(payload, 2, true, out var state));
+        Assert.Equal(rift, state.ChallengeRift);
+        Assert.Equal("PrisonRoof", state.LevelId);
+        Assert.Equal(708, state.DoorCx);
+        Assert.Equal("EXITREADY|" + payload + "\n", NetNode.BuildExitReadyLine(state));
+    }
+
+    [Theory]
     [InlineData("ANIM|2|idle||")]
     [InlineData("HEADANIM|2|headIdle")]
     [InlineData("HP|2|100|100|100|0|0")]

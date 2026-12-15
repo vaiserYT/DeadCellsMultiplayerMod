@@ -35,6 +35,7 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
         public string? RemoteSkinId;
         public string? RemoteHeadSkinId;
         public KingWeaponsManager? kingWeaponsManager;
+        internal readonly KingActions Actions = new();
         internal string? LastGlow;
         internal nint GlowSprite;
         private DiveAttack? remoteDiveAttack;
@@ -1110,6 +1111,7 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
         internal void PrepareForNetworkTransition()
         {
             _networkTransitionRetired = true;
+            Actions.Clear();
             DisposeKingWeaponsManager();
             DisposeRemoteDiveAttack();
             remoteDiveSkillInfos = null;

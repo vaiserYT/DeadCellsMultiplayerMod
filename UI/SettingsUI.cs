@@ -205,6 +205,7 @@ public class SettingsUI :
             Ref<bool>.From(ref enabledNow),
             widgetParent);
 
+        AddSectionLabel(self, widgetParent, LobbySession.LocalText("Enemy health", "Здоровье врагов"));
         double mobsHpValue = MultiplayerSettingsStorage.MobsHpMultiplier;
         double mobsHpStep = 0.10;
         bool mobsHpPercentDisplay = false;
@@ -245,6 +246,7 @@ public class SettingsUI :
             null,
             Ref<int>.Null);
 
+        AddSectionLabel(self, widgetParent, LobbySession.LocalText("Movement", "Движение"));
         bool verticalSyncNow = MultiplayerSettingsStorage.SyncVerticalPosition;
         self.addToggleWidget(
             LobbySession.Localize("Sync vertical position").AsHaxeString(),
@@ -278,7 +280,7 @@ public class SettingsUI :
         if (!MultiplayerSettingsStorage.IsDebugSectionEnabled || self == null || widgetParent == null)
             return;
 
-        AddSectionLabel(self, widgetParent, "Debug");
+        AddSectionLabel(self, widgetParent, LobbySession.LocalText("Debug modules", "Модули отладки"));
 
         foreach (var moduleId in DebugModuleOrder)
         {
@@ -291,6 +293,7 @@ public class SettingsUI :
                 widgetParent);
         }
 
+        AddSectionLabel(self, widgetParent, LobbySession.LocalText("Test character", "Тестовый персонаж"));
         bool immortalNow = MultiplayerSettingsStorage.DebugPlayerImmortal;
         self.addToggleWidget(
             LobbySession.Localize("Player immortal").AsHaxeString(),
@@ -307,6 +310,7 @@ public class SettingsUI :
             Ref<bool>.From(ref explorersRuneNow),
             widgetParent);
 
+        AddSectionLabel(self, widgetParent, LobbySession.LocalText("Diagnostics", "Диагностика"));
         bool mobsSyncTraceNow = MultiplayerSettingsStorage.DebugMobsSyncTrace;
         self.addToggleWidget(
             LobbySession.Localize("Mobs sync trace logging").AsHaxeString(),
@@ -331,6 +335,7 @@ public class SettingsUI :
             Ref<bool>.From(ref showPerfLogsNow),
             widgetParent);
 
+        AddSectionLabel(self, widgetParent, LobbySession.LocalText("Starting perk", "Стартовая мутация"));
         var perkChoices = BuildDebugPerkChoices();
         var selectedPerkIndex = ResolveCurrentDebugPerkIndex(perkChoices);
         var selectedPerk = perkChoices[selectedPerkIndex];

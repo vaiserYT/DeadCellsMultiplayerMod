@@ -57,6 +57,12 @@ namespace DeadCellsMultiplayerMod
             Hook_SaveChoice.onDelete += Hook_SaveChoice_onDelete;
             Hook_SaveChoice.onDispose += Hook_SaveChoice_onDispose;
             Hook_SaveChoice.update += Hook_SaveChoice_update;
+            Hook_SaveChoice.postUpdate += (orig, picker) =>
+            {
+                orig(picker);
+                if (_multiplayerSaveMenuKind != MultiplayerSaveMenuKind.None && !picker.destroyed)
+                    RefreshPickerActions(picker);
+            };
 
             _multiplayerSaveHooksAttached = true;
         }
@@ -97,6 +103,7 @@ namespace DeadCellsMultiplayerMod
             catch (Exception ex)
             {
                 _multiplayerSaveMenuKind = MultiplayerSaveMenuKind.None;
+                _pickingLocalHost = null;
                 _log?.Warning("[NetMod] Failed to open save menu {Kind}: {Message}", kind, ex.Message);
             }
             finally
@@ -108,6 +115,8 @@ namespace DeadCellsMultiplayerMod
         internal static void Hook_TitleScreen_onLeavingSaveMenu(Hook_TitleScreen.orig_onLeavingSaveMenu orig, TitleScreen self)
         {
             var returnRole = _multiplayerSaveMenuReturnRole;
+            bool local = _pickingLocalHost.HasValue;
+            _pickingLocalHost = null;
 
             _multiplayerSaveMenuKind = MultiplayerSaveMenuKind.None;
             _multiplayerSaveMenuOpening = false;
@@ -117,6 +126,15 @@ namespace DeadCellsMultiplayerMod
             _pendingSaveChoiceReflowKind = MultiplayerSaveMenuKind.None;
 
             orig(self);
+
+            if (local)
+            {
+                _multiplayerSaveMenuReturnRole = NetRole.None;
+                self.clearMenu();
+                ShowLocalSetup(self);
+                self.ShouldAutoHideConnectionUI(true);
+                return;
+            }
 
             try
             {
@@ -141,6 +159,7 @@ namespace DeadCellsMultiplayerMod
         internal static void Hook__SaveChoice___constructor__(Hook__SaveChoice.orig___constructor__ orig, SaveChoice self, TitleScreen tween)
         {
             orig(self, tween);
+            if (_pickingLocalHost.HasValue && Tools.TestHarness.Enabled) _testLocalPicker = self;
 
             try
             {
@@ -182,6 +201,16 @@ namespace DeadCellsMultiplayerMod
         {
             if (_multiplayerSaveMenuKind != MultiplayerSaveMenuKind.OriginalSourceSelection)
             {
+                if (_multiplayerSaveMenuKind == MultiplayerSaveMenuKind.MultiplayerSlots && _pickingLocalHost is bool host)
+                {
+                    if (!TryGetSelectedSaveSlot(self, out var slot) || !LocalSlotAllowed(slot)) return;
+                    if (!TryGetSelectedSaveWindow(self, out var window) || window?.si is { exists: true, usable: false }) return;
+                    if (host) _localHostSlot = slot;
+                    else _localGuestSlot = slot;
+                    // Close without the native single-player slot switch and options.save().
+                    self.onCancel();
+                    return;
+                }
                 int? selectedMultiplayerSlot = null;
                 if (_multiplayerSaveMenuKind == MultiplayerSaveMenuKind.MultiplayerSlots &&
                     TryGetSelectedSaveSlot(self, out var selectedSlot))
@@ -201,14 +230,17 @@ namespace DeadCellsMultiplayerMod
 
             if (!TryGetSelectedSourceSaveSlot(self, out var sourceSlot))
                 return;
-            if (!_multiplayerSaveImportTargetSlot.HasValue)
+            if (!_multiplayerSaveImportTargetSlot.HasValue || !LocalSlotAllowed(_multiplayerSaveImportTargetSlot.Value))
                 return;
             if (!CopyOriginalSaveIntoMultiplayerSlot(sourceSlot, _multiplayerSaveImportTargetSlot.Value))
                 return;
 
-            _preferredMultiplayerSaveSlot = _multiplayerSaveImportTargetSlot.Value;
-            SetCurrentSaveSlot(_multiplayerSaveImportTargetSlot.Value);
-            NotifyMultiplayerSaveSlotChanged();
+            if (!_pickingLocalHost.HasValue)
+            {
+                _preferredMultiplayerSaveSlot = _multiplayerSaveImportTargetSlot.Value;
+                SetCurrentSaveSlot(_multiplayerSaveImportTargetSlot.Value);
+                NotifyMultiplayerSaveSlotChanged();
+            }
             _multiplayerSaveImportTargetSlot = null;
             SwitchSaveChoiceStore(self, MultiplayerSaveMenuKind.MultiplayerSlots);
         }
@@ -230,6 +262,8 @@ namespace DeadCellsMultiplayerMod
             if (_multiplayerSaveMenuKind == MultiplayerSaveMenuKind.OriginalSourceSelection)
                 return;
 
+            if (_pickingLocalHost.HasValue && (!TryGetSelectedSaveSlot(self, out var candidate) || !LocalSlotAllowed(candidate)))
+                return;
             int? deletedMultiplayerSlot = null;
             if (_multiplayerSaveMenuKind == MultiplayerSaveMenuKind.MultiplayerSlots &&
                 TryGetSelectedSaveSlot(self, out var selectedSlot))
@@ -249,6 +283,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static void Hook_SaveChoice_onDispose(Hook_SaveChoice.orig_onDispose orig, SaveChoice self)
         {
+            if (ReferenceEquals(_testLocalPicker, self)) _testLocalPicker = null;
             try
             {
                 orig(self);
@@ -281,6 +316,32 @@ namespace DeadCellsMultiplayerMod
             }
 
             orig(self);
+        }
+
+        // Native SaveChoice restores its action labels whenever the cursor moves.
+        // Keep the single import shortcut and only advertise actions that are allowed.
+        private static void RefreshPickerActions(SaveChoice self)
+        {
+            bool source = _multiplayerSaveMenuKind == MultiplayerSaveMenuKind.OriginalSourceSelection;
+            bool busy = !source && _pickingLocalHost.HasValue &&
+                TryGetSelectedSaveSlot(self, out var slot) && !LocalSlotAllowed(slot);
+            if (!source && _pickingLocalHost is bool host && self.saves is { } cards)
+            {
+                var taken = host ? _localGuestSlot : _localHostSlot;
+                if (taken >= 0 && taken < cards.length && cards.getDyn(taken) is SaveWindow card)
+                    card.alpha = .48;
+            }
+            // The game sets visible again during the controls animation. Keep
+            // native actions alive for bindings and mask only their presentation.
+            if (GetControlLabel(self, 1) is { } copy) copy.alpha = 0;
+            if (GetControlLabel(self, 0) is { } delete) delete.alpha = busy || source ? 0 : 1;
+            if (_pickingLocalHost.HasValue && GetControlLabel(self, 2) is { } confirm)
+                confirm.alpha = busy ? 0 : 1;
+            if (_multiplayerSaveImportControlLabel is { } import && import.visible != (!source && !busy))
+            {
+                import.set_visible(!source && !busy);
+                self.fControlLabel?.reflow();
+            }
         }
 
         internal static dc.String Hook__Save_fileName(Hook__Save.orig_fileName orig, int? slot)
@@ -318,6 +379,13 @@ namespace DeadCellsMultiplayerMod
 
         internal static bool ShouldUseMultiplayerSaveStore()
         {
+#if DCMM_BETA
+            // The ending can load a fresh User after the lobby has already gone
+            // away. Keep the entire lifetime of a pinned QA process isolated.
+            if (DeadCellsMultiplayerMod.Tools.TestHarness.Enabled &&
+                !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DCCM_SAVE_SLOT")))
+                return true;
+#endif
             // A write that must not reach a main slot outranks every menu and session state.
             if (IsMultiplayerStoreWriteForced)
                 return true;
@@ -415,6 +483,7 @@ namespace DeadCellsMultiplayerMod
             SetControlLabelVisible(self, 1, false);
             EnsureImportControlLabel(self);
             TrySelectPreferredMultiplayerSlot(self);
+            EnsureCurrentSaveChoiceTitle(self);
             self.fControlLabel?.reflow();
         }
 
@@ -526,13 +595,16 @@ namespace DeadCellsMultiplayerMod
         {
             if (_multiplayerSaveMenuKind != MultiplayerSaveMenuKind.MultiplayerSlots)
                 return false;
+            if (_pickingLocalHost.HasValue && !TryGetSelectedSaveSlot(self, out _)) return false;
             if (!TryResolveImportTargetSlot(self, out var targetSlot))
                 targetSlot = ResolveSaveSlotNumber(null);
             if (targetSlot < 0)
                 targetSlot = 0;
 
+            if (!LocalSlotAllowed(targetSlot)) return false;
             _multiplayerSaveImportTargetSlot = targetSlot;
-            _preferredMultiplayerSaveSlot = targetSlot;
+            if (_pickingLocalHost.HasValue) _localHighlight = targetSlot;
+            else _preferredMultiplayerSaveSlot = targetSlot;
             SwitchSaveChoiceStore(self, MultiplayerSaveMenuKind.OriginalSourceSelection);
             return true;
         }
@@ -607,7 +679,7 @@ namespace DeadCellsMultiplayerMod
         internal static void EnsureCurrentSaveChoiceTitle(SaveChoice self)
         {
             var title = self?.title;
-            if (title == null)
+            if (self == null || title == null)
                 return;
 
             try
@@ -619,7 +691,13 @@ namespace DeadCellsMultiplayerMod
                             title.set_text(MakeHLString(Localize("Choose original save to copy")));
                         break;
                     case MultiplayerSaveMenuKind.MultiplayerSlots:
-                        if (string.Equals(title.rawText?.ToString(), Localize("Choose original save to copy"), StringComparison.OrdinalIgnoreCase))
+                        if (_pickingLocalHost.HasValue)
+                        {
+                            bool busy = TryGetSelectedSaveSlot(self, out var slot) && !LocalSlotAllowed(slot);
+                            var text = LocalPickerTitle(busy);
+                            if (title.rawText?.ToString() != text) title.set_text(MakeHLString(text));
+                        }
+                        else if (string.Equals(title.rawText?.ToString(), Localize("Choose original save to copy"), StringComparison.OrdinalIgnoreCase))
                             title.set_text(MakeHLString(ResolveSavedGamesTitle()));
                         break;
                 }
@@ -740,13 +818,13 @@ namespace DeadCellsMultiplayerMod
                 _multiplayerSaveImportControlLabel = existing;
                 RemoveDuplicateImportControlLabels(self, existing);
                 existing.set_visible(true);
-                existing.tfLabel?.set_text(MakeHLString(Localize("Copy your save in that slot")));
+                existing.tfLabel?.set_text(MakeHLString(LocalText("Import save", "Импортировать")));
                 existing.reflow();
                 self.fControlLabel.reflow();
                 return;
             }
 
-            var importLabel = new ControlLabel(CreateActionArray(CopyActionCode), MakeHLString(Localize("Copy your save in that slot")), null, null, null, null);
+            var importLabel = new ControlLabel(CreateActionArray(CopyActionCode), MakeHLString(LocalText("Import save", "Импортировать")), null, null, null, null);
             importLabel.set_visible(true);
             importLabel.reflow();
             _multiplayerSaveImportControlLabel = importLabel;
@@ -762,11 +840,11 @@ namespace DeadCellsMultiplayerMod
 
             for (var i = 0; i < children.length; i++)
             {
-                if (children.array[i] is not ControlLabel label)
+                if (children.getDyn(i) is not ControlLabel label)
                     continue;
 
                 var rawText = label.tfLabel?.rawText?.ToString();
-                if (string.Equals(rawText, Localize("Copy your save in that slot"), StringComparison.Ordinal))
+                if (string.Equals(rawText, LocalText("Import save", "Импортировать"), StringComparison.Ordinal))
                     return label;
             }
 
@@ -782,11 +860,11 @@ namespace DeadCellsMultiplayerMod
 
             for (var i = children.length - 1; i >= 0; i--)
             {
-                if (children.array[i] is not ControlLabel label || ReferenceEquals(label, keep))
+                if (children.getDyn(i) is not ControlLabel label || ReferenceEquals(label, keep))
                     continue;
 
                 var rawText = label.tfLabel?.rawText?.ToString();
-                if (!string.Equals(rawText, Localize("Copy your save in that slot"), StringComparison.Ordinal))
+                if (!string.Equals(rawText, LocalText("Import save", "Импортировать"), StringComparison.Ordinal))
                     continue;
 
                 controlParent.removeChild(label);
@@ -809,7 +887,7 @@ namespace DeadCellsMultiplayerMod
             if (children == null || index < 0 || index >= children.length)
                 return null;
 
-            return children.array[index] as ControlLabel;
+            return children.getDyn(index) as ControlLabel;
         }
 
         internal static ArrayBytes_Int CreateActionArray(int actionCode)
@@ -829,10 +907,9 @@ namespace DeadCellsMultiplayerMod
 
         internal static void TrySelectPreferredMultiplayerSlot(SaveChoice self)
         {
-            if (self == null || !_preferredMultiplayerSaveSlot.HasValue)
-                return;
-
-            var targetSlot = _preferredMultiplayerSaveSlot.Value;
+            int? preferred = _pickingLocalHost.HasValue ? _localHighlight : _preferredMultiplayerSaveSlot;
+            if (self == null || !preferred.HasValue) return;
+            var targetSlot = preferred.Value;
             var saves = self.saves;
             if (saves == null)
                 return;
@@ -856,7 +933,7 @@ namespace DeadCellsMultiplayerMod
 
             for (var i = 0; i < saves.length; i++)
             {
-                if (saves.array[i] is not SaveWindow window || window.si == null || window.si.index != targetSlot)
+                if (saves.getDyn(i) is not SaveWindow window || window.si == null || window.si.index != targetSlot)
                     continue;
 
                 try
@@ -886,7 +963,7 @@ namespace DeadCellsMultiplayerMod
             if (selectedIndex < 0 || selectedIndex >= saves.length)
                 return false;
 
-            window = saves.array[selectedIndex] as SaveWindow;
+            window = saves.getDyn(selectedIndex) as SaveWindow;
             return window != null;
         }
 

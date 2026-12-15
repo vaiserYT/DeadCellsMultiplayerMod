@@ -90,7 +90,9 @@ namespace DeadCellsMultiplayerMod
                     continue;
                 }
 
-                if (!ShouldUpdateGhostHead(i, client, now))
+                // A new pose needs its own head anchor even for an idle body
+                // whose entity visibility flag hasn't caught up with the camera.
+                if (!client.visible && !ShouldUpdateGhostHead(i, client, now))
                 {
                     throttledHeads++;
                     continue;
@@ -702,7 +704,7 @@ namespace DeadCellsMultiplayerMod
                                     $"remoteId={remote.Id} slot={index} label={newLabel}"));
                     }
 
-                    if (remote.HasHeadAnim &&
+                    if (remote.HasHeadAnim && clientHeads[index]?.HasHeadPose != true &&
                         !string.IsNullOrWhiteSpace(remote.HeadAnim) &&
                         !string.Equals(clientLastHeadAnims[index], remote.HeadAnim, StringComparison.Ordinal))
                     {
@@ -1704,7 +1706,9 @@ namespace DeadCellsMultiplayerMod
             // may also arrive after its animation. Only cache a successful play.
             var manager = client?.head?.customHeadSpr?._animManager;
             if (manager == null || string.IsNullOrWhiteSpace(anim)) return false;
-            var playback = manager.play(anim.AsHaxeString(), null, null);
+            var name = anim.AsHaxeString();
+            if (client?.head?.customHeadSpr?.lib?.groups?.get(name) == null) return false;
+            var playback = manager.play(name, null, null);
             if (playback == null) return false;
             playback.loop(null);
             manager.genSpeed = 0.4;

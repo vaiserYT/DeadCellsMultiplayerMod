@@ -15,7 +15,7 @@ namespace DeadCellsMultiplayerMod.KingHead
     {
         private Hero? me;
         private GhostKing? king;
-        private FPoint? kingLastHeadPos;
+        private Hero? _visualHero;
         private bool _particlesHidden;
         internal string? AnchorGroup { get; private set; }
         internal int AnchorFrame { get; private set; }
@@ -74,6 +74,18 @@ namespace DeadCellsMultiplayerMod.KingHead
             // HeroHead owns the FX atlas, pool and batches. Keep them together:
             // the body sprite supplies coordinates, not the texture for particles.
             base.init(parent, fromUI, ref fromUI1);
+            // init binds Game.ME.hero. Never let its movement, sprite or idle
+            // state drive the remote head (including callbacks during render).
+            // The parameterless proxy does not register a gameplay entity.
+            if (king != null && me != null)
+            {
+                _visualHero = new Hero
+                {
+                    spr = king.spr, mainSkillsManager = me.mainSkillsManager,
+                    affects = king.affects, lastHeadPos = new FPoint(0, 0)
+                };
+                hero = _visualHero;
+            }
             _particlesHidden = false;
             _lastForcedPosX = _lastForcedPosY = double.NaN;
             TintBaseHeadEye(forcedCustomHead?.item?.ToString() == "BaseFlame");
@@ -84,9 +96,18 @@ namespace DeadCellsMultiplayerMod.KingHead
 
         private bool TryBindHead(string id)
         {
+            var info = ResolveHead(id);
+            if (info == null) return false;
+            forcedCustomHead = info;
+            _customHeadInfoCache = info;
+            return true;
+        }
+
+        internal static Hashlink.Virtuals.virtual_atlas_glowData_item_particleEffects_properties_? ResolveHead(string id)
+        {
             var rows = ModEntry.customHeads;
             if (rows?.array == null)
-                return false;
+                return null;
             for (int i = 0; i < rows.array.length; i++)
             {
                 var row = rows.getDyn(i);
@@ -103,11 +124,9 @@ namespace DeadCellsMultiplayerMod.KingHead
                 info.glowData = HeadEntries(row.glowData);
                 info.particleEffects = HeadEntries(row.particleEffects);
                 info.properties = HeadEntries(row.properties);
-                forcedCustomHead = info;
-                _customHeadInfoCache = info;
-                return true;
+                return info;
             }
-            return false;
+            return null;
         }
 
         // CDB collections can be either a native array or an ArrayDyn wrapper.
@@ -149,7 +168,17 @@ namespace DeadCellsMultiplayerMod.KingHead
 
             // The parent is the remote body sprite. Its transform already handles
             // facing and world position, so use the bone in sprite-local space.
-            var bone = king!.ResolveHeadSkeleton();
+            if (king!.Actions.HideHead)
+            {
+                headNormalSb?.set_visible(false);
+                headAddSb?.set_visible(false);
+                customHeadSpr?.set_visible(false);
+                customBackSpr?.set_visible(false);
+                eye?.set_visible(false);
+                _particlesHidden = true;
+                return;
+            }
+            var bone = king.ResolveHeadSkeleton();
             if (bone != null && sprite.frameData is { } frameData && sprite.pivot is { } pivot)
             {
                 var frame = sprite.frame;
@@ -172,52 +201,34 @@ namespace DeadCellsMultiplayerMod.KingHead
 
         private void UpdateHeadFxWithKingContext(double c1)
         {
-            var hero = me;
+            var actor = _visualHero;
             var ghost = king;
-            if (hero == null || ghost == null || ghost.spr == null)
+            if (actor == null || ghost?.spr == null) return;
+            actor.spr = ghost.spr;
+            actor.visible = ghost.visible;
+            actor.sprAlpha = ghost.spr.alpha;
+            actor.dir = ghost.dir;
+            actor.dx = MotionX;
+            actor.dy = MotionY;
+            base.updateHeadFx(c1);
+            postUpdate();
+            if (_particlesHidden == actor.visible)
             {
-                return;
+                headNormalSb?.set_visible(actor.visible);
+                headAddSb?.set_visible(actor.visible);
+                _particlesHidden = !actor.visible;
             }
-
-            var savedLastHeadPos = hero.lastHeadPos;
-            bool savedHeroVisible;
-            try { savedHeroVisible = hero.visible; } catch { savedHeroVisible = true; }
-            bool ghostVisible;
-            try { ghostVisible = ghost.visible; } catch { ghostVisible = true; }
-            if (kingLastHeadPos == null)
+            if (!actor.visible)
             {
-                kingLastHeadPos = new FPoint(0, 0);
-            }
-            hero.lastHeadPos = kingLastHeadPos;
-            try { hero.visible = ghostVisible; } catch { }
-
-            try
-            {
-                // Vanilla emits configured particles on its own cooldown. It
-                // restores sprite visibility, but never re-enables our batches.
-                base.updateHeadFx(c1);
-                postUpdate();
-                var hideParticles = !ghostVisible;
-                if (_particlesHidden != hideParticles)
-                {
-                    headNormalSb?.set_visible(ghostVisible);
-                    headAddSb?.set_visible(ghostVisible);
-                    _particlesHidden = hideParticles;
-                }
-                if (!ghostVisible)
-                {
-                    customHeadSpr?.set_visible(false);
-                    customBackSpr?.set_visible(false);
-                    eye?.set_visible(false);
-                }
-            }
-            finally
-            {
-                kingLastHeadPos = hero.lastHeadPos;
-                hero.lastHeadPos = savedLastHeadPos;
-                try { hero.visible = savedHeroVisible; } catch { }
+                customHeadSpr?.set_visible(false);
+                customBackSpr?.set_visible(false);
+                eye?.set_visible(false);
             }
         }
+
+        internal bool HasHeadPose { get; set; }
+        internal double MotionX { get; set; }
+        internal double MotionY { get; set; }
 
         private void TrySetForcedPos(double x, double y)
         {

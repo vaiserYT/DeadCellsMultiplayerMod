@@ -147,6 +147,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 if (!IsHost(LobbySession.NetRef) && !BossSyncHelpers.IsBossMob(mob) && TryDeferCulledClientMobDeath(mob))
                     continue;
 
+                GiantArenaSync.FinishDeath(mob);
                 TryWakeMobForForcedSimulation(mob);
                 try
                 {

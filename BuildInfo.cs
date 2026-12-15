@@ -6,12 +6,11 @@ namespace DeadCellsMultiplayerMod;
 /// </summary>
 internal static class BuildInfo
 {
+    public const string Version = "0.9.0";
 #if DCMM_BETA
     public const string Channel = "beta";
-    public const string Version = "0.9.0";
 #else
     public const string Channel = "stable";
-    public const string Version = "0.8.97";
 #endif
     public static readonly string SourceMarker = $"v{Version}-p{NetworkProtocolVersion}";
 

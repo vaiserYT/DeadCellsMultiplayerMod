@@ -11,9 +11,28 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
     {
         internal void Hook_Mob_setAttackTarget(Hook_Mob.orig_setAttackTarget orig, Mob self, Entity e)
         {
-            // Never substitute another target from inside vanilla's target setter. Elite skills and
-            // normal AI deliberately clear/swap targets while changing state; replacing null or an
-            // invalid target here can leave the behavior tree waiting forever on the old phase.
+            // Native boss callbacks can reacquire the client's Hero between
+            // preUpdate and impact. Keep an explicit network target for that swing.
+            if (e is Hero or KingSkin && IsClient(LobbySession.NetRef))
+            {
+                Entity? chosen;
+                lock (Sync) clientCachedAttackTargetByMob.TryGetValue(self, out chosen);
+                if (chosen != null && chosen.HashlinkPointer != e.HashlinkPointer &&
+                    !IsClientLocalAuthority(self) && IsPreservablePlayerCombatTargetForMob(self, chosen) &&
+                    (!BossSyncHelpers.IsBossMob(self) || !ModEntry.IsLocalBossIntroCineActive()))
+                    e = chosen;
+            }
+
+            // Only protect a live player-to-player handoff. Scripted clears,
+            // decoys and boss phase changes must still reach the native setter.
+            if (e is Hero or KingSkin && self.aTarget is { } current &&
+                current is Hero or KingSkin && current.HashlinkPointer != e.HashlinkPointer &&
+                IsHost(LobbySession.NetRef) && !BossSyncHelpers.IsBossMob(self) &&
+                session.Registry.IsSyncMob(self) && IsMobHostileToPlayers(self) &&
+                IsPreservablePlayerCombatTargetForMob(self, current) &&
+                IsPlayerCombatTargetStillRelevant(self, current))
+                return;
+
             orig(self, e);
         }
 
@@ -334,15 +353,24 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             var net = LobbySession.NetRef;
             if (mob == null || net == null || !IsHost(net))
                 return 0;
-            try { return ResolveHostTargetUserId(mob.aTarget, net.id); }
+            return PlayerTargetId(mob, net.id);
+        }
+
+        internal int PlayerTargetId(Mob mob, int localId)
+        {
+            try { return ResolveHostTargetUserId(mob.aTarget, localId); }
             catch { return 0; }
         }
 
-        /// <summary>Client: adopt the host boss's current target (from the boss state) as the enforced one.</summary>
-        internal void ApplyHostBossTargetUserId(Mob mob, int targetUserId)
+        /// <summary>Client: adopt the host's current player target as the enforced one.</summary>
+        internal void ApplyHostPlayerTargetUserId(Mob mob, int targetUserId)
         {
-            if (mob == null || targetUserId <= 0 || !IsClient(LobbySession.NetRef))
+            if (mob == null || !IsClient(LobbySession.NetRef)) return;
+            if (targetUserId == 0)
+            {
+                lock (Sync) clientCachedAttackTargetByMob.Remove(mob);
                 return;
+            }
             if (!TryResolveClientDirectPlayerCombatTarget(mob, targetUserId, out var target))
                 return;
             lock (Sync)

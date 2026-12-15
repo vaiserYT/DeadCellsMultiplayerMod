@@ -152,7 +152,12 @@ def analyze(rows):
                     if cx is not None and cy is not None and any(
                             abs(z["x"] - (cx + .5)*24) < 380 and abs(z["y"] - (cy+1)*24) < 220
                             for z in (m, n)):
-                        near.append(math.hypot(m["x"]-n["x"], m["y"]-n["y"]))
+                        distance = math.hypot(m["x"]-n["x"], m["y"]-n["y"])
+                        near.append(distance)
+                        # A single late update is expected. Flag four tiles of
+                        # separation only if it persists for the same replica.
+                        if distance > 4 * 24:
+                            delta.add(("position mismatch", ident))
         for kind, _ in delta:
             divergences[kind] = divergences.get(kind, 0) + 1
         active = {key: active.get(key, now) for key in delta}

@@ -217,13 +217,22 @@ public partial class ModEntry
                 _drawingEffect = true;
                 try
                 {
-                    if (TestHarness.Enabled && fx.Kind is (>= EffectKind.Fire and < EffectKind.Projectile) or EffectKind.Shot)
+                    if (TestHarness.Enabled && fx.Kind is (>= EffectKind.Fire and < EffectKind.Projectile) or >= EffectKind.Shot)
                         Logger.Information("[WeaponVisual] receive={Effect} oil={Oil}", fx.Kind, fx.Hit);
                     switch (fx.Kind)
                     {
                         case EffectKind.Projectile:
                         case EffectKind.ProjectileEnd:
                             DrawThrow(fx, ghost.spr, receivedAt);
+                            break;
+                        case EffectKind.ItemCharge:
+                            world.majorItemCharge(fx.X, fx.Y, fx.Inner ?? 0xffffff, Math.Min(2, fx.Speed/1000.0));
+                            break;
+                        case EffectKind.ItemShine:
+                            world.majorItemShine(fx.X, fx.Y, fx.Inner ?? 0xffffff);
+                            break;
+                        case EffectKind.ItemPick:
+                            world.majorItemPick(fx.X, fx.Y, fx.Inner ?? 0xffffff);
                             break;
                         case EffectKind.Shot:
                             world.shoot(fx.X, fx.Y, fx.Curve / 80.0, fx.Inner ?? 0xffffff);

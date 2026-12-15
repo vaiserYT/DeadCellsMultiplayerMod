@@ -14,7 +14,7 @@ internal static partial class LobbySession
     private static System.Diagnostics.Process? _guest;
     private static (string ip, int port, string user) _beforeLocal;
     private static bool _closingGuest;
-    private static string LocalText(string en, string ru) =>
+    internal static string LocalText(string en, string ru) =>
         dc.Main.Class.ME?.options?.lang?.ToString()?.StartsWith("ru", StringComparison.OrdinalIgnoreCase) == true ? ru : en;
 
     private static int _localHostSlot = -1, _localGuestSlot;
@@ -34,14 +34,14 @@ internal static partial class LobbySession
         InitLocalSettings();
         UiBegin();
         UiInfo(LocalText("Local co-op", "Локальная игра"), 0xF7FC65);
-        UiInfo(LocalText("Choose two different multiplayer saves.", "Выберите два разных сетевых сохранения."), 0x9098A8);
+        UiInfo(LocalText("Choose a name and a different save for each player.", "Выберите имена и разные сохранения для игроков."), 0x9098A8);
         for (int i = 0; i < 2; i++)
         {
             bool host = i == 0;
             string name = host ? _localHostName : _localGuestName;
             int slot = host ? _localHostSlot : _localGuestSlot;
             string player = LocalText("Player ", "Игрок ") + (i + 1);
-            UiButton(player + "   " + name, () => OpenTextInput(screen, player, name, value =>
+            UiButton(name, () => OpenTextInput(screen, player, name, value =>
             {
                 if (!string.IsNullOrWhiteSpace(value))
                 {
@@ -52,7 +52,7 @@ internal static partial class LobbySession
                 ShowLocalSetup(screen);
             }), LocalText("Edit name", "Изменить имя"));
             UiButton(FormatLocalized("Save: Slot {0}", slot + 1), () => ShowLocalSlots(screen, host),
-                LocalText("Choose multiplayer save", "Выбрать сетевой сейв"));
+                LocalText("Choose save", "Выбрать сохранение"));
         }
         string device = _controls switch
         {
@@ -64,47 +64,50 @@ internal static partial class LobbySession
         UiButton(LocalText("Create lobby", "Создать лобби"), () => CreateLocalLobby(screen, _controls),
             LocalText("Play in one window", "Играть в одном окне"), LocalControls.ValidSlots(_localHostSlot, _localGuestSlot), 0x59D5FF);
         UiButton(Localize("Back"), () => ShowMultiplayerMenu(screen), Localize("Back to multiplayer menu"));
-        UiCommit(hubLayout: true);
+        UiCommit(page: MenuPage.Seats);
     }
+
+    // The native picker belongs to the title screen. Only remember whose choice
+    // is being edited here. Neither seat takes over options.curSlot until launch.
+    private static bool? _pickingLocalHost;
+    private static int _localHighlight;
 
     private static void ShowLocalSlots(TitleScreen screen, bool host)
     {
-        UiBegin();
-        UiInfo(host ? _localHostName : _localGuestName, 0xF7FC65);
-        UiInfo(LocalText("Multiplayer saves", "Сетевые сохранения"), 0x9098A8);
-        int taken = host ? _localGuestSlot : _localHostSlot;
-        for (int index = 0; index < LocalControls.SlotCount; index++)
-        {
-            int slot = index;
-            bool busy = slot == taken;
-            var path = GetAbsoluteSavePath(GetMultiplayerSaveRelativeFilePath(slot));
-            string label = busy ? LocalText("Taken", "Занят") :
-                File.Exists(path) ? File.GetLastWriteTime(path).ToString("dd.MM.yyyy HH:mm") : LocalText("Empty", "Пусто");
-            UiButton(FormatLocalized("Save: Slot {0}", slot + 1), () =>
-            {
-                if (host) _localHostSlot = slot;
-                else _localGuestSlot = slot;
-                ShowLocalSetup(screen);
-            }, label, !busy);
-        }
-        UiButton(Localize("Back"), () => ShowLocalSetup(screen), Localize("Back to multiplayer menu"));
-        UiCommit(hubLayout: true);
+        _pickingLocalHost = host;
+        _localHighlight = host ? _localHostSlot : _localGuestSlot;
+        OpenMultiplayerSlotMenu(screen);
+    }
+
+    private static bool LocalSlotAllowed(int slot) => _pickingLocalHost switch
+    {
+        true => LocalControls.ValidSlots(slot, _localGuestSlot),
+        false => LocalControls.ValidSlots(_localHostSlot, slot),
+        null => true
+    };
+
+    private static string LocalPickerTitle(bool busy)
+    {
+        string player = _pickingLocalHost == true ? "1" : "2";
+        string other = player == "1" ? "2" : "1";
+        return busy ? LocalText($"In use by Player {other}", $"Занято игроком {other}") :
+            LocalText($"Player {player}  /  Co-op saves", $"Игрок {player}  /  Сохранения");
     }
 
     private static void ShowLocalControls(TitleScreen screen)
     {
         void Select(string mode) { _controls = mode; ShowLocalSetup(screen); }
         UiBegin();
-        UiInfo(LocalText("Local co-op", "Локальная игра"), 0xF7FC65);
+        UiInfo(LocalText("Controls", "Управление"), 0xF7FC65);
         UiInfo(LocalText("Choose controls for two players in one window.", "Выберите управление для двух игроков в одном окне."), 0x9098A8);
         UiButton(LocalText("Shared keyboard", "Одна клавиатура"), () => Select("keyboard"),
-            LocalText("P1 WASD + J/K    P2 arrows + 1/2", "И1 WASD + J/K    И2 стрелки + 1/2"));
+            LocalText("P1   WASD + J/K      P2   Arrows + 1/2", "И1   WASD + J/K      И2   Стрелки + 1/2"), textColor: _controls == "keyboard" ? 0x59D5FF : null);
         UiButton(LocalText("Keyboard and gamepad", "Клавиатура и геймпад"), () => Select("mixed"),
-            LocalText("P1 WASD + J/K    P2 XInput", "И1 WASD + J/K    И2 XInput"));
+            LocalText("P1 WASD + J/K    P2 XInput", "И1 WASD + J/K    И2 XInput"), textColor: _controls == "mixed" ? 0x59D5FF : null);
         UiButton(LocalText("Two gamepads", "Два геймпада"), () => Select("pads"),
-            LocalText("Connect both XInput controllers first.", "Подключите оба геймпада XInput."));
+            LocalText("Connect both XInput controllers first.", "Подключите оба геймпада XInput."), textColor: _controls == "pads" ? 0x59D5FF : null);
         UiButton(Localize("Back"), () => ShowLocalSetup(screen), Localize("Back to multiplayer menu"));
-        UiCommit(hubLayout: true);
+        UiCommit(page: MenuPage.Controls);
     }
 
     private static void CreateLocalLobby(TitleScreen screen, string controls)
@@ -140,6 +143,14 @@ internal static partial class LobbySession
             LocalFailed(screen);
         }
     }
+
+    internal static string GuestLoadingText(int progress) => progress switch
+    {
+        >= 103 => LocalText("Starting Player 2…", "Запускаем игру для игрока 2…"),
+        102 => LocalText("Preparing the mod for Player 2…", "Подготовка мода для игрока 2…"),
+        >= 1 => LocalText("Copying game data", "Копирование ресурсов") + $"   {progress - 1}%",
+        _ => LocalText("Preparing Player 2…", "Подготовка игрока 2…")
+    };
 
     private static void LocalFailed(TitleScreen screen)
     {

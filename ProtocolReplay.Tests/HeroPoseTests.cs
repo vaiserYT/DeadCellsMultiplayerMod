@@ -118,4 +118,31 @@ public class HeroPoseTests
         Assert.Equal("__empty__", output[0].Kind);
         Assert.Equal("Bow", output[1].Kind);
     }
+
+    [Fact]
+    public void HeadSnapshotIncludesIndependentEyeAndFlame()
+    {
+        var pose = new NetNode.HeadPose(2040, "PrisonStart", 1, "BobbyFlame", 48, -32,
+            new("BobbyFlammeIdle", 17), new("BobbyAngryEyeIdle", 3), new("", 0));
+        Assert.True(NetNode.HeadPose.TryRead(pose.Line(2), out var id, out var parsed));
+        Assert.Equal(2, id);
+        Assert.Equal(pose, parsed);
+        Assert.False(NetNode.HeadPose.TryRead((pose with { Main = new("idle", 4096) }).Line(2), out _, out _));
+        Assert.False(NetNode.HeadPose.TryRead((pose with { Skin = "a|b" }).Line(2), out _, out _));
+        Assert.False(NetNode.HeadPose.TryRead((pose with { Dy = -1025 }).Line(2), out _, out _));
+        Assert.True(NetNode.IsDroppableTcpRealtimeLine(pose.Line(2)));
+    }
+
+    [Fact]
+    public void RenderClockHoldsFramesAndNeverRewinds()
+    {
+        var history = new NetNode.PoseHistory<int>();
+        Assert.True(history.Add(1000, 4));
+        Assert.True(history.Add(1030, 5));
+        Assert.False(history.Add(1010, 2));
+        Assert.Equal(0, history.Read(995));
+        Assert.Equal(4, history.Read(1029));
+        Assert.Equal(5, history.Read(1030));
+        Assert.Equal(5, history.Read(1015));
+    }
 }

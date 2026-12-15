@@ -131,6 +131,7 @@ internal sealed class LocalSeat
     internal bool WeaponHeld(int slot) => slot is 0 or 1 && (_held & (1u << (6 + slot))) != 0;
 
     internal void PublishHost() => _view.Write(8, Port);
+    internal int GuestProgress => _view.ReadInt32(SharedWindow.GuestProgress);
     internal bool HostReady => _view.ReadInt32(8) == Port;
     internal void Tick()
     {

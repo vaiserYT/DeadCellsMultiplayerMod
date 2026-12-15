@@ -89,6 +89,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             var consumeStart = RuntimeHitchWatch.Start();
             using (MobFrameProbe.Measure(MobFrameProbe.Stage.Receive))
                 RunClientIncomingFrameConsume(net);
+            Replication.RecoverDivergedReplicas();
             using (MobFrameProbe.Measure(MobFrameProbe.Stage.Recovery))
                 Lifecycle.FlushPendingClientAuthoritativeDeaths();
             using (MobFrameProbe.Measure(MobFrameProbe.Stage.Recovery))

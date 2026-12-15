@@ -327,6 +327,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                             state.AnimPayload,
                             state.Dy);
 
+                    _freshMoves.Add(mob);
                     clientMobTargets[mob] = new ClientMobState(
                         state.X,
                         state.Y,
@@ -426,6 +427,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                                 move.AnimPayload,
                                 move.Dy);
 
+                        _freshMoves.Add(mob);
                         clientMobTargets[mob] = new ClientMobState(
                             move.X,
                             move.Y,

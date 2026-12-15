@@ -334,7 +334,7 @@ public sealed partial class NetNode
         if (DeadCellsMultiplayerMod.Tools.NetConditionSimulator.Enabled)
         {
             var link = new DeadCellsMultiplayerMod.Tools.NetConditionSimulator.Link(
-                _role == NetRole.Host ? $"host<-client{senderId}" : "client<-host");
+                _role == NetRole.Host ? $"host<-client{senderId}" : "client<-host", hostReceiver: _role == NetRole.Host);
             simulatedLink = link;
             _log.Warning(
                 "[NetSim] ACTIVE on this connection: {Conditions}",

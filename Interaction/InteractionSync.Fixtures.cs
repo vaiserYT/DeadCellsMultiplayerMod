@@ -28,6 +28,10 @@ public partial class InteractionSync
     private readonly List<ZDoor> _fixtureZDoors = new();
     private readonly List<BreakableWall> _fixtureWalls = new();
     private readonly Dictionary<ZDoor, (bool Locked, bool Open)> _zDoorObservedState = new(ReferenceEqualityComparer.Instance);
+    // A secret lever disappears during the opening cinematic. Keep its grid
+    // address and the actual linked portal until we leave this level.
+    private readonly Dictionary<(int X, int Y), Portal> _riftEntrances = new();
+    private readonly HashSet<(int X, int Y)> _openedRifts = new();
     private Level? _fixtureCacheLevel;
     private int _fixtureCacheEntityCount = -1;
     private long _lastFixturePollTickMs;
@@ -38,6 +42,8 @@ public partial class InteractionSync
         _fixtureZDoors.Clear();
         _fixtureWalls.Clear();
         _zDoorObservedState.Clear();
+        _riftEntrances.Clear();
+        _openedRifts.Clear();
         _fixtureCacheLevel = null;
         _fixtureCacheEntityCount = -1;
         _lastFixturePollTickMs = 0;
@@ -61,6 +67,9 @@ public partial class InteractionSync
         {
             switch (entities.getDyn(i))
             {
+                case SecretLever lever when lever.portal is { } portal:
+                    _riftEntrances[(lever.cx, lever.cy)] = portal;
+                    break;
                 case ZDoor zDoor:
                     _fixtureZDoors.Add(zDoor);
                     break;
@@ -111,6 +120,16 @@ public partial class InteractionSync
             RequestWorldChanges(level, net);
             EnsureFixtureCache(level);
             string? levelKey = null;
+            foreach (var (cell, portal) in _riftEntrances)
+            {
+                if (_openedRifts.Contains(cell) || portal.destroyed || !portal.lightVisible) continue;
+                levelKey ??= GetFixtureLevelKey();
+                if (string.IsNullOrEmpty(levelKey)) continue;
+                RecordWorldChange(FixtureKindButton, cell.X, cell.Y, "secret", levelKey);
+                net.SendInterFixture(FixtureKindButton, cell.X, cell.Y, "secret", levelKey);
+                _openedRifts.Add(cell);
+                _log.Information("[InteractionSync] Rift opened at lever {X},{Y} in {Level}", cell.X, cell.Y, levelKey);
+            }
             for (var i = 0; i < _fixtureZDoors.Count; i++)
             {
                 var door = _fixtureZDoors[i];

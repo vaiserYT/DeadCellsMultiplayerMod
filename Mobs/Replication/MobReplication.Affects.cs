@@ -8,6 +8,17 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 {
     internal sealed partial class MobReplication
     {
+        internal static bool TryReadPlayerTarget(string payload, out int player, bool boss = false)
+        {
+            player = 0;
+            var index = payload.IndexOf(boss ? "bt:" : "pt:", StringComparison.Ordinal);
+            if (index < 0 || index > 0 && payload[index-1] != '.') return false;
+            var value = payload.AsSpan(index + 3);
+            int end = value.IndexOf('.');
+            return int.TryParse(end < 0 ? value : value[..end], NumberStyles.None,
+                CultureInfo.InvariantCulture, out player) && player >= 0;
+        }
+
         private void ApplyAuthoritativeAffectState(int mobSyncId, Mob mob, string? wirePayload)
         {
             if (mob == null || mob.destroyed)
@@ -21,6 +32,23 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // Checked BEFORE the dedupe cache so the payload re-applies once the mob wakes.
             if (!IsHost(LobbySession.NetRef) && IsMobCulledLocally(mob))
                 return;
+
+            if (mob is dc.en.mob.boss.Giant giant)
+                GiantArenaSync.Apply(giant, safePayload);
+            if (GiantArenaSync.OwnsActor(mob) || BossFinaleSync.TryStart(mob, safePayload)) return;
+
+            // An intro can outlast the first keyframe. Don't mark a skipped
+            // phase as applied, otherwise an identical retransmit is lost.
+            var isBoss = BossSyncHelpers.IsBossMob(mob);
+            if (isBoss && ModEntry.IsLocalBossIntroCineActive())
+            {
+                lock (Sync) clientLastAppliedHostAffectPayloadBySyncId.Remove(mobSyncId);
+                return;
+            }
+
+            // Re-resolve even an unchanged ID after the player's proxy is recreated.
+            if (TryReadPlayerTarget(safePayload, out var player, isBoss) && !session.Ai.IsClientLocalAuthority(mob))
+                session.Ai.ApplyHostPlayerTargetUserId(mob, player);
 
             lock (Sync)
             {
@@ -39,7 +67,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             RunWithSuppressedClientAffectDirty(() =>
             {
-                if (BossSyncHelpers.IsBossMob(mob))
+                if (isBoss)
                 {
                     BossStateSync.ApplyBossStateFromPayload(mob, safePayload);
                     session.Ai.MarkClientBossPresentationLease(mob);

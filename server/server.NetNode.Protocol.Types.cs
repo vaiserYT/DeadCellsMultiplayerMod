@@ -358,8 +358,11 @@ public sealed partial class NetNode
         public readonly bool IsOnScreen;
         public readonly string LevelId;
 
-        public ExitReadyState(int userId, int doorCx, int doorCy, bool pressed, bool insideCircle, bool isOutOfGame, bool isOnScreen, string? levelId = null)
+        public readonly bool ChallengeRift;
+
+        public ExitReadyState(int userId, int doorCx, int doorCy, bool pressed, bool insideCircle, bool isOutOfGame, bool isOnScreen, string? levelId = null, bool challengeRift = false)
         {
+            ChallengeRift = challengeRift;
             UserId = userId;
             DoorCx = doorCx;
             DoorCy = doorCy;

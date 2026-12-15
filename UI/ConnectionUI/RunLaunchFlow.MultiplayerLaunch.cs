@@ -142,7 +142,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static string GetModeLabel(bool isCustom)
         {
-            return isCustom ? "Custom Mode" : "Normal Mode";
+            return isCustom ? LocalText("Custom mode", "Особый режим") : LocalText("Normal mode", "Обычный режим");
         }
 
         internal static bool ResolveCurrentSaveIsCustom(TitleScreen? screen)
@@ -167,7 +167,7 @@ namespace DeadCellsMultiplayerMod
         {
             return string.Create(
                 System.Globalization.CultureInfo.InvariantCulture,
-                $"Continue ({GetModeLabel(ResolveCurrentSaveIsCustom(screen))})");
+                $"{LocalText("Continue", "Продолжить")} ({GetModeLabel(ResolveCurrentSaveIsCustom(screen))})");
         }
 
         internal static string GetStartNormalModeButtonLabel()

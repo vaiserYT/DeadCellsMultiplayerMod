@@ -169,6 +169,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         internal void ResetLevelLocked()
         {
             clientMobTargets.Clear();
+            _freshMoves.Clear();
+            _drift.Clear();
+            DriftRepairs = 0;
             clientLastReportedMobLife.Clear();
             clientLastSentAffectPayloadBySyncId.Clear();
             clientLastSentDrawStateBySyncId.Clear();
@@ -207,6 +210,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         internal void ForgetMobLocked(Mob mob)
         {
             clientMobTargets.Remove(mob);
+            _freshMoves.Remove(mob);
+            _drift.Remove(mob);
             clientLastReportedMobLife.Remove(mob);
             clientLastAppliedAnimPayloadByMob.Remove(mob);
             clientLastAnimationApplyFrameByMob.Remove(mob);

@@ -696,7 +696,7 @@ public sealed partial class NetNode
         return true;
     }
 
-    private static bool TryParseExitReadyPayload(string payload, int? senderId, bool forceSenderId, out ExitReadyState state)
+    internal static bool TryParseExitReadyPayload(string payload, int? senderId, bool forceSenderId, out ExitReadyState state)
     {
         state = default;
         if (string.IsNullOrWhiteSpace(payload))
@@ -732,7 +732,8 @@ public sealed partial class NetNode
         // an empty level id as "unknown, assume current".
         var levelId = parts.Length >= 8 ? ClampProtocolText(parts[7], MaxIdentityFieldChars) : string.Empty;
 
-        state = new ExitReadyState(parsedUserId, doorCx, doorCy, pressed, insideCircle, isOutOfGame, isOnScreen, levelId);
+        state = new ExitReadyState(parsedUserId, doorCx, doorCy, pressed, insideCircle, isOutOfGame, isOnScreen, levelId,
+            parts.Length >= 9 && parts[8] == "Challenge");
         return true;
     }
 

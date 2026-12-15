@@ -156,7 +156,7 @@ public partial class InteractionSync
 
     private void TrySendPortalEvent(Portal self, string action)
     {
-        if (_applyingRemotePortalEvents)
+        if (_applyingRemotePortalEvents || _applyingRemoteFixtureEvents)
             return;
         if (!IsNetReadyForSend(LobbySession.NetRef))
             return;

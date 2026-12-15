@@ -162,6 +162,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         session.Registry.EnsureMobTracked(self);
                     }
 
+                    if (isSyncMob && (GiantArenaSync.OwnsActor(self) || BossFinaleSync.IsPlaying(self)))
+                        isSyncMob = false;
+
                     if (isClient && isSyncMob && !session.Ai.CanDeferDormantAi(self, client: true))
                         session.Ai.UpdateClientMobAiAuthority(self);
 
@@ -205,7 +208,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             try
             {
                 using var measurement = MobFrameProbe.Measure(MobFrameProbe.Stage.Fixed);
-                if (IsClient(LobbySession.NetRef) && session.Registry.IsSyncMob(self))
+                if (IsClient(LobbySession.NetRef) && session.Registry.IsSyncMob(self) && !GiantArenaSync.OwnsActor(self) && !BossFinaleSync.IsPlaying(self))
                     session.Replication.ApplyInterpolatedState(self);
             }
             catch (Exception ex)
@@ -243,7 +246,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     return;
 
                 session.Replication.ObserveClientMobForDirtyQueue(self);
-                if (session.Ai.IsClientLocalAuthority(self))
+                if (GiantArenaSync.OwnsActor(self) || BossFinaleSync.IsPlaying(self) || session.Ai.IsClientLocalAuthority(self))
                     return;
 
                 session.Replication.ApplyClientAnimationStateBeforeUpdate(self);
@@ -313,6 +316,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                         outOfGame,
                         deferred = session.Lifecycle.HasDeferredDeathLocked(mob),
                         targetLife = session.Replication.TryGetTargetLocked(mob, out var target) ? (int?)target.Life : null,
+                        goalX = target.Time > 0 ? (double?)System.Math.Round(target.X, 1) : null,
+                        goalY = target.Time > 0 ? (double?)System.Math.Round(target.Y, 1) : null,
+                        goalTime = target.Time,
+                        targetPlayer = session.Ai.PlayerTargetId(mob, net.id),
                         boss = Bosses.BossSyncHelpers.IsBossMob(mob),
                         aiLocked = session.Ai.TracksAiLock(mob),
                         attacking = session.Ai.IsClientNetworkAttackActive(mob),
@@ -334,6 +341,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     poisonedSkillReplays = session.Ai.PoisonedReplayCount,
                     diagResolveFails = session.Registry.ResolveFailures,
                     diagHitResolveFails = session.Registry.HitResolveFailures,
+                    driftRepairs = session.Replication.DriftRepairs,
                     diagMissingSyncPackets = session.Registry.MissingPackets,
                     quiesced = session.Registry.QuiescePending,
                     mobs = entries,
@@ -430,8 +438,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         internal static int GetHostTargetUserIdForBossState(Mob mob) =>
             session.Ai.GetHostTargetUserIdForBossState(mob);
 
-        internal static void ApplyHostBossTargetUserId(Mob mob, int targetUserId) =>
-            session.Ai.ApplyHostBossTargetUserId(mob, targetUserId);
+        internal static void ApplyHostPlayerTargetUserId(Mob mob, int targetUserId) =>
+            session.Ai.ApplyHostPlayerTargetUserId(mob, targetUserId);
 
         internal static int GetOrAssignHostBossEntityId(Mob mob) =>
             session.Registry.GetOrAssignHostBossEntityId(mob);
@@ -442,8 +450,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         internal static int NextHostBossAttackSeq(Mob mob) =>
             session.Registry.NextHostBossAttackSeq(mob);
 
-        internal static void QuiesceForLevelTransition() =>
-            session.Registry.QuiesceForLevelTransition();
+        internal static void QuiesceForLevelTransition(bool returningFromPortal = false) =>
+            session.Registry.QuiesceForLevelTransition(returningFromPortal);
 
         internal static void OnEntityKnockedBack(Entity self, double bdxBefore) =>
             session.Lifecycle.OnEntityKnockedBack(self, bdxBefore);

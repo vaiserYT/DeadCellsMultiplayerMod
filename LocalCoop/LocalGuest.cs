@@ -27,7 +27,7 @@ internal static class LocalGuest
         var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"))
         {
             UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = game,
-            RedirectStandardError = true, WindowStyle = ProcessWindowStyle.Hidden
+            RedirectStandardOutput = true, RedirectStandardError = true, WindowStyle = ProcessWindowStyle.Hidden
         };
         foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
             "-GameRoot", game, "-GuestPair", pair.ToString(), "-HostPort", port.ToString(),
@@ -44,6 +44,14 @@ internal static class LocalGuest
         }
         var worker = Process.Start(start) ?? throw new InvalidOperationException("Cannot start local guest");
         worker.ErrorDataReceived += (_, e) => { if (!string.IsNullOrWhiteSpace(e.Data) && !e.Data.Contains("SteamID") && !e.Data.StartsWith("[DCCMLOGLATEST]")) Log.Warning("[LocalCoop] {Line}", e.Data); };
+        // Steam's launcher may own the parent console. Drain the guest stream
+        // independently and keep only startup milestones in the host log.
+        worker.OutputDataReceived += (_, e) =>
+        {
+            if (e.Data is { } line && (line.StartsWith("Player 2 ") || line.StartsWith("[DCMM] ")))
+                Log.Information("[LocalCoop] {Line}", line);
+        };
+        worker.BeginOutputReadLine();
         worker.BeginErrorReadLine();
         return worker;
     }

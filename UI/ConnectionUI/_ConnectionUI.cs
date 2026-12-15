@@ -28,8 +28,9 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             public readonly bool IsHost;
             public readonly bool IsYou;
             public readonly bool IsConnecting;
+            public readonly bool Ready;
 
-            public LobbyPlayerSlot(bool occupied, string nick, string skin, string head, bool isHost, bool isYou, bool isConnecting)
+            public LobbyPlayerSlot(bool occupied, string nick, string skin, string head, bool isHost, bool isYou, bool isConnecting, bool ready = false)
             {
                 Occupied = occupied;
                 Nick = nick ?? string.Empty;
@@ -38,6 +39,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 IsHost = isHost;
                 IsYou = isYou;
                 IsConnecting = isConnecting;
+                Ready = ready;
             }
 
             public static LobbyPlayerSlot Empty => new(false, string.Empty, "PrisonerDefault", "BaseFlame", false, false, false);
@@ -125,6 +127,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 var isHost = net.IsHost;
                 var localId = net.id;
                 const int hostId = 1;
+                bool IsReady(int id) => net.TryGetRemoteReady(id, out var ready) && ready;
 
                 if (!net.HasRemote && !isHost)
                 {
@@ -148,7 +151,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                         head: localHead,
                         isHost: true,
                         isYou: true,
-                        isConnecting: false);
+                        isConnecting: false, ready: session.LocalReady);
 
                     int write = 1;
                     if (hasSnapshots)
@@ -171,7 +174,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                                 head: head,
                                 isHost: false,
                                 isYou: false,
-                                isConnecting: false);
+                                isConnecting: false, ready: IsReady(remote.Id));
                         }
                     }
                 }
@@ -226,7 +229,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                         head: hostHead,
                         isHost: true,
                         isYou: false,
-                        isConnecting: false);
+                        isConnecting: false, ready: IsReady(hostId));
 
                     slots[1] = new LobbyPlayerSlot(
                         occupied: true,
@@ -235,7 +238,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                         head: localHead,
                         isHost: false,
                         isYou: true,
-                        isConnecting: false);
+                        isConnecting: false, ready: session.LocalReady);
 
                     int write = 2;
                     if (hasSnapshots)
@@ -256,7 +259,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                                 head: head,
                                 isHost: false,
                                 isYou: false,
-                                isConnecting: false);
+                                isConnecting: false, ready: IsReady(remote.Id));
                         }
                     }
                 }
@@ -295,6 +298,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 sb.Append('|');
                 sb.Append(s.IsHost ? 'H' : '-');
                 sb.Append(s.IsYou ? 'Y' : '-');
+                sb.Append(s.Ready ? 'R' : '-');
                 sb.Append(s.IsConnecting ? 'C' : '-');
             }
             return sb.ToString();
@@ -362,6 +366,12 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             if (user == null)
                 return;
 
+            // SaveChoice deserializes other slots just to populate its list.
+            // Only the selected User may replace the cached lobby appearance.
+            if (source == "unserialize" && _preferCachedLocalHeroSkinForSlot &&
+                LobbySession.CurrentRole != NetRole.None && !LobbySession.IsInActualRun())
+                return;
+
             CacheLocalSkinInfoFromUser(user);
             RememberLocalHeroHeadSkin(ReadUserHeroHeadSkinId(user));
 
@@ -401,6 +411,9 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             InvalidateLocalHeroSkinCacheIfSlotChanged();
             _tryLoadLocalHeroSkinSlot = int.MinValue;
             _preferCachedLocalHeroSkinForSlot = false;
+            _cachedLocalHeroSkin = null;
+            _cachedLocalHeroHeadSkin = null;
+            _cachedLocalSkinInfo = null;
 
             try
             {
@@ -414,9 +427,10 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                     return;
                 }
 
-                var user = TryResolveLocalUser(out _);
-                if (user != null)
-                    RememberLocalHeroSkinFromUser(user, "saveSlotChanged");
+                // An empty multiplayer slot has no cosmetics to inherit.
+                RememberLocalHeroSkin("PrisonerDefault", "emptySlot");
+                RememberLocalHeroHeadSkin("BaseFlame");
+                _preferCachedLocalHeroSkinForSlot = true;
             }
             catch
             {
@@ -555,20 +569,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             _cachedLocalHeroHeadSkin = null;
         }
 
-        private static int ResolveCurrentSaveSlot()
-        {
-            try
-            {
-                var current = Main.Class.ME?.options?.curSlot;
-                if (current.HasValue && current.Value >= 0)
-                    return current.Value;
-            }
-            catch
-            {
-            }
-
-            return 0;
-        }
+        private static int ResolveCurrentSaveSlot() => LobbySession.ResolveSaveSlotNumber(null);
 
         private static bool TryReadUserHeroSkinId(User user, out string skin, out string via)
         {

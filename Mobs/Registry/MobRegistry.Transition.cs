@@ -11,8 +11,11 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         // dismantling, behind a fading screen where none of it is visible anyway.
         private long _syncQuiescedUntilTicks;
 
-        internal void QuiesceForLevelTransition()
+        private bool _returningFromPortal;
+
+        internal void QuiesceForLevelTransition(bool returningFromPortal)
         {
+            _returningFromPortal = returningFromPortal;
             _syncQuiescedUntilTicks = System.Diagnostics.Stopwatch.GetTimestamp()
                 + (long)(System.Diagnostics.Stopwatch.Frequency * 8.0);
             Log.Information("[MobSync] quiesced for level transition");

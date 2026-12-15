@@ -35,6 +35,16 @@ internal static class TestHarness
     private static long s_nextPollTickMs;
     private static bool s_announced;
 
+    private static int _testKey;
+    private static long _releaseKeyAt;
+
+    private static void DispatchGameKey(int key, bool down)
+    {
+        double x = 0, y = 0;
+        dc.hxd.EventKind kind = down ? new dc.hxd.EventKind.EKeyDown() : new dc.hxd.EventKind.EKeyUp();
+        dc.hxd.Window.Class.getInstance.Invoke().@event(new dc.hxd.Event(kind, ref x, ref y) { keyCode = key });
+    }
+
     internal static void Tick()
     {
         if (!Enabled)
@@ -47,6 +57,11 @@ internal static class TestHarness
 
         try
         {
+            if (_testKey != 0 && now >= _releaseKeyAt)
+            {
+                DispatchGameKey(_testKey, false);
+                _testKey = 0;
+            }
             if (!s_announced)
             {
                 s_announced = true;
@@ -139,6 +154,33 @@ internal static class TestHarness
         {
             case "probe":
                 return Probe();
+            case "actiontrace":
+                return ModEntry.clients.Where(g => g != null).Select(g => g.Actions.TakeTrace()).ToArray();
+            case "actionprobe":
+            {
+                var hero = ModEntry.me;
+                var hom = hero?._level != null ? ModEntry.PlayerHomunculus(hero) : null;
+                var remote = new List<object>();
+                for (int i = 0; i < ModEntry.clients.Length; i++)
+                    if (ModEntry.clients[i] is { } ghost)
+                    {
+                        var head = ModEntry.clientHeads[i];
+                        remote.Add(new { id = ModEntry.clientIds[i], action = ghost.Actions.Probe(),
+                            headEye = head?.eye?.visible, headFx = head?.headNormalSb?.visible,
+                            body = ghost.spr?.groupName?.ToString(), visible = ghost.visible });
+                    }
+                return new { cine = hero?._level?.game?.curCine?.GetType().Name,
+                    local = hom == null ? null : new { x = hom.spr?.x, y = hom.spr?.y, hom.visible,
+                        parts = hom.parts?.length, back = hom.backParts?.length }, remote };
+            }
+            case "actionkey hom": case "actionkey left": case "actionkey right": case "actionkey confirm":
+            case "actionkey jump": case "actionkey use":
+                if (BuildInfo.Channel != "beta" || ModEntry.me?._level == null || _testKey != 0)
+                    return "ERR need an idle test player";
+                _testKey = command[10..] switch { "hom" => 86, "left" => 65, "right" => 68, "confirm" => 13, "use" => 82, _ => 32 };
+                _releaseKeyAt = Environment.TickCount64 + (_testKey is 65 or 68 ? 650 : 150);
+                DispatchGameKey(_testKey, true);
+                return "OK";
             case "localprobe":
                 return LocalCoop.LocalSeat.Current?.Probe() ?? "ERR no local seat";
             case "roommap":
@@ -213,6 +255,14 @@ internal static class TestHarness
                     return "ERR requires a pinned test co-op run";
                 var rune = command["testrune ".Length..].AsHaxeString();
                 return !meta.hasPermanentItem(rune) && meta.addPermanentItem(rune);
+            case "levelcatalog":
+            {
+                var levels = Data.Class.level.all;
+                var names = new List<string>();
+                for (int i = 0; i < levels.array.length; i++)
+                    names.Add(levels.getDyn(i).id.ToString());
+                return names;
+            }
             case "mobhealth":
                 return MobSync.BuildSyncHealthSnapshot() ?? "ERR no session";
             case "headprobe":
@@ -286,8 +336,10 @@ internal static class TestHarness
                 mode = window.window.displayMode, fullScreen = window.fullScreenMode,
                 pixelScale = Main.Class.ME.pixelScale, textScale = text.get_pixelScale.Invoke(), samples,
                 layout = UiScale.GetResolutionScale(), fontFactor = UiScale.FontFactor,
+                viewport = MultiplayerModUI.Connection.ConnectionUI.MenuViewport(),
                 menu = MultiplayerModUI.Connection.ConnectionUI.TextMetrics(),
                 lobby = MultiplayerModUI.Connection.ConnectionUI.LobbyTextMetrics(),
+                heads = MultiplayerModUI.Connection.LobbyHeadFx.Metrics(),
                 hud = MultiplayerModUI.lifeUI.MultiplayerUI.TextMetrics(),
                 nickname = GhostHero.LabelMetrics(),
                 counter = MultiplayerModUI.LevelExit.LevelExitSync.CounterMetrics() };
@@ -336,6 +388,10 @@ internal static class TestHarness
                 effects = head.forcedCustomHead?.particleEffects?.length,
                 group = ghost.spr?.groupName?.ToString(), frame = ghost.spr?.frame,
                 anchor = head.AnchorGroup, anchorFrame = head.AnchorFrame,
+                visualHero = head.hero?.HashlinkPointer != ModEntry.me?.HashlinkPointer,
+                headGroup = head.customHeadSpr?.groupName?.ToString(), headFrame = head.customHeadSpr?.frame,
+                eyeGroup = head.eye?.groupName?.ToString(), eyeFrame = head.eye?.frame,
+                vx = head.MotionX, vy = head.MotionY,
                 normalParticles = head.headNormalSb?.first != null, addParticles = head.headAddSb?.first != null,
                 eyePos = new[] { head.eye?.x, head.eye?.y }, bonePos = new[] { head.forcedPos?.x, head.forcedPos?.y },
                 active = head.pool?.nalloc, visible = ghost.visible, color = head.headBlack,
@@ -347,7 +403,9 @@ internal static class TestHarness
             });
         }
         return new { local = Main.Class.ME?.user?.heroHeadSkin?.ToString(),
-                     localActive = ModEntry.me?.heroHead?.pool?.nalloc, peers };
+                     localActive = ModEntry.me?.heroHead?.pool?.nalloc,
+                     localHead = ModEntry.me?.heroHead?.customHeadSpr?.groupName?.ToString(),
+                     localFrame = ModEntry.me?.heroHead?.customHeadSpr?.frame, peers };
     }
 
     private static List<object> HeadCatalog()
@@ -413,6 +471,7 @@ internal static class TestHarness
         return new {
             live = live != null, slot = LobbySession.ResolveSaveSlotNumber(null),
             foreign = LobbySession.IsForeignWorldUser(user),
+            head = user.heroHeadSkin?.ToString() ?? "BaseFlame",
             runs = user.userStats?.runs, completed = user.userStats?.runsCompleted,
             bossCells = user.bossRuneActivated, permanent, unlocked,
             unlockedCount = meta.countUnlockedItems(), skins = user.countUnlockedSkin()
@@ -450,6 +509,8 @@ internal static class TestHarness
             level = Safe(() => map?.id?.ToString(), null), mapSeed = Safe(() => map?.seed, null),
             branch = hasRoom ? branch : (int?)null,
             cx = Safe(() => hero?.cx, null), cy = Safe(() => hero?.cy, null),
+            infection = Safe(() => hero?._level?.game?.data?.heroInfection, null),
+            infectionTier = Safe(() => hero?._level?.game?.data?.infectionTier, null),
             life = Safe(() => hero?.life, null), downed = ModEntry.IsLocalPlayerDowned(),
             revival = ModEntry.TestRevivalProbe(),
             immortal = MultiplayerSettingsStorage.DebugPlayerImmortal
@@ -671,9 +732,7 @@ internal static class TestHarness
                 var cine = Safe(() => dc.pr.Game.Class.ME?.curCine, null);
                 if (cine == null || Safe(() => cine.destroyed, true)) { output.AppendLine("ERR no cine"); break; }
                 var name = cine.GetType().Name;
-                try { cine.closeAllSays(); } catch { }
-                cine.cm?.skip();
-                output.AppendLine("OK skipped " + name);
+                output.AppendLine(cine.onExit() ? "OK skipped " + name : "ERR unskippable " + name);
                 break;
             }
 
@@ -895,6 +954,12 @@ internal static class TestHarness
                 output.Append("OK cells=").Append(Safe(() => hero.cells, -1))
                     .Append(" blueprints=").Append(Safe(() => hero.blueprints?.length ?? -1, -1))
                     .Append(" mutationsLeft=").Append(perks);
+                foreach (var field in LevelEntityScan.OfType<dc.en.inter.ForceField>(level))
+                    if (!field.destroyed)
+                        output.Append(" field").Append(field.cx).Append('=').Append(field.closed ? "shut" : "open");
+                foreach (var door in LevelEntityScan.OfType<dc.en.inter.door.BossDoor>(level))
+                    if (!door.destroyed)
+                        output.Append(" bossDoor").Append(door.cx).Append('=').Append(door._closed ? "shut" : "open");
                 foreach (var d in DeadCellsMultiplayerMod.Tools.LevelEntityScan.OfType<dc.en.inter.door.TriggeredDoor>(level))
                     output.Append(" gate").Append(d.cx).Append('=').Append(Safe(() => d._closed, true) ? "shut" : "open");
                 output.AppendLine();
@@ -1092,7 +1157,7 @@ internal static class TestHarness
             {
                 PressurePlate plate => $" active={plate.active} multi={plate.multiUse}",
                 VineLadder vine => $" used={vine.used} growing={vine.goingUp} height={vine.ladderHei} can={vine.canBeActivated(ModEntry.me)}",
-                dc.en.inter.Portal p => $" light={(Safe(() => p.lightVisible, false) ? 1 : 0)} rootVisible={(Safe(() => p.root != null && p.root.visible, false) ? 1 : 0)}",
+                dc.en.inter.Portal p => $" dest={p.destMap?.id} light={(Safe(() => p.lightVisible, false) ? 1 : 0)} rootVisible={(Safe(() => p.root != null && p.root.visible, false) ? 1 : 0)}",
                 dc.en.inter.SecretLever l => $" used={(Safe(() => l.isUsed, false) ? 1 : 0)}",
                 dc.en.inter.PurpleElevatorButton b => $" activated={(Safe(() => b.isActivated, false) ? 1 : 0)}",
                 _ => string.Empty
@@ -1204,7 +1269,7 @@ internal static class TestHarness
         {
             if (entities.getDyn(i) is not Mob mob || Safe(() => mob.destroyed, true))
                 continue;
-            if (bossesOnly && !BossSyncHelpers.IsBossMob(mob))
+            if (bossesOnly && mob is not dc.en.mob.AmazonBase && !BossSyncHelpers.IsBossMob(mob))
                 continue;
 
             var type = Safe(() => mob.type?.ToString(), null) ?? mob.GetType().Name;

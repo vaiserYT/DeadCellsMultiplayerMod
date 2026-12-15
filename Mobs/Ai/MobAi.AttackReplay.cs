@@ -15,6 +15,14 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (mob == null || string.IsNullOrWhiteSpace(skillId))
                 return;
 
+            // An early combat packet can replace the animation whose onEnd
+            // releases the local intro. Consume it without opening a skill lease.
+            if (BossSyncHelpers.IsBossMob(mob) && ModEntry.IsLocalBossIntroCineActive())
+                return;
+
+            if (GiantArenaSync.OwnsActor(mob) || BossFinaleSync.IsPlaying(mob) || !GiantArenaSync.PreparePattern(mob, ref skillId))
+                return;
+
             var intent = new ClientMobAttackIntent(skillId, requiresTargetInArea, data, targetUserId, attackDir);
             if (BossSyncHelpers.IsBossMob(mob))
             {
@@ -150,7 +158,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return;
 
             // Context validation: skill bodies read level state directly (the Giant hand's
-            // shootGrid reads level .wid), and executing one against a detached or mid-transition
+            // shootGrid also needs a pattern), and executing one against a detached or mid-transition
             // mob hard-throws inside native code. A Hashlink exception unwinding out of a
             // half-executed skill leaves VM state inconsistent - prime suspect for the stackless
             // 0xCFFFFFFF exits. Never replay into that state.

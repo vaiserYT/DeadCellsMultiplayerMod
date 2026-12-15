@@ -64,9 +64,15 @@ class World:
         elif cmd.startswith("testrune "):
             me["runes"].append(cmd.split()[1])
             return True
+        elif cmd == "headlist":
+            return [dict(id="BobbyFlame", parts=2, effects=0), dict(id="BaseFlame", parts=0, effects=4)]
+        elif cmd == "textprobe":
+            return dict(heads=[dict(id="BobbyFlame", parts=2, attached=True),
+                               dict(id="BaseFlame", parts=0, attached=True, active=92,
+                                    effects=4, additive=True, eye="fxSmallStar")])
         elif cmd == "progress":
             advanced = i == 0 or me["inRun"]
-            return dict(live=me["inRun"], foreign=me.get("foreign", False),
+            return dict(head="BaseFlame" if i else "BobbyFlame", live=me["inRun"], foreign=me.get("foreign", False),
                         runs=100 if advanced else 1, completed=5 if advanced else 0,
                         bossCells=2, skins=3, permanent=(["BossRune1"] if advanced else []) + me["runes"],
                         unlocked=["TestItem"] if advanced else [], unlockedCount=int(advanced))
@@ -92,6 +98,17 @@ class RunnerTests(unittest.TestCase):
         for change in (dict(y=20), dict(w=1240), dict(renderedHeight=36)):
             bad = [labels[0], labels[1] | change, *labels[2:]]
             with self.subTest(change=change), self.assertRaises(Failure):
+                check_text_metrics(snapshot | dict(menu=bad))
+
+    def test_coop_hub_is_inside_the_letterboxed_scene(self):
+        rows = [dict(x=40, y=45*i, w=180, h=20, renderedHeight=20, face="Segoe UI", size=size)
+                for i, size in enumerate([28, 16, 22, 15, 22, 15, 22, 15, 16, 13])]
+        snapshot = dict(layout=.71, menu=rows, width=960, height=1009,
+                        viewport=dict(width=960, height=601, originY=204, page="Hub"))
+        check_text_metrics(snapshot)
+        for i, change in ((9, dict(y=600)), (2, dict(size=13)), (0, dict(size=22))):
+            bad = [*rows[:i], rows[i] | change, *rows[i+1:]]
+            with self.subTest(i=i), self.assertRaises(Failure):
                 check_text_metrics(snapshot | dict(menu=bad))
 
     def test_system_font_metrics_use_visible_ink(self):
@@ -136,6 +153,32 @@ class RunnerTests(unittest.TestCase):
         self.suite.run("continue")
         self.suite.run("exit")
         self.assertIn((1, "mobhealth"), self.world.commands)
+
+    def test_lobby_rejects_head_substitution_and_missing_particles(self):
+        from playtest import lobby_heads_match
+        catalog = {item["id"]: item for item in self.world.execute(0, "headlist")}
+        owners = [dict(head=name) for name in ("BobbyFlame", "BaseFlame")]
+        custom, default = self.world.execute(0, "textprobe")["heads"]
+        self.assertTrue(lobby_heads_match([custom, default], owners, catalog))
+        self.assertFalse(lobby_heads_match([default, default], owners, catalog))
+        self.assertFalse(lobby_heads_match([custom, default | dict(active=0)], owners, catalog))
+
+    def test_mixed_saves_reject_foreign_unlocks_on_new_game(self):
+        self.suite.args.mixed_progress = True
+        for p in self.world.players:
+            p.update(title=True, inRun=False, connected=False, role="None")
+        with self.assertRaisesRegex(Failure, "player 2 changed personal unlocked"):
+            self.suite.run("newgame")
+
+    def test_mixed_saves_refuse_equal_progress_before_hosting(self):
+        self.suite.args.mixed_progress = True
+        for i, p in enumerate(self.world.players):
+            p.update(title=True, inRun=False, connected=False, role="None")
+            self.suite.peers[i].request = lambda cmd, timeout, i=i: self.world.execute(
+                0 if cmd == "progress" else i, cmd)
+        with self.assertRaisesRegex(Failure, "different permanent runes"):
+            self.suite.run("newgame")
+        self.assertFalse(any(cmd.startswith("menu ") for _, cmd in self.world.commands))
 
     def test_runes_are_personal_and_reject_reuse(self):
         from unittest.mock import patch

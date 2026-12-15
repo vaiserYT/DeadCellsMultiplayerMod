@@ -1031,14 +1031,14 @@ public sealed partial class NetNode
         _ = SendLineSafe(line);
     }
 
-    public void SendExitReady(int doorCx, int doorCy, bool pressed, bool insideCircle, bool isOutOfGame, bool isOnScreen, string? levelId = null)
+    public void SendExitReady(int doorCx, int doorCy, bool pressed, bool insideCircle, bool isOutOfGame, bool isOnScreen, string? levelId = null, bool challengeRift = false)
     {
         if (!HasAnyConnection())
             return;
         if (ID <= 0)
             return;
 
-        var state = new ExitReadyState(ID, doorCx, doorCy, pressed, insideCircle, isOutOfGame, isOnScreen, levelId);
+        var state = new ExitReadyState(ID, doorCx, doorCy, pressed, insideCircle, isOutOfGame, isOnScreen, levelId, challengeRift);
         var line = BuildExitReadyLine(state);
         _ = SendLineSafe(line);
     }

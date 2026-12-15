@@ -65,15 +65,18 @@ public sealed partial class NetNode
         }
     }
 
-    private sealed class LatestValueQueue<TKey, TValue> where TKey : notnull
+    internal sealed class LatestValueQueue<TKey, TValue> where TKey : notnull
     {
         private readonly int _maxCount;
         private List<TValue> _items = new();
         private readonly Dictionary<TKey, int> _slots = new();
         internal long DroppedCount { get; private set; }
 
-        internal LatestValueQueue(int maxCount)
+        private readonly Func<TValue, TValue, bool>? _canReplace;
+
+        internal LatestValueQueue(int maxCount, Func<TValue, TValue, bool>? canReplace = null)
         {
+            _canReplace = canReplace;
             _maxCount = Math.Max(1, maxCount);
         }
 
@@ -87,7 +90,8 @@ public sealed partial class NetNode
         {
             if (_slots.TryGetValue(key, out var slot))
             {
-                _items[slot] = value;
+                if (_canReplace == null || _canReplace(_items[slot], value))
+                    _items[slot] = value;
                 return;
             }
 
@@ -119,7 +123,14 @@ public sealed partial class NetNode
 
     private readonly PendingQueue<RemoteAttack> _pendingAttacks = new(PendingAttackLimit);
     private readonly PendingQueue<MobStateSnapshot> _pendingMobStates = new(PendingMobStateLimit);
-    private readonly LatestValueQueue<(int Generation, int SyncId), MobMoveSnapshot> _pendingMobMoves = new(PendingMobMoveLimit);
+    // UDP reordering can occur before the game thread consumes the queue.
+    // A late packet must not evict the only copy of a newer position.
+    internal static bool CanReplaceMove(MobMoveSnapshot previous, MobMoveSnapshot incoming)
+        => !double.IsFinite(previous.Time) || previous.Time <= 0 ||
+           (double.IsFinite(incoming.Time) && incoming.Time >= previous.Time);
+
+    private readonly LatestValueQueue<(int Generation, int SyncId), MobMoveSnapshot> _pendingMobMoves =
+        new(PendingMobMoveLimit, CanReplaceMove);
     private readonly PendingQueue<MobHit> _pendingMobHits = new(PendingMobHitLimit);
     private readonly PendingQueue<MobDie> _pendingMobDies = new(PendingMobDieLimit);
     private readonly PendingQueue<MobAttack> _pendingMobAttacks = new(PendingMobAttackLimit);

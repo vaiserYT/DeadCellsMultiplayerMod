@@ -1,7 +1,7 @@
 public sealed partial class NetNode
 {
     // Timed visual only. No attacks, projectile spawns or damage are derived from these packets.
-    internal enum EffectKind { Swing, Sparks, Dash, Whip, Impact, Fire, GroundFire, Oil, IgniteOil, FireNova, FireStream, WallHit, Projectile, ProjectileEnd, Shot }
+    internal enum EffectKind { Swing, Sparks, Dash, Whip, Impact, Fire, GroundFire, Oil, IgniteOil, FireNova, FireStream, WallHit, Projectile, ProjectileEnd, Shot, ItemCharge, ItemShine, ItemPick }
     internal readonly record struct WeaponFx(int Owner, string Level, int Branch, string Id, int Speed,
         int? Inner, int? Outer, int OffsetX, int OffsetY, EffectKind Kind = EffectKind.Swing, int X = 0, int Y = 0, int Curve = 0, bool Hit = false, int? Trail = null, long SampleAt = 0)
     {
@@ -36,7 +36,7 @@ public sealed partial class NetNode
                 !Color(p[6], out var inner) || !Color(p[7], out var outer) ||
                 !int.TryParse(p[8], out var x) || x is < -512 or > 512 ||
                 !int.TryParse(p[9], out var y) || y is < -512 or > 512 ||
-                !int.TryParse(p[10], out int k) || k < 0 || k > (int)EffectKind.Shot ||
+                !int.TryParse(p[10], out int k) || k < 0 || k > (int)EffectKind.ItemPick ||
                 (p.Length == 17 && (k != (int)EffectKind.Projectile || !long.TryParse(p[16], out sampleAt) || sampleAt <= 0)) ||
                 !int.TryParse(p[11], out int px) || px is < -512 or > 100000 ||
                 !int.TryParse(p[12], out int py) || py is < -512 or > 100000 ||

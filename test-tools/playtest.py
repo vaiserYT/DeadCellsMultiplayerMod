@@ -103,13 +103,13 @@ def same_registry(a, b):
             signature(a) == signature(b))
 
 
-def check_text_metrics(snapshot):
-    scale = snapshot["layout"]
+def check_menu_bounds(snapshot):
     labels = snapshot["menu"]
-    require(scale > 0 and labels and len(labels) >= 6, "multiplayer hub was not rendered")
+    require(labels, "menu was not rendered")
+    viewport = snapshot.get("viewport") or snapshot
     for label in labels:
-        require(0 <= label["x"] < label["x"] + label["w"] <= snapshot["width"] and
-                0 <= label["y"] < label["y"] + label["h"] <= snapshot["height"],
+        require(0 <= label["x"] < label["x"] + label["w"] <= viewport["width"] and
+                0 <= label["y"] < label["y"] + label["h"] <= viewport["height"],
                 "text outside viewport")
     ordered = sorted(labels, key=lambda item: item["y"])
     for i, a in enumerate(ordered):
@@ -117,17 +117,45 @@ def check_text_metrics(snapshot):
             if b["y"] >= a["y"] + a["h"] - .25:
                 break
             require(a["x"] + a["w"] <= b["x"] or b["x"] + b["w"] <= a["x"],
-                    "overlapping hub labels")
+                    "overlapping menu labels")
+
+
+def check_text_metrics(snapshot):
+    scale = snapshot["layout"]
+    labels = snapshot["menu"]
+    viewport = snapshot.get("viewport") or snapshot
+    require(scale > 0 and labels and len(labels) >= 6, "multiplayer hub was not rendered")
+    check_menu_bounds(snapshot)
     if all(t.get("face") == "Segoe UI" for t in labels):
         # System text is cropped to the ink bounds. Check the em size and
         # the visible glyphs separately instead of comparing to atlas padding.
         size = max(t["size"] for t in labels)
-        require(abs(size - min(72, max(13, 30 * scale))) <= 1, "unexpected button font size")
+        if viewport.get("page") == "Hub":
+            scale = min(scale, (viewport["height"] - 30) / 548, (viewport["width"] - 32) / 800)
+            require(len(labels) == 10, "incomplete co-op hub")
+            require(abs(labels[0]["size"] - min(72, max(13, 39 * scale))) <= 1, "unexpected hub title size")
+            for button in labels[2:-2:2]:
+                require(abs(button["size"] - min(72, max(13, 31 * scale))) <= 1, "unexpected action size")
+        else:
+            require(abs(size - min(72, max(13, 30 * scale))) <= 1, "unexpected button font size")
         require(.5 * size <= max(t["renderedHeight"] for t in labels) <= 1.3 * size,
                 "unexpected system glyph height")
     else:
         require(abs(max(t["renderedHeight"] for t in labels) / scale - 33.48) < 1,
                 "unexpected button height relative to its panel")
+
+
+def lobby_heads_match(previews, profiles, catalog):
+    if len(previews) != len(profiles):
+        return False
+    for preview, owner in zip(previews, profiles):
+        name = owner["head"]
+        if preview["id"] != name or not preview["attached"] or preview["parts"] != catalog[name]["parts"]:
+            return False
+        if name == "BaseFlame" and (not preview["active"] or not preview["additive"] or
+                                    preview["effects"] != catalog[name]["effects"] or not preview["eye"]):
+            return False
+    return True
 
 
 class Suite:
@@ -203,8 +231,13 @@ class Suite:
         if case in ("newgame", "continue"):
             require(all(p["title"] and not p["inRun"] and p["role"] == "None" for p in (h, c)),
                     "need two idle title screens")
-            if case == "continue":
+            mixed = case == "newgame" and getattr(self.args, "mixed_progress", False)
+            if case == "continue" or mixed:
                 original = self.both("progress")
+            if mixed:
+                require(set(original[0]["permanent"]) != set(original[1]["permanent"]) and
+                        original[0]["unlockedCount"] != original[1]["unlockedCount"],
+                        "need profiles with different permanent runes and unlocked item counts")
             if getattr(self.args, "loopback_steam", False):
                 for i, command in enumerate(("menu hoststeam", "menu joinsteam")):
                     reply = self.call(i, command)
@@ -214,6 +247,10 @@ class Suite:
                 self.wait(lambda a, b: a["role"] == "Host" and a["listening"] == self.args.port, "listener")
                 self.call(1, f"menu join {self.args.port}")
             self.wait(lambda a, b: a["connected"] and b["connected"] and b["role"] == "Client", "connection")
+            if mixed:
+                catalog = {item["id"]: item for item in self.call(0, "headlist")}
+                self.wait(lambda a, b: all(lobby_heads_match(p["heads"], original, catalog) for p in (a, b)),
+                          "both lobby previews to match the selected saves", "textprobe")
             self.both("menu ready")
             self.wait(lambda a, b: a["allReady"] and b["ready"], "lobby ready")
             self.call(0, f"menu {case}")
@@ -238,6 +275,14 @@ class Suite:
         if case == "newgame":
             require(before[0]["session"] and not before[1].get("foreign"),
                     "expected a newly launched run")
+            if mixed:
+                for side, (old, live) in enumerate(zip(original, self.both("progress"))):
+                    require(live["live"] and not live["foreign"], "expected a personal profile")
+                    for key in ("unlocked", "unlockedCount", "skins", "completed", "permanent"):
+                        require(old[key] == live[key], f"player {side+1} changed personal {key}")
+                    require(live["bossCells"] == original[0]["bossCells"], "wrong shared difficulty")
+                self.wait(same_registry, "same mobs with mixed progress", "mobhealth")
+                self.wait(lambda a, b: a == b and len(a) > 0, "same exits with mixed progress", "exitmap")
         if case == "continue":
             require(resumed(*before), "expected the host's saved world")
             host, client = self.both("progress")
@@ -256,6 +301,8 @@ class Suite:
         if case == "perf":
             self.both("perf start 5")
             self.wait(lambda a, b: all("p95=" in r and "p99=" in r for r in (a, b)), "frame reports", "perf report")
+        elif case == "rift":
+            self.rift(before)
         elif case == "exit":
             exits = self.wait(lambda *maps: all(
                 any(e["dest"] for e in items) and
@@ -331,6 +378,41 @@ class Suite:
         after = self.check_world()
         for key in ("session", "run", "runSeed") + (() if case == "exit" else ("level", "branch", "mapSeed")):
             require(before[0][key] == after[0][key], f"unexpected change of {key}")
+
+    def rift(self, before):
+        parent = before[0]["level"]
+        require(parent != "Challenge", "start in the parent biome")
+        first = int(self.args.first == "client")
+        lever = self.call(first, "find SecretLever")
+        cells = re.findall(r"SecretLever cell=(\d+):(\d+) used=0", lever)
+        require(len(cells) == 1, "need one unused secret lever")
+        x, y = map(int, cells[0])
+        self.wait(lambda *states: all("cine=-" in s for s in states), "end of cinematic", "state")
+        self.call(first, f"tp {x} {y}")
+        time.sleep(.6)
+        require("SecretLever canBeActivated=1" in self.call(first, f"activate {x} {y}"),
+                "failed to pull the lever")
+        for dest in ("Challenge", parent):
+            # Enter at each peer's actual portal, including when placement differs.
+            pattern = re.compile(r"Portal cell=(\d+):(\d+) dest=" + re.escape(dest) + r" light=1")
+            maps = self.wait(lambda *maps: all(len(pattern.findall(s)) == 1 for s in maps),
+                             f"one open portal to {dest} on both peers", "find Portal")
+            self.wait(lambda *states: all("cine=-" in s for s in states), "portal cinematic", "state")
+            coords = [tuple(map(int, pattern.search(s).groups())) for s in maps]
+            for side, (x, y) in enumerate(coords):
+                self.call(side, f"tp {x} {y}")
+            visible = re.compile(pattern.pattern + r" rootVisible=1")
+            self.wait(lambda *maps: all(visible.search(s) for s in maps), "visible portals", "find Portal")
+            time.sleep(.5)
+            for side in (first, 1-first):
+                x, y = coords[side]
+                require("Portal canBeActivated=1" in self.call(side, f"activate {x} {y}"),
+                        f"player {side+1} cannot enter {dest}")
+                time.sleep(.4)
+            self.wait(lambda a, b: paired(a, b) and a["level"] == dest, f"arrival in {dest}")
+            time.sleep(1)
+        self.deadline = min(self.deadline, time.monotonic()+4)
+        self.wait(same_registry, "mob sync before the transition timeout", "mobhealth")
 
     def vine_route(self, first):
         """Walk from the approach to the plate and back. No teleport past a gate."""
@@ -545,7 +627,7 @@ class Suite:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("case", nargs="?", default="inspect",
-                        choices=["inspect", "smoke", "newgame", "continue", "runes", "mob", "head", "text",
+                        choices=["inspect", "smoke", "newgame", "continue", "rift", "runes", "mob", "head", "text",
                                  "vine-host-first", "vine-client-first",
                                  "local-input", "rune-elite-host", "rune-elite-client", "rune-elite-solo",
                                  "revive-host", "revive-client", "revive-guard-host", "revive-guard-client",
@@ -553,16 +635,22 @@ def main():
     transport = parser.add_mutually_exclusive_group()
     transport.add_argument("--pids", type=int, nargs=2, metavar=("HOST", "CLIENT"))
     transport.add_argument("--http", type=int, nargs=2, default=(8790, 8791), metavar=("HOST", "CLIENT"))
+    parser.add_argument("--mixed-progress", action="store_true",
+                        help="newgame: require different unlocks and verify shared difficulty, exits and mobs")
     parser.add_argument("--loopback-steam", action="store_true", help="newgame/continue via test Steam bridge")
     parser.add_argument("--port", type=int, default=1234)
     parser.add_argument("--dest", help="exit scenario only: choose a specific destination")
-    parser.add_argument("--first", choices=["host", "client"], help="activate one side 2.5 s earlier")
+    parser.add_argument("--first", choices=["host", "client"], help="first peer to activate an exit or pull the rift lever")
     parser.add_argument("--timeout", type=float, default=90)
     parser.add_argument("--mutate", action="store_true", help="allow gameplay changes in dedicated beta slots")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args()
-    if args.case != "exit" and (args.dest or args.first):
-        parser.error("--dest and --first require exit")
+    if args.mixed_progress and args.case != "newgame":
+        parser.error("--mixed-progress requires newgame")
+    if args.dest and args.case != "exit":
+        parser.error("--dest requires exit")
+    if args.first and args.case not in ("exit", "rift"):
+        parser.error("--first requires exit or rift")
     ids = args.pids or args.http
     if min(ids) <= 0 or ids[0] == ids[1] or not 1024 <= args.port <= 65535 or not 0 < args.timeout <= 600:
         parser.error("need distinct positive endpoints, port 1024..65535, timeout 0..600 seconds")

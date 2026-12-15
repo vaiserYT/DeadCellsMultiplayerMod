@@ -76,7 +76,7 @@ internal sealed class LoopbackSteamBridge : ISteamP2PBridge
     {
         socket.NoDelay = true;
         var link = NetConditionSimulator.Enabled
-            ? new NetConditionSimulator.Link(_role == NetRole.Host ? "steam host<-client" : "steam client<-host")
+            ? new NetConditionSimulator.Link(_role == NetRole.Host ? "steam host<-client" : "steam client<-host", hostReceiver: _role == NetRole.Host)
             : null;
         var remote = knownId;
         var channel = _role == NetRole.Host ? NetNode.SteamP2PChannelClientToHost : NetNode.SteamP2PChannelHostToClient;

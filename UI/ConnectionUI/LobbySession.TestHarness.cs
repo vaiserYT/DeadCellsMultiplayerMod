@@ -9,6 +9,8 @@ namespace DeadCellsMultiplayerMod
     /// </summary>
     internal static partial class LobbySession
     {
+        private static dc.ui.SaveChoice? _testLocalPicker;
+
         internal static string RunTestMenuCommand(string action, string? argument)
         {
             var screen = GetTitleScreen();
@@ -25,6 +27,33 @@ namespace DeadCellsMultiplayerMod
 
             switch (action)
             {
+                case "localpicker" when _role == NetRole.None && Environment.GetEnvironmentVariable("DCMM_TEST_PROFILE_ROOT") != null:
+                    if (argument is "1" or "2" && _multiplayerSaveMenuKind == MultiplayerSaveMenuKind.None)
+                    {
+                        InitLocalSettings();
+                        ShowLocalSlots(screen, argument == "1");
+                    }
+                    else if (_pickingLocalHost.HasValue && _testLocalPicker is { destroyed: false } picker)
+                    {
+                        if (argument == "labels")
+                        {
+                            var actions = picker.fControlLabel.children;
+                            return "OK " + string.Join(" | ", Enumerable.Range(0, actions.length).Select(i =>
+                                actions.getDyn(i) is dc.ui.ControlLabel label ? $"{i}={label.visible && label.alpha > .01}" :
+                                actions.getDyn(i)?.GetType().Name));
+                        }
+                        if (argument == "cancel") picker.onCancel();
+                        else if (argument == "import") picker.onCopy();
+                        else if (_multiplayerSaveMenuKind == MultiplayerSaveMenuKind.MultiplayerSlots &&
+                            int.TryParse(argument?.Replace("pick", ""), out var pick) &&
+                            argument!.StartsWith("pick") && pick >= 1 && pick <= picker.saves.length)
+                        {
+                            bool instant = true;
+                            picker.select(pick-1, HaxeProxy.Runtime.Ref<bool>.From(ref instant));
+                            picker.onValidate();
+                        }
+                    }
+                    return $"OK {_multiplayerSaveMenuKind} host={_localHostSlot+1} guest={_localGuestSlot+1} active={dc.Main.Class.ME?.options?.curSlot+1} visible={ConnectionUI.set_visible}";
                 case "localseats" when _role == NetRole.None && Environment.GetEnvironmentVariable("DCMM_TEST_PROFILE_ROOT") != null:
                     var seats = argument?.Split(',');
                     if (seats?.Length != 3 || !int.TryParse(seats[0], out int host) || !int.TryParse(seats[1], out int guest) ||

@@ -15,6 +15,24 @@ public sealed class LocalControlsTests
                     LocalControls.ValidSlots(host, guest));
     }
 
+    [Fact]
+    public void HostWaitsForGuestRendererBeforeSplitting()
+    {
+        using var page = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(null, 32);
+        using var view = page.CreateViewAccessor();
+        var frame = new SharedWindow(view);
+        view.Write(4, Environment.ProcessId);
+        foreach (int stage in new[] { 0, 1, 101, 102, 103 })
+        {
+            view.Write(SharedWindow.GuestProgress, stage);
+            Assert.False(frame.TryLayout(0, 0, 1000L * (stage + 1), out _));
+            Assert.Equal(0, view.ReadInt32(SharedWindow.GuestWindowReady));
+            Assert.Equal(0, view.ReadInt64(16));
+        }
+        Assert.False(frame.TryLayout(0, 1, 200000, out _));
+        Assert.Equal(1, view.ReadInt32(SharedWindow.GuestWindowReady));
+    }
+
     [Theory]
     [InlineData(1920, 1009)]
     [InlineData(1365, 768)]

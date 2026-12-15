@@ -41,7 +41,11 @@ public sealed partial class NetNode
         if (IsPositionLine(trimmed))
             return true;
 
-        return trimmed.StartsWith("MOBMOVE|", StringComparison.OrdinalIgnoreCase);
+        // KACT is a full repeated visual sample. KEND must stay reliable.
+        return trimmed.StartsWith("MOBMOVE|", StringComparison.OrdinalIgnoreCase) ||
+               trimmed.StartsWith("KACT|", StringComparison.Ordinal) ||
+               trimmed.StartsWith("POSE|", StringComparison.Ordinal) ||
+               trimmed.StartsWith("HPOSE|", StringComparison.Ordinal);
     }
 
     internal static bool IsDroppableTcpRealtimeLine(string line)

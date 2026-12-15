@@ -16,6 +16,58 @@ namespace DeadCellsMultiplayerMod
 {
     public partial class ModEntry
     {
+        // A first encounter has longer dialogue than a repeat visit. Wait at
+        // the Queen's native animation boundaries, without touching either
+        // player's story counters, skipping dialogue or pausing the game.
+        private static string QueenSceneStage(dc.GameCinematic? cine, string level)
+        {
+            if (level != "QueenArena" || cine is not { destroyed: false }) return "";
+            if (cine is QueenDefeated or BossCellFound) return "Q4";
+            if (cine is EndQueenPreSmash) return "Q5";
+            if (cine is not EnterRoomQueenBoss intro) return "";
+            return intro.queen?.spr?.groupName?.ToString() switch
+            {
+                "introLoop0" or "introLoop0toLoop1" => "Q0",
+                "introLoop1" or "introLoop1toLoop2" => "Q1",
+                "introLoop2" => "Q2",
+                "introLoop2toIdle" => "Q3",
+                _ => ""
+            };
+        }
+
+        private dc.GameCinematic? _waitingQueenScene;
+        private long _queenWaitDeadline;
+
+        private void UpdateQueenTimeline(dc.libs.misc.Hook_Cinematic.orig_update orig,
+            dc.libs.misc.Cinematic timeline, double dt)
+        {
+            try
+            {
+                if (levelId == "QueenArena" && _net is { IsAlive: true } net &&
+                    dc.pr.Game.Class.ME?.curCine is { destroyed: false } scene &&
+                    scene is EnterRoomQueenBoss or EndQueenPreSmash &&
+                    scene.cm?.HashlinkPointer == timeline.HashlinkPointer &&
+                    TryGetLocalLevelContext(out var level, out var branch))
+                {
+                    var stage = QueenSceneStage(scene, level);
+                    var now = Environment.TickCount64;
+                    if (stage is "Q1" or "Q2" or "Q3" or "Q5" && net.WaitingForQueenScene(branch, stage, now))
+                    {
+                        if (!ReferenceEquals(_waitingQueenScene, scene))
+                        {
+                            _waitingQueenScene = scene;
+                            _queenWaitDeadline = now + 10000;
+                        }
+                        // Hold only the script clock. The sprite, skip input, and
+                        // network keep ticking even during a peer's boss cell pickup.
+                        if (now < _queenWaitDeadline) return;
+                    }
+                }
+            }
+            catch (Exception ex) { Tools.HookGuard.Report("QueenScene.sync", ex); }
+            orig(timeline, dt);
+        }
+
         private void DetectAndSendBossCine()
         {
             if (_netRole == NetRole.None || _net == null || !_net.IsAlive)
@@ -955,56 +1007,6 @@ namespace DeadCellsMultiplayerMod
             _appliedBossHeroTeleportLevels.Add(levelId.Trim());
         }
 
-        private void SuppressRemoteBossDeathCineIfNeeded()
-        {
-            if (_netRole != NetRole.Client || _net == null || !_net.IsAlive)
-                return;
-
-            try
-            {
-                var game = dc.pr.Game.Class.ME;
-                var cine = game?.curCine;
-                if (cine == null || cine.destroyed)
-                    return;
-
-                if (cine is DeadBase || cine is RemoteDownedCorpse)
-                    return;
-
-                var typeName = cine.GetType().Name ?? string.Empty;
-                if (!BossDeathCineTypeNames.Contains(typeName))
-                    return;
-
-                SuppressRemoteBossDeathCineState(cine);
-            }
-            catch
-            {
-            }
-        }
-
-        private bool ShouldSuppressRemoteBossDeathCineConstruction()
-        {
-            return _netRole == NetRole.Client && _net != null && _net.IsAlive;
-        }
-
-        private void SuppressRemoteBossDeathCineState(dc.GameCinematic? cine)
-        {
-            try
-            {
-                var game = dc.pr.Game.Class.ME;
-                if (game != null && cine != null && ReferenceEquals(game.curCine, cine))
-                    game.curCine = null;
-            }
-            catch
-            {
-            }
-
-            try { cine?.destroy(); } catch { }
-            try { cine?.disposeImmediately(); } catch { }
-            try { me?.cancelSkillControlLock(); } catch { }
-            try { me?.unlockControls(); } catch { }
-            EnsureHeroVisibilityAfterRoomChange(me);
-        }
-
         /// <summary>
         /// True while a boss-intro cinematic (letterbox room entrance) is running locally. The
         /// mob sync layer consults this to leave the boss alone while the cine script owns it.
@@ -1029,10 +1031,9 @@ namespace DeadCellsMultiplayerMod
         private const double BossIntroCineLongFormCapSeconds = 120.0;
 
         /// <summary>
-        /// Control-unlock guarantee: no boss-intro cinematic may hold the letterbox and the
-        /// hero's controls past a hard cap. If one stalls (any reason — desynced boss state,
-        /// broken script condition), it is force-released with the same routine used for
-        /// suppressed remote death cines, so the player is never permanently frozen.
+        /// Let the native onSkip handler prepare the encounter before normal
+        /// cinematic disposal. Destroying the Giant intro directly left both hands
+        /// in their invulnerable intro pose and the boss AI locked.
         /// </summary>
         private void EnforceBossIntroCineControlUnlock()
         {
@@ -1040,6 +1041,7 @@ namespace DeadCellsMultiplayerMod
             {
                 var game = dc.pr.Game.Class.ME;
                 var cine = game?.curCine;
+                if (!ReferenceEquals(_waitingQueenScene, cine)) _waitingQueenScene = null;
                 var isIntro = cine != null && !cine.destroyed && IsBossOwnedCinematic(cine);
                 if (!isIntro)
                 {
@@ -1067,10 +1069,16 @@ namespace DeadCellsMultiplayerMod
 
                 _watchedBossIntroCine = null;
                 _watchedBossIntroCineStartTick = 0;
-                SuppressRemoteBossDeathCineState(cine);
-                RestoreViewportToLocalHero();
+                if (cine == null || !cine.onExit())
+                {
+                    // Some intros cannot be skipped. Let their script finish
+                    // instead of destroying the only path into the next phase.
+                    return;
+                }
+                Serilog.Log.Information("[BossCine] Native skip after {Seconds:F1}s: {Cine}",
+                    elapsed, cine.GetType().Name);
                 DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI.MultiplayerUI.PushSystemMessage(
-                    "Boss intro stalled — skipping cinematic.",
+                    "Boss intro timed out. Skipping cinematic.",
                     4.0,
                     1.0);
             }
@@ -1105,169 +1113,6 @@ namespace DeadCellsMultiplayerMod
             catch
             {
             }
-        }
-
-        /// <summary>
-        /// Re-target the level viewport at the local hero. A force-released cinematic can leave
-        /// the camera parked on its cine focus for the rest of the fight otherwise.
-        /// </summary>
-        private void RestoreViewportToLocalHero()
-        {
-            try
-            {
-                var hero = me;
-                if (hero == null || hero.destroyed)
-                    return;
-
-                var viewport = hero._level?.viewport;
-                if (viewport != null && !ReferenceEquals(viewport.tracked, hero))
-                    viewport.track(hero, true);
-            }
-            catch
-            {
-            }
-        }
-
-        private void Hook__BeholderDeath__constructor__(Hook__BeholderDeath.orig___constructor__ orig, BeholderDeath e, Beholder boss)
-        {
-            if (ShouldSuppressRemoteBossDeathCineConstruction())
-            {
-                SuppressRemoteBossDeathCineState(e);
-                return;
-            }
-
-            orig(e, boss);
-        }
-
-        private void Hook__GiantDeath__constructor__(Hook__GiantDeath.orig___constructor__ orig, GiantDeath e, Hero heroTarget)
-        {
-            if (ShouldSuppressRemoteBossDeathCineConstruction())
-            {
-                SuppressRemoteBossDeathCineState(e);
-                return;
-            }
-
-            orig(e, heroTarget);
-        }
-
-        private void Hook__GiantDeath4__constructor__(Hook__GiantDeath4.orig___constructor__ orig, GiantDeath4 e, Hero heroTarget)
-        {
-            if (ShouldSuppressRemoteBossDeathCineConstruction())
-            {
-                SuppressRemoteBossDeathCineState(e);
-                return;
-            }
-
-            orig(e, heroTarget);
-        }
-
-        private void Hook__KillKingCinem__constructor__(Hook__KillKingCinem.orig___constructor__ orig, KillKingCinem e, HlAction tween)
-        {
-            if (ShouldSuppressRemoteBossDeathCineConstruction())
-            {
-                SuppressRemoteBossDeathCineState(e);
-                return;
-            }
-
-            orig(e, tween);
-        }
-
-        private void Hook__KillQueenCinem__constructor__(Hook__KillQueenCinem.orig___constructor__ orig, KillQueenCinem e)
-        {
-            if (ShouldSuppressRemoteBossDeathCineConstruction())
-            {
-                SuppressRemoteBossDeathCineState(e);
-                return;
-            }
-
-            orig(e);
-        }
-
-        private void Hook__QueenDefeated__constructor__(Hook__QueenDefeated.orig___constructor__ orig, QueenDefeated e, Queen queen, HlAction dialogEnd)
-        {
-            if (ShouldSuppressRemoteBossDeathCineConstruction())
-            {
-                SuppressRemoteBossDeathCineState(e);
-                return;
-            }
-
-            orig(e, queen, dialogEnd);
-        }
-
-        private void Hook__KillDookuBeastCinem__constructor__(Hook__KillDookuBeastCinem.orig___constructor__ orig, KillDookuBeastCinem e)
-        {
-            if (ShouldSuppressRemoteBossDeathCineConstruction())
-            {
-                SuppressRemoteBossDeathCineState(e);
-                return;
-            }
-
-            orig(e);
-        }
-
-        private void Hook__FakeKillDooku__constructor__(Hook__FakeKillDooku.orig___constructor__ orig, FakeKillDooku e, Hero manager, DookuManager instant, Ref<bool> instantRef)
-        {
-            // FakeKillDooku is Dracula's PHASE 1 -> 2 TRANSITION, not a death cine. Suppressing it
-            // on clients left them locked in phase 1 while the host moved on to DookuBeast — the
-            // reported phase split — and the cross-form state that followed hard-crashed the game.
-            // Every peer must run it natively; it is classified as an intro-type cine so the boss
-            // is quarantined from sync while it plays and the 30s watchdog guarantees release.
-            orig(e, manager, instant, instantRef);
-        }
-
-        private void Hook__RichterDeath__constructor__(Hook__RichterDeath.orig___constructor__ orig, RichterDeath e, Hero lostBody, bool titleLib)
-        {
-            if (ShouldSuppressRemoteBossDeathCineConstruction())
-            {
-                SuppressRemoteBossDeathCineState(e);
-                return;
-            }
-
-            orig(e, lostBody, titleLib);
-        }
-
-        private void Hook__EndCollectorPreSmash__constructor__(Hook__EndCollectorPreSmash.orig___constructor__ orig, EndCollectorPreSmash e, dc.en.mob.Boss boss, HlAction lt)
-        {
-            if (ShouldSuppressRemoteBossDeathCineConstruction())
-            {
-                SuppressRemoteBossDeathCineState(e);
-                return;
-            }
-
-            orig(e, boss, lt);
-        }
-
-        private void Hook__SmashCinem__constructor__(Hook__SmashCinem.orig___constructor__ orig, SmashCinem e, bool hasKingSkin, HlAction endCb)
-        {
-            if (ShouldSuppressRemoteBossDeathCineConstruction())
-            {
-                SuppressRemoteBossDeathCineState(e);
-                return;
-            }
-
-            orig(e, hasKingSkin, endCb);
-        }
-
-        private void Hook__EndCollectorPostSmash__constructor__(Hook__EndCollectorPostSmash.orig___constructor__ orig, EndCollectorPostSmash e)
-        {
-            if (ShouldSuppressRemoteBossDeathCineConstruction())
-            {
-                SuppressRemoteBossDeathCineState(e);
-                return;
-            }
-
-            orig(e);
-        }
-
-        private void Hook__EndCollectorPostSmashKS__constructor__(Hook__EndCollectorPostSmashKS.orig___constructor__ orig, EndCollectorPostSmashKS e)
-        {
-            if (ShouldSuppressRemoteBossDeathCineConstruction())
-            {
-                SuppressRemoteBossDeathCineState(e);
-                return;
-            }
-
-            orig(e);
         }
     }
 }

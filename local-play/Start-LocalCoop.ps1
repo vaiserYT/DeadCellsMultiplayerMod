@@ -69,6 +69,54 @@ function Copy-LocalTree([string] $Source, [string] $Destination) {
         else { Copy-LocalFile $entry $to }
     }
 }
+# Only the immutable base game archive may be linked. All other files, including
+# the mod's own res.pak, stay private. Never overwrite a previous hard link in place.
+function Initialize-GuestArchive([IO.FileInfo] $Source, [string] $Destination) {
+    if (Test-Path -LiteralPath $Destination) {
+        $old = Get-Item -LiteralPath $Destination -Force
+        if ($old.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked file $Destination" }
+        if ($old.Length -eq $Source.Length -and $old.LastWriteTimeUtc -eq $Source.LastWriteTimeUtc) {
+            Write-Host '[DCMM] Reusing cached game archive'
+            return
+        }
+    }
+    $temp = "$Destination.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        if ($Source.PSDrive.Name -eq (Get-Item -LiteralPath (Split-Path $Destination -Parent)).PSDrive.Name) {
+            try {
+                [void](New-Item -ItemType HardLink -Path $temp -Target $Source.FullName -ErrorAction Stop)
+                Write-Host '[DCMM] Linked base game archive'
+            } catch {
+                if (Test-Path -LiteralPath $temp) { throw }
+            }
+        }
+        if (!(Test-Path -LiteralPath $temp)) {
+            Write-Host '[DCMM] Copying base game archive'
+            $reader = $Source.OpenRead()
+            try {
+                $writer = [IO.File]::Open($temp, 'CreateNew', 'Write', 'None')
+                try {
+                    $buffer = [byte[]]::new(4MB)
+                    while (($n = $reader.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                        $writer.Write($buffer, 0, $n)
+                        if ($view) {
+                            if ($view.ReadInt32(12) -ne 0 -or $hostProcess.HasExited) { throw 'Local lobby closed during preparation.' }
+                            $view.Write(28, [int](1 + [Math]::Floor(100.0 * $reader.Position / $reader.Length)))
+                        }
+                    }
+                } finally { $writer.Dispose() }
+            } finally { $reader.Dispose() }
+            [IO.File]::SetLastWriteTimeUtc($temp, $Source.LastWriteTimeUtc)
+        }
+        if ($old) {
+            [IO.File]::Replace($temp, $Destination, "$temp.bak")
+            [IO.File]::Delete("$temp.bak")
+        }
+        else { [IO.File]::Move($temp, $Destination) }
+    } finally {
+        if (Test-Path -LiteralPath $temp) { [IO.File]::Delete($temp) }
+    }
+}
 function Initialize-LocalProfile([int] $Seat) {
     $root = if ($guestOnly) { Join-Path $ProfileRoot 'LobbyGuest' } else { Join-Path $ProfileRoot "Player$($Seat+1)" }
     $marker = "$root\.dcmm-local"
@@ -83,9 +131,12 @@ function Initialize-LocalProfile([int] $Seat) {
     }
     foreach ($file in (Get-ChildItem -LiteralPath $GameRoot -File)) {
         if ($file.Extension -in '.dll','.hdll','.exe','.pak' -or $file.Name -eq 'steam_appid.txt') {
-            Copy-LocalFile $file "$root\$($file.Name)"
+            if ($guestOnly -and $file.Name -eq 'res.pak') {
+                Initialize-GuestArchive $file "$root\res.pak"
+            } else { Copy-LocalFile $file "$root\$($file.Name)" }
         }
     }
+    if ($view) { $view.Write(28, [int]102) }
     foreach ($tree in 'lang','coremod\core','coremod\plugins\ModCore.ModLoader.Default') {
         Copy-LocalTree "$GameRoot\$tree" "$root\$tree"
     }
@@ -132,6 +183,7 @@ if ($guestOnly) {
 }
 if ($MenuHostOnly -and (!$TestHarness -or $guestOnly)) { throw 'Requires isolated menu test' }
 $lockName = if ($MenuHostOnly) { 'menu-host.lock' } else { 'session.lock' }
+$view = $page = $hostProcess = $checkedLink = $null
 $lock = [IO.File]::Open("$ProfileRoot\$lockName",'OpenOrCreate','ReadWrite','None')
 try {
     foreach ($proc in (Get-Process -Name DeadCellsModding -ErrorAction SilentlyContinue)) {
@@ -141,6 +193,12 @@ try {
         }
     }
     $seats = @(if ($guestOnly) { 1 } elseif ($MenuHostOnly) { 0 } else { 0,1 })
+    if ($guestOnly -and !$PrepareOnly) {
+        $hostProcess = Get-Process -Id $HostProcessId -ErrorAction Stop
+        $page = [IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting("Local\DCMM-" + $GuestPair.ToString('N'))
+        $view = $page.CreateViewAccessor()
+        if ($view.ReadInt32(0) -ne $HostProcessId -or $view.ReadInt32(12) -ne 0) { return }
+    }
     Write-Host 'Preparing isolated local game files.'
     $roots = @{}
     foreach ($seat in $seats) { $roots[$seat] = Initialize-LocalProfile $seat }
@@ -160,7 +218,7 @@ try {
         $info.FileName = "$root\coremod\core\host\startup\DeadCellsModding.exe"
         $info.WorkingDirectory = $root
         $info.UseShellExecute = $false
-        if ($TestHarness) { $info.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden }
+        if ($TestHarness -or $guestOnly) { $info.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden }
         $e = $info.EnvironmentVariables
         $e['DCCM_MDK_ROOT'] = "$root\coremod\core\mdk"
         $e['DCCM_MDK_BIN_ROOT'] = "$root\coremod\core\mdk\tools\"
@@ -194,11 +252,8 @@ try {
                 throw "Unexpected multiplayer directory: $link"
             }
             $checkedLink = $link
-            $page = [IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting("Local\DCMM-" + $GuestPair.ToString('N'))
-            $view = $page.CreateViewAccessor()
-            try {
-                if ($view.ReadInt32(0) -ne $HostProcessId -or $view.ReadInt32(12) -ne 0) { return }
-            } finally { $view.Dispose(); $page.Dispose() }
+            if ($hostProcess.HasExited -or $view.ReadInt32(0) -ne $HostProcessId -or $view.ReadInt32(12) -ne 0) { return }
+            $view.Write(28, [int]103)
         }
         $e['DCCM_TEST_HARNESS'] = $e['DCCM_CONTROL_API'] = if ($TestHarness) { '1' } else { '0' }
         $e['DCCM_CONTROL_API_BIND_ANY'] = '0'
@@ -214,6 +269,9 @@ try {
         if ($child.ExitCode -ne 0) { Write-Warning "PID $($child.Id) exited with code $($child.ExitCode). Check the profile logs." }
     }
 } finally {
+    if ($view) { $view.Dispose() }
+    if ($page) { $page.Dispose() }
+    if ($hostProcess) { $hostProcess.Dispose() }
     if ($checkedLink -and (Test-Path -LiteralPath $checkedLink)) {
         $entry = Get-Item -LiteralPath $checkedLink -Force
         if ($entry.LinkType -eq 'Junction' -and $entry.Target[0] -eq $SharedStore) {

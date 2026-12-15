@@ -445,20 +445,20 @@ namespace DeadCellsMultiplayerMod
                 SetIsMainMenu(screen, false);
                 screen.clearMenu();
                 UiBegin();
-                UiInfo(Localize("Co-op multiplayer") + " " + BuildInfo.Version, 0xF7FC65);
-                UiInfo(Localize("Host a session or join a friend over LAN or Steam."), 0x9098A8);
+                UiInfo(LocalText("Co-op multiplayer", "Совместная игра"), 0xF7FC65);
+                UiInfo(LocalText("Choose how to play together.", "Выберите, как играть вместе."), 0x9098A8);
                 UiButton(
                     GetText.Instance.GetString("Host game"),
                     () => ShowHostTransportMenu(screen),
-                    GetText.Instance.GetString("Create a multiplayer session"));
+                    LocalText("Invite friends over LAN or Steam", "Пригласите друзей по LAN или через Steam"));
                 UiButton(
                     GetText.Instance.GetString("Join game"),
                     () => ShowJoinTransportMenu(screen),
-                    GetText.Instance.GetString("Connect to an existing host"));
+                    LocalText("Find a friend, enter an IP or use a lobby code", "Найдите друга, введите IP или код лобби"));
                 if (OperatingSystem.IsWindows() && LocalCoop.LocalSeat.Current == null)
-                    UiButton(LocalText("Create local lobby", "Создать локальное лобби"),
+                    UiButton(LocalText("Local co-op", "Локальная игра"),
                         () => ShowLocalSetup(screen),
-                        LocalText("Two players on one PC", "Два игрока на одном компьютере"), textColor: 0x59D5FF);
+                        LocalText("Two players on this PC with a keyboard or gamepads", "Два игрока за одним ПК с клавиатурой или геймпадами"), textColor: 0x59D5FF);
                 UiButton(
                     GetText.Instance.GetString("Back"),
                     () => ReturnFromMultiplayerHubToTitle(screen),
@@ -466,8 +466,7 @@ namespace DeadCellsMultiplayerMod
                 RemoveMenuItems(screen, "About Core Modding", GetText.Instance.GetString("Play multiplayer"));
                 _inHostStatusMenu = false;
                 _inClientWaitingMenu = false;
-                // hubLayout: only this first Host/Join screen uses the wide centered panel.
-                UiCommit(hubLayout: true);
+                UiCommit(page: MenuPage.Hub);
             }
             catch (Exception ex)
             {
@@ -492,8 +491,8 @@ namespace DeadCellsMultiplayerMod
                 screen.clearMenu();
 
                 UiBegin();
-                UiInfo(Localize("Host options"), 0xF7FC65);
-                UiInfo(Localize("LAN uses IP/port. Steam uses friends or a lobby code."), 0x9098A8);
+                UiInfo(LocalText("Host options", "Создание лобби"), 0xF7FC65);
+                UiInfo(LocalText("LAN uses IP/port. Steam uses friends or a lobby code.", "Выберите способ подключения друзей."), 0x9098A8);
                 UiButton(
                     GetText.Instance.GetString("Lan host"),
                     () => ShowConnectionMenu(screen, NetRole.Host),
@@ -508,7 +507,7 @@ namespace DeadCellsMultiplayerMod
                     GetText.Instance.GetString("Back to multiplayer menu"));
 
                 RemoveMenuItems(screen, "About Core Modding", GetText.Instance.GetString("Play multiplayer"));
-                UiCommit();
+                UiCommit(page: MenuPage.Transport);
             }
             catch (Exception ex)
             {
@@ -533,8 +532,8 @@ namespace DeadCellsMultiplayerMod
                 screen.clearMenu();
 
                 UiBegin();
-                UiInfo(Localize("Steam lobby visibility"), 0xF7FC65);
-                UiInfo(Localize("Friends-only stays private. Public creates a shareable lobby code."), 0x9098A8);
+                UiInfo(LocalText("Steam lobby visibility", "Доступ к лобби Steam"), 0xF7FC65);
+                UiInfo(LocalText("Friends-only stays private. Public creates a shareable lobby code.", "В открытое лобби можно войти по коду."), 0x9098A8);
                 UiButton(
                     GetText.Instance.GetString("Steam friends-only host"),
                     () => StartSteamHost(screen, SteamConnect.SteamLobbyVisibility.FriendsOnly),
@@ -551,7 +550,7 @@ namespace DeadCellsMultiplayerMod
                     GetText.Instance.GetString("Back to hosting options"));
 
                 RemoveMenuItems(screen, "About Core Modding", GetText.Instance.GetString("Play multiplayer"));
-                UiCommit();
+                UiCommit(page: MenuPage.Visibility);
             }
             catch (Exception ex)
             {
@@ -577,11 +576,11 @@ namespace DeadCellsMultiplayerMod
                 screen.clearMenu();
 
                 UiBegin();
-                UiInfo(Localize("Join a session"), 0xF7FC65);
+                UiInfo(LocalText("Join a session", "Подключение к игре"), 0xF7FC65);
                 if (_steamFriendLobbies.Count > 0)
-                    UiInfo(Localize("Friends hosting right now appear below."), 0x9098A8);
+                    UiInfo(LocalText("Friends hosting right now appear below.", "Выберите лобби друга или другой способ входа."), 0x9098A8);
                 else
-                    UiInfo(Localize("No friends currently hosting — list refreshes automatically."), 0x9098A8);
+                    UiInfo(LocalText("No friends currently hosting — list refreshes automatically.", "Пока нет открытых лобби друзей. Список обновится сам."), 0x9098A8);
                 UiButton(
                     GetText.Instance.GetString("Lan join"),
                     () =>
@@ -619,13 +618,13 @@ namespace DeadCellsMultiplayerMod
                     Localize("Open Steam friends and choose Join Game"));
 
                 UiButton(
-                    Localize("Join by Steam lobby code (fallback)"),
+                    LocalText("Join with a Steam code", "Войти по коду Steam"),
                     () =>
                     {
                         _steamFriendJoinPageActive = false;
                         StartSteamJoin(screen);
                     },
-                    Localize("Connect by Steam lobby id/code from clipboard"));
+                    LocalText("Use a lobby code from the clipboard", "Использовать код лобби из буфера обмена"));
 
                 UiButton(
                     GetText.Instance.GetString("Back"),
@@ -637,7 +636,7 @@ namespace DeadCellsMultiplayerMod
                     GetText.Instance.GetString("Back to multiplayer menu"));
 
                 RemoveMenuItems(screen, "About Core Modding", GetText.Instance.GetString("Play multiplayer"));
-                UiCommit();
+                UiCommit(page: MenuPage.Join);
 
                 RequestSteamFriendLobbyRefresh(force: _steamFriendLobbies.Count == 0);
             }
@@ -772,13 +771,13 @@ namespace DeadCellsMultiplayerMod
                 UiBegin();
                 if (role == NetRole.Host)
                 {
-                    UiInfo(Localize("LAN host setup"), 0xF7FC65);
-                    UiInfo(Localize("Share your IP and port with players on the same network."), 0x9098A8);
+                    UiInfo(LocalText("LAN host setup", "Создание лобби LAN"), 0xF7FC65);
+                    UiInfo(LocalText("Share your IP and port with players on the same network.", "Сообщите игрокам в вашей сети свой IP и порт."), 0x9098A8);
                 }
                 else
                 {
-                    UiInfo(Localize("LAN join setup"), 0xF7FC65);
-                    UiInfo(Localize("Enter the host IP and port, then Join."), 0x9098A8);
+                    UiInfo(LocalText("LAN join setup", "Подключение по LAN"), 0xF7FC65);
+                    UiInfo(LocalText("Enter the host IP and port, then Join.", "Укажите IP и порт хоста."), 0x9098A8);
                 }
                 UiButton(
                     $"{GetText.Instance.GetString("Username: ")}{_username}",
@@ -853,7 +852,7 @@ namespace DeadCellsMultiplayerMod
                 {
                     SetRole(NetRole.None);
                 }
-                UiCommit();
+                UiCommit(page: MenuPage.Lan);
             }
             catch (Exception ex)
             {

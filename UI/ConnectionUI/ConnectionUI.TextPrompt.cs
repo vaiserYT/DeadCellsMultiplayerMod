@@ -50,8 +50,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private static readonly int PromptValueColor = 0xE8EEF7;
         private static readonly int PromptCaretColor = 0x59D5FF;
         private static readonly int PromptSelectionColor = 0x2F6FA8;
-        private static readonly int PromptFieldBorder = 0x46546F;
-        private static readonly int PromptFieldFace = 0x0C121D;
 
         private dc.h2d.Object? _promptRoot;
         private dc.h2d.Object? _promptFieldParent;
@@ -684,9 +682,8 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             this._promptRoot = new dc.h2d.Object(null);
             this.root.addChild(this._promptRoot);
 
-            var win = Window.Class.getInstance();
-            double screenW = win?.get_width() ?? 1280;
-            double screenH = win?.get_height() ?? 720;
+            double screenW = _layoutW;
+            double screenH = _layoutH;
             var uiScale = UiScale.GetResolutionScale();
             var textUi = UiScale.ScreenText(uiScale);
             this._promptTextUi = textUi;
@@ -714,7 +711,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 
             var card = new dc.h2d.Object(this._promptRoot);
             card.x = (screenW - panelW) * 0.5;
-            card.y = (screenH - panelH) * 0.5 - this.root.absY;
+            card.y = (screenH - panelH) * 0.5;
             this._promptFieldParent = card;
 
             var block = new dc.h2d.Interactive(panelW, panelH, card, null);
@@ -722,30 +719,8 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             block.y = 0;
 
             var g = new Graphics(card);
-            UiChrome.DrawSoftShadow(g, 0, 0, panelW, panelH, CardCornerRadius * uiScale, offsetX: 5.0, offsetY: 8.0);
-            UiChrome.FillRoundRect(g, 0, 0, panelW, panelH, CardCornerRadius * uiScale, PanelInnerEdge, 0.85);
-            UiChrome.FillRoundRect(
-                g,
-                1.5,
-                1.5,
-                panelW - 3.0,
-                panelH - 3.0,
-                System.Math.Max(0.0, CardCornerRadius * uiScale - 1.5),
-                PanelInner,
-                0.98);
-            UiChrome.FillRoundRect(g, 0, 0, panelW, panelH, CardCornerRadius * uiScale, AccentColor, 0.18);
-            // Re-draw face so the cyan is only a soft outer lip, not a full tint.
-            UiChrome.FillRoundRect(
-                g,
-                2.0,
-                2.0,
-                panelW - 4.0,
-                panelH - 4.0,
-                System.Math.Max(0.0, CardCornerRadius * uiScale - 2.0),
-                PanelInner,
-                0.98);
-
-            MenuLine(_dialogLabels, card, _promptTitle, 0xF7FC65, 24 * uiScale,
+            Frame(g, 0, 0, panelW, panelH, uiScale, Gold);
+            MenuLine(_dialogLabels, card, _promptTitle, Gold, 28 * uiScale,
                 pad, pad, panelW - pad * 2, titleH, true);
 
             double fieldX = pad;
@@ -815,8 +790,8 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 w,
                 h,
                 FieldCornerRadius * uiScale,
-                PromptFieldBorder,
-                PromptFieldFace,
+                FieldBorder,
+                FieldFace,
                 enabled: true);
         }
 
@@ -831,18 +806,9 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             dc.h2d.Object parent)
         {
             var g = new Graphics(parent);
-            UiChrome.DrawRaisedPlate(
-                g,
-                x,
-                y,
-                w,
-                h,
-                ButtonCornerRadius * uiScale,
-                PanelInnerEdge,
-                PanelInner,
-                PanelInnerTop,
-                enabled: true);
-
+            bool confirm = label == GetText.Instance.GetString("OK");
+            Rect(g, x, y, w, h, confirm ? AccentColor : PanelInnerEdge);
+            Rect(g, x+2, y+2, w-4, h-4, confirm ? 0x153D49 : Slate);
             MenuLine(_dialogLabels, parent, label, TextColor, 23 * uiScale,
                 x + 8 * uiScale, y, w - 16 * uiScale, h, true);
 
@@ -855,15 +821,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             {
                 try { hover?.remove(); } catch { }
                 hover = new Graphics(parent);
-                UiChrome.DrawHoverRing(
-                    hover,
-                    x,
-                    y,
-                    w,
-                    h,
-                    ButtonCornerRadius * uiScale,
-                    HoverBorderColor,
-                    PanelInner);
+                Rect(hover, x, y, w, h, AccentColor, .18);
                 // Keep the ring under the label so text stays visible.
                 int textIndex = 0;
                 try { textIndex = parent.getChildIndex(text); } catch { textIndex = 0; }

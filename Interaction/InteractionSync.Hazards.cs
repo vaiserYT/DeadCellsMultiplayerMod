@@ -46,7 +46,6 @@ public partial class InteractionSync
     {
         Hook_CarnivorousPlant.close += Hook_CarnivorousPlant_close;
         Hook_CarnivorousPlant.open += Hook_CarnivorousPlant_open;
-        Hook_SecretLever.onActivate += Hook_SecretLever_onActivate;
         Hook_BridgeLever.onActivate += Hook_BridgeLever_onActivate;
         Hook_PurpleElevatorButton.onActivate += Hook_PurpleElevatorButton_onActivate;
     }
@@ -241,14 +240,6 @@ public partial class InteractionSync
         }
     }
 
-    private void Hook_SecretLever_onActivate(Hook_SecretLever.orig_onActivate orig, SecretLever self, Hero by, bool longPress)
-    {
-        var wasUsed = SafeRead(() => self.isUsed, true);
-        orig(self, by, longPress);
-        if (!wasUsed && SafeRead(() => self.isUsed, false))
-            SendButtonAction(self, "secret");
-    }
-
     private void Hook_BridgeLever_onActivate(Hook_BridgeLever.orig_onActivate orig, BridgeLever self, Hero by, bool longPress)
     {
         orig(self, by, longPress);
@@ -261,12 +252,47 @@ public partial class InteractionSync
         SendButtonAction(self, "purple");
     }
 
+    private void ApplyRemoteRift(Level level, InterFixtureEvent ev)
+    {
+        // The level and branch were checked by ApplyRemoteFixtureEvents. Placement
+        // may differ for both the lever and its portal, even on the same seed.
+        SecretLever? match = null;
+        var entities = level.entities;
+        for (var i = 0; i < entities.length; i++)
+        {
+            if (entities.getDyn(i) is not SecretLever lever || lever.destroyed ||
+                lever.portal is not { destroyed: false } linked) continue;
+            if (lever.cx == ev.Cx && lever.cy == ev.Cy)
+            {
+                match = lever;
+                break;
+            }
+            if (linked.destMap?.id?.ToString() != "Challenge") continue;
+            if (match != null) return;
+            match = lever;
+        }
+        if (match?.portal is not { } portal) return;
+        var cell = (match.cx, match.cy);
+        if (_openedRifts.Contains(cell)) return;
+        if (!portal.lightVisible) portal.show();
+        if (!portal.lightVisible) return;
+        match.isUsed = true;
+        _openedRifts.Add(cell);
+        _log.Information("[InteractionSync] Applied rift at lever {X},{Y} in {Level}", match.cx, match.cy, ev.LevelId);
+    }
+
     private void ApplyRemoteButtonEvent(Level level, InterFixtureEvent ev)
     {
         var entities = level.entities;
         var hero = ModEntry.me;
         if (entities == null || hero == null || SafeRead(() => hero.destroyed, true))
             return;
+
+        if (ev.Action == "secret")
+        {
+            ApplyRemoteRift(level, ev);
+            return;
+        }
 
         for (var i = 0; i < entities.length; i++)
         {
@@ -277,13 +303,6 @@ public partial class InteractionSync
 
             switch (candidate)
             {
-                case SecretLever lever when ev.Action == "secret":
-                    // The exit portal itself is synced (Portal.show); the lever only needs to read
-                    // as pulled here, without replaying the opening cinematic on this player.
-                    if (!SafeRead(() => lever.isUsed, true))
-                        lever.isUsed = true;
-                    return;
-
                 case BridgeLever bridge when ev.Action == "bridge":
                     if (SafeRead(() => bridge.canBeActivated(hero), false))
                         bridge.onActivate(hero, false);

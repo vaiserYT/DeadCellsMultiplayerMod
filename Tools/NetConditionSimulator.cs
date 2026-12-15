@@ -34,6 +34,7 @@ internal static class NetConditionSimulator
     private static readonly int s_delayMs;
     private static readonly int s_jitterMs;
     private static readonly double s_lossRate;
+    private static readonly int s_riftShift;
 
     static NetConditionSimulator()
     {
@@ -55,13 +56,16 @@ internal static class NetConditionSimulator
 
                 switch (key)
                 {
+                    case "riftshift" when TestHarness.Enabled && BuildInfo.Channel == "beta":
+                        s_riftShift = (int)Math.Clamp(value, -100, 100);
+                        break;
                     case "delay": s_delayMs = (int)Math.Clamp(value, 0, 2000); break;
                     case "jitter": s_jitterMs = (int)Math.Clamp(value, 0, 1000); break;
                     case "loss": s_lossRate = Math.Clamp(value, 0, 50) / 100.0; break;
                 }
             }
 
-            Enabled = s_delayMs > 0 || s_jitterMs > 0 || s_lossRate > 0;
+            Enabled = s_riftShift != 0 || s_delayMs > 0 || s_jitterMs > 0 || s_lossRate > 0;
         }
         catch
         {
@@ -76,6 +80,25 @@ internal static class NetConditionSimulator
             $"one-way delay {s_delayMs} ms, jitter +/-{s_jitterMs} ms, loss {s_lossRate * 100:0.#}% (round trip about {2 * s_delayMs} ms)");
     }
 
+    // Reproduce different procedural placement without moving live game entities.
+    internal static string ShiftRift(string line, int offset)
+    {
+        if (!line.StartsWith("INTERFIX|", StringComparison.Ordinal) &&
+            !line.StartsWith("EXITREADY|", StringComparison.Ordinal) &&
+            !line.StartsWith("EXITCOMMIT|", StringComparison.Ordinal)) return line;
+        var fields = line.Split('|');
+        var index = fields switch
+        {
+            ["INTERFIX", _, "btn", _, _, "secret", _] => 3,
+            ["EXITREADY", _, _, _, _, _, _, _, _, "Challenge"] => 2,
+            ["EXITCOMMIT", _, _, _, _, "Challenge"] => 2,
+            _ => -1
+        };
+        if (index < 0 || !int.TryParse(fields[index], CultureInfo.InvariantCulture, out var x)) return line;
+        fields[index] = (x + offset).ToString(CultureInfo.InvariantCulture);
+        return string.Join('|', fields);
+    }
+
     /// <summary>One direction of one connection.</summary>
     internal sealed class Link
     {
@@ -84,6 +107,7 @@ internal static class NetConditionSimulator
         private readonly PriorityQueue<string, long> _unreliable = new();
         private readonly Random _rng = new();
         private readonly string _name;
+        private readonly int _riftShift;
         private long _lastReliableRelease;
 
         private long _reliableDelivered;
@@ -94,9 +118,11 @@ internal static class NetConditionSimulator
         private long _maxReliableHeldMs;
         private long _nextStatsTickMs;
 
-        internal Link(string name)
+        internal Link(string name, bool hostReceiver = false)
         {
             _name = name;
+            // A change replayed back to its sender must land on the original cell.
+            _riftShift = hostReceiver ? s_riftShift : -s_riftShift;
             _nextStatsTickMs = Environment.TickCount64 + 10_000;
         }
 
@@ -108,6 +134,13 @@ internal static class NetConditionSimulator
 
         internal void Enqueue(string line)
         {
+            if (_riftShift != 0)
+            {
+                var shifted = ShiftRift(line, _riftShift);
+                if (shifted != line && !line.StartsWith("EXITREADY|", StringComparison.Ordinal))
+                    Serilog.Log.Information("[NetSim] simulated shifted rift {Line}", shifted);
+                line = shifted;
+            }
             var now = Environment.TickCount64;
             var bytes = Encoding.UTF8.GetByteCount(line) + 1;
 

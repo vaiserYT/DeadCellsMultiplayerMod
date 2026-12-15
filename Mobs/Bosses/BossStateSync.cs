@@ -38,7 +38,8 @@ public static class BossStateSync
         int? phase = null, action = null;
         try
         {
-            if (mob is GardenerBoss g) phase = g.phase;
+            if (mob is AmazonBase amazon) phase = amazon.manager?.phase;
+            else if (mob is GardenerBoss g) phase = g.phase;
             else if (mob is Collector c) phase = c.phase;
             else phase = GetBossPhase(mob);
         }
@@ -46,7 +47,8 @@ public static class BossStateSync
         {
         }
         try { action = GetBossActionIndex(mob); } catch { }
-        return $"phase={Opt(phase)} action={Opt(action)}";
+        var extra = mob is Giant giant ? $" giant={(int)GiantArenaSync.Read(giant)}" : "";
+        return $"phase={Opt(phase)} action={Opt(action)}" + extra;
     }
 
     public static string AppendBossState(string basePayload, Mob mob, int bossEntityId = 0)
@@ -65,10 +67,10 @@ public static class BossStateSync
         // authoritative boss after a native phase/proxy rebuild without guessing from coordinates
         // or requiring the client's (potentially stale) HP to match the host first.
         parts.Add(BossMarker);
+        if (BossFinaleSync.IsPlaying(mob)) parts.Add("bf:1");
 
         var hostTargetUserId = DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.GetHostTargetUserIdForBossState(mob);
-        if (hostTargetUserId > 0)
-            parts.Add(TargetPrefix + hostTargetUserId.ToString(CultureInfo.InvariantCulture));
+        parts.Add(TargetPrefix + hostTargetUserId.ToString(CultureInfo.InvariantCulture));
 
         if (bossEntityId > 0)
             parts.Add(EntityIdPrefix + bossEntityId.ToString(CultureInfo.InvariantCulture));
@@ -150,6 +152,11 @@ public static class BossStateSync
         // Boss-specific arena state that has no entity of its own (Conjunctivius vulnerability and
         // arena platforms). Appended last so it never interferes with the generic fields above.
         BeholderArenaSync.AppendState(parts, mob);
+        if (mob is Giant giant)
+        {
+            parts.Add("gi:" + ((int)GiantArenaSync.Read(giant)).ToString(CultureInfo.InvariantCulture));
+            parts.Add($"gc:{giant.leftSuperCharges}{giant.rightSuperCharges}");
+        }
 
         return parts.Count == 0 ? (basePayload ?? string.Empty) : string.Join(".", parts);
     }
@@ -262,7 +269,7 @@ public static class BossStateSync
         }
 
         if (targetVal.HasValue)
-            DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.ApplyHostBossTargetUserId(mob, targetVal.Value);
+            DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.ApplyHostPlayerTargetUserId(mob, targetVal.Value);
 
         if (mob is GardenerBoss gardener)
         {

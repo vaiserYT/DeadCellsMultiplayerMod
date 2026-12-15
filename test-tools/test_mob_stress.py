@@ -34,6 +34,16 @@ class CombatReportTests(unittest.TestCase):
         events[-2]["death"][1] = "7:unconfirmed"
         self.assertFalse(analyze(events)["ok"])
 
+    def test_only_sustained_near_position_errors_fail(self):
+        for offsets, expected in [([120, 12, 10], True), ([100, 99, 112], False),
+                                  ([96, 96, 96], True)]:
+            events = list(self.replay([90]*3))
+            events[0].update(players=[{}, dict(cx=4, cy=5)], death=["", ""])
+            for event, offset in zip(events[2:], offsets):
+                for snapshot, dx in zip(event["health"], (0, offset)):
+                    snapshot["mobs"][0].update(x=108+dx, y=144)
+            self.assertEqual(analyze(events)["ok"], expected)
+
     def test_partial_report_never_passes(self):
         self.assertFalse(analyze([])["ok"])
         self.assertFalse(analyze(list(self.replay([90]))[:-1])["ok"])

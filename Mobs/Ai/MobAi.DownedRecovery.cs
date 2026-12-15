@@ -1,6 +1,7 @@
 using dc;
 using dc.en;
 using DeadCellsMultiplayerMod.Mobs.Bosses;
+using DeadCellsMultiplayerMod.Tools;
 using Serilog;
 using static DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobSyncPrimitives;
 
@@ -31,6 +32,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 {
                     _playerCombatStateRevision++;
                 }
+                _hostBossChosenTarget.Clear();
                 clientCachedAttackTargetByMob.Clear();
                 hostLastSentContactTargetUserIdByMob.Clear();
             }
@@ -179,86 +181,61 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         private const double HostBossAggroSwitchMarginPx = 24.0 * 6.0;
         private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Mob, System.Runtime.CompilerServices.StrongBox<long>> _hostBossAggroReview = new();
 
-        // The player each boss is committed to between reviews. Vanilla boss AI resets aTarget to
-        // the host's hero within moments (measured: switched to the client, back on the host by the
-        // next sample), so the choice is re-applied every frame until the next review.
+        // Remember the initial choice too. Vanilla only knows the local Hero and
+        // can otherwise switch back to it the frame after targeting a KingSkin.
         private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Mob, Entity> _hostBossChosenTarget = new();
 
-        /// <summary>
-        /// Host: lets a boss turn on whichever player is clearly closer.
-        /// </summary>
-        /// <remarks>
-        /// Vanilla boss AI only knows the host's hero, so in co-op a boss chased the host forever:
-        /// measured on Time Keeper, with the client next to it and the host across the arena, the
-        /// host's boss kept tgt=host in 8/8 samples. Reviewed every 2.5 s and never mid-skill, with
-        /// a 6-tile margin so the boss does not flip between two players standing together.
-        /// </remarks>
+        internal static bool ShouldTransferBossAggro(double distance, double nearest)
+            => double.IsFinite(distance) && double.IsFinite(nearest) &&
+               distance > 24 * 14 && nearest + HostBossAggroSwitchMarginPx < distance;
+
         internal void TryBalanceHostBossAggro(Mob mob)
         {
             if (mob == null || !IsHost(LobbySession.NetRef) || !BossSyncHelpers.IsBossMob(mob) ||
                 !IsMobHostileToPlayers(mob) || ModEntry.HasAnyPlayerDownedForCombat())
                 return;
 
-            EnforceHostBossChosenTarget(mob);
-
-            var now = Environment.TickCount64;
-            var review = _hostBossAggroReview.GetValue(mob, _ => new System.Runtime.CompilerServices.StrongBox<long>(0));
-            if (now - review.Value < HostBossAggroReviewIntervalMs)
-                return;
-            if (HasLocalQueuedOrChargingSkill(mob))
-                return;
-            review.Value = now;
-
             try
             {
-                if (mob.destroyed || mob.life <= 0)
+                var current = mob.aTarget;
+                if (current == null || !IsKnownPlayerEntity(current) || mob.destroyed || mob.life <= 0 ||
+                    mob.aiLocked() || HasLocalQueuedOrChargingSkill(mob))
                     return;
 
-                var closest = ResolveClosestLivingHostCombatTarget(mob, HostBossSurvivorRetargetMaxDistancePx);
-                if (closest == null)
-                    return;
-                var current = _hostBossChosenTarget.TryGetValue(mob, out var committed) ? committed : mob.aTarget;
-                if (ReferenceEquals(current, closest))
-                    return;
-
-                if (current != null && IsKnownPlayerEntity(current))
+                if (!_hostBossChosenTarget.TryGetValue(mob, out var chosen) ||
+                    !IsPreservablePlayerCombatTargetForMob(mob, chosen))
                 {
-                    double Dist(Entity e)
+                    if (!IsPreservablePlayerCombatTargetForMob(mob, current))
+                    {
+                        _hostBossChosenTarget.Remove(mob);
+                        return;
+                    }
+                    _hostBossChosenTarget.AddOrUpdate(mob, chosen = current);
+                }
+
+                var now = Environment.TickCount64;
+                var review = _hostBossAggroReview.GetOrCreateValue(mob);
+                if (now - review.Value >= HostBossAggroReviewIntervalMs)
+                {
+                    review.Value = now;
+                    double Distance(Entity e)
                     {
                         var dx = GetWorldX(e) - GetWorldX(mob);
                         var dy = GetWorldY(e) - GetWorldY(mob);
                         return System.Math.Sqrt(dx * dx + dy * dy);
                     }
 
-                    if (Dist(closest) + HostBossAggroSwitchMarginPx >= Dist(current))
-                        return;
+                    var closest = ResolveClosestLivingHostCombatTarget(mob, HostBossSurvivorRetargetMaxDistancePx);
+                    if (closest != null && ShouldTransferBossAggro(Distance(chosen), Distance(closest)))
+                        _hostBossChosenTarget.AddOrUpdate(mob, chosen = closest);
                 }
 
-                _hostBossChosenTarget.AddOrUpdate(mob, closest);
-                mob.setAttackTarget(closest);
+                if (current.HashlinkPointer != chosen.HashlinkPointer)
+                    mob.setAttackTarget(chosen);
             }
-            catch
+            catch (Exception ex)
             {
-            }
-        }
-
-        private void EnforceHostBossChosenTarget(Mob mob)
-        {
-            if (!_hostBossChosenTarget.TryGetValue(mob, out var chosen))
-                return;
-            try
-            {
-                if (ReferenceEquals(mob.aTarget, chosen))
-                    return;
-                if (!IsAcquirablePlayerCombatTargetForMob(mob, chosen, requireDetectArea: false))
-                {
-                    _hostBossChosenTarget.Remove(mob);
-                    return;
-                }
-                mob.setAttackTarget(chosen);
-            }
-            catch
-            {
+                HookGuard.Report("Mob.bossAggro", ex);
             }
         }
 

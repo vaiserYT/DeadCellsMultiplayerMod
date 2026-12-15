@@ -1062,6 +1062,34 @@ public sealed partial class NetNode
             return true;
         }
 
+        if (line.StartsWith("KACT|", StringComparison.Ordinal) || line.StartsWith("KEND|", StringComparison.Ordinal))
+        {
+            if (!KingAction.TryRead(line, out var parsed, out var action)) return true;
+            var owner = forceSenderId ? senderId.GetValueOrDefault() : parsed;
+            if (owner <= 0 || owner == ID) return true;
+            lock (_sync)
+            {
+                var state = GetOrCreateRemoteLocked(owner);
+                state.Actions ??= new ActionTrack();
+                if (!state.Actions.Add(action, Environment.TickCount64)) return true;
+            }
+            if (_role == NetRole.Host && senderId.HasValue)
+                forwardLine = action.Line(owner) + "\n";
+            return true;
+        }
+
+        if (line.StartsWith("HPOSE|", StringComparison.Ordinal))
+        {
+            if (!HeadPose.TryRead(line, out var parsed, out var head)) return true;
+            var owner = forceSenderId ? senderId.GetValueOrDefault() : parsed;
+            if (owner <= 0 || owner == ID) return true;
+            lock (_sync)
+                if (!GetOrCreateRemoteLocked(owner).Heads.Add(head.Sequence, head)) return true;
+            if (_role == NetRole.Host && senderId.HasValue)
+                forwardLine = head.Line(owner) + "\n";
+            return true;
+        }
+
         if (line.StartsWith("POSE|", StringComparison.OrdinalIgnoreCase))
         {
             if (!HeroPose.TryRead(line, out var parsed, out var pose)) return true;
@@ -1070,8 +1098,7 @@ public sealed partial class NetNode
             lock (_sync)
             {
                 var state = GetOrCreateRemoteLocked(owner);
-                if (state.Pose is { } last && last.Sequence >= pose.Sequence) return true;
-                state.Pose = pose;
+                if (!state.Poses.Add(pose.Sequence, pose)) return true;
             }
             if (_role == NetRole.Host && senderId.HasValue)
                 forwardLine = pose.Line(owner) + "\n";

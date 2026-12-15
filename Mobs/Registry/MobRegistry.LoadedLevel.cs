@@ -38,7 +38,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return;
             _nextLoadedLevelCheckMs = now + LoadedLevelCheckIntervalMs;
 
-            if (IsSyncQuiescedForTransition())
+            // A portal can restore a cached parent without an entitiesPostCreate event.
+            // Wait for the exit and cinematic to finish before reusing its committed IDs.
+            var paused = IsSyncQuiescedForTransition();
+            if (paused && (!_returningFromPortal || MultiplayerModUI.LevelExit.LevelExitSync.TransitionInProgress))
                 return;
 
             Level? level;
@@ -67,6 +70,14 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 // Disposal clears identity readiness even when a restart reuses the seed.
                 registered = _levelIdentityReady && (ReferenceEquals(currentLevel, level) ||
                     (currentLevel != null && trackedMobs.Count > 0 && IsLevelIdentityReadyLocked(level)));
+            }
+
+            if (paused)
+            {
+                if (!registered || level.game?.curCine != null) return;
+                _syncQuiescedUntilTicks = 0;
+                _returningFromPortal = false;
+                Log.Information("[MobSync] resumed on cached parent after portal return");
             }
 
             if (registered)

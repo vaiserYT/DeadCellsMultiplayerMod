@@ -1,311 +1,83 @@
-using System;
 using dc;
+using dc.en;
 using dc.hl.types;
 using dc.libs.heaps.slib;
+using dc.tool;
+using DeadCellsMultiplayerMod.KingHead;
 using ModCore.Utilities;
-using Serilog;
+using HeadPart = Hashlink.Virtuals.virtual_alwaysShow_anims_baseSpr_colorDark_colorLight_offsetX_offsetY_part_scale_showBack_;
 
-namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
+namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection;
+
+internal static class LobbyHeadSkin
 {
-    /// <summary>
-    /// Kinghead-style CDB lookup only: atlas + part sprites. No live HeroHead.
-    /// </summary>
-    internal static class LobbyHeadSkin
+    internal static HeroHead Create(string id, HSprite body, dc.h2d.Object root)
     {
-        internal readonly struct Part
+        var info = Kinghead.ResolveHead(id) ?? throw new InvalidOperationException($"Unknown head {id}");
+        if (!string.IsNullOrEmpty(info.atlas?.ToString()))
         {
-            public Part(string group, double offsetX, double offsetY, int? colorLight, int? colorDark, double scale, int partNumber, string? idleAnim, double? idleAnimSpeed)
-            {
-                Group = group;
-                OffsetX = offsetX;
-                OffsetY = offsetY;
-                ColorLight = colorLight;
-                ColorDark = colorDark;
-                Scale = scale;
-                PartNumber = partNumber;
-                IdleAnim = idleAnim;
-                IdleAnimSpeed = idleAnimSpeed;
-            }
-
-            public string Group { get; }
-            public double OffsetX { get; }
-            public double OffsetY { get; }
-            public int? ColorLight { get; }
-            public int? ColorDark { get; }
-            public double Scale { get; }
-            public int PartNumber { get; }
-            public string? IdleAnim { get; }
-            public double? IdleAnimSpeed { get; }
+            var atlas = Assets.Class.getDynamicLoadAtlasEnumFromString(info.atlas);
+            if (atlas is not DynamicLoadAtlas.Unknow) Assets.Class.loadAtlas(atlas);
         }
 
-        private static SpriteLib? _cachedLib;
-        private static string _cachedAtlas = string.Empty;
-
-        // The CDB proxy is exposed through dynamic Haxe members. Nullability analysis cannot
-        // follow those members even though every access is guarded or isolated in a try/catch.
-#pragma warning disable CS8602
-        internal static bool TryResolve(string headId, out string atlas, out List<Part> parts, out ArrayObj? glowData, out List<string> particleEffects)
+        // init() requires a live level and its fog. initHead() can build the
+        // native sprites, shaders and particle batches under an explicit parent.
+        // The empty proxy only supplies the body blend mode to initCustomHead.
+        var head = new HeroHead
         {
-            atlas = "customHead";
-            parts = new List<Part>();
-            glowData = null;
-            particleEffects = new List<string>();
-            if (string.IsNullOrWhiteSpace(headId))
-                return false;
-
+            parent = root,
+            hero = new Hero { spr = body },
+            fromUI = true,
+            forcedCustomHead = info,
+            _customHeadInfoCache = info,
+            headParts = (ArrayObj)ArrayUtils.CreateDyn().array,
+            headBlack = 0x020c1a
+        };
+        try
+        {
+            // initHead checks Main.user.heroHeadSkin before forcedCustomHead.
+            // The title screen owns the user until a run starts.
+            var main = Main.Class.ME;
+            var previous = main.user;
             try
             {
-                var rows = ModEntry.customHeads;
-                if (rows?.array == null)
-                    return false;
-
-                for (int i = 0; i < rows.array.length; i++)
-                {
-                    var row = rows.getDyn(i);
-                    if (row == null || !string.Equals(row.item?.ToString(), headId, StringComparison.Ordinal))
-                        continue;
-
-                    try
-                    {
-                        string rowAtlas = row.atlas?.ToString() ?? string.Empty;
-                        if (!string.IsNullOrWhiteSpace(rowAtlas))
-                            atlas = rowAtlas;
-                    }
-                    catch
-                    {
-                    }
-
-                    try
-                    {
-                        var g = row.glowData;
-                        if (g != null && g.getDyn(0) != null)
-                        {
-                            var glowArr = ArrayUtils.CreateDyn();
-                            glowArr.array.pushDyn(g.getDyn(0));
-                            glowData = (ArrayObj)glowArr.array;
-                        }
-                    }
-                    catch
-                    {
-                    }
-
-                    try
-                    {
-                        var props = row.properties;
-                        if (props != null)
-                        {
-                            for (int p = 0; p < props.length; p++)
-                            {
-                                var part = props.getDyn(p);
-                                if (part == null)
-                                    continue;
-
-                                string group = part.baseSpr?.ToString() ?? string.Empty;
-                                if (string.IsNullOrWhiteSpace(group))
-                                    continue;
-
-                                double ox = 0;
-                                double oy = 0;
-                                int? colorLight = null;
-                                int? colorDark = null;
-                                double scale = 1;
-                                int partNumber = 0;
-                                string? idleAnim = null;
-                                double? idleAnimSpeed = null;
-                                try { ox = (double)part.offsetX; } catch { }
-                                try { oy = (double)part.offsetY; } catch { }
-                                try { scale = (double)part.scale; } catch { }
-                                try { partNumber = (int)part.part; } catch { }
-                                try
-                                {
-                                    int raw = (int)part.colorLight;
-                                    if (raw != 0)
-                                        colorLight = raw;
-                                }
-                                catch
-                                {
-                                }
-                                try
-                                {
-                                    int raw = (int)part.colorDark;
-                                    if (raw != 0)
-                                        colorDark = raw;
-                                }
-                                catch
-                                {
-                                }
-
-                                try
-                                {
-                                    var anims = part.anims;
-                                    if (anims != null && anims.length > 0)
-                                    {
-                                        var states = anims.getDyn(0)?.states;
-                                        if (states != null)
-                                        {
-                                            for (int s = 0; s < states.length; s++)
-                                            {
-                                                var st = states.getDyn(s);
-                                                if (st == null || (int)st.state != 0)
-                                                    continue;
-                                                idleAnim = st.animId?.ToString();
-                                                try { idleAnimSpeed = (double)st.animSpd; } catch { }
-                                                break;
-                                            }
-                                        }
-                                    }
-                                }
-                                catch
-                                {
-                                }
-
-                                parts.Add(new Part(group, ox, oy, colorLight, colorDark, scale, partNumber, idleAnim, idleAnimSpeed));
-                            }
-                        }
-                    }
-                    catch
-                    {
-                    }
-
-                    try
-                    {
-                        var fx = row.particleEffects;
-                        if (fx != null)
-                        {
-                            for (int f = 0; f < fx.length; f++)
-                            {
-                                var confName = fx.getDyn(f)?.particleConf?.ToString();
-                                if (!string.IsNullOrWhiteSpace(confName))
-                                    particleEffects.Add(confName);
-                            }
-                        }
-                    }
-                    catch
-                    {
-                    }
-
-                    return true;
-                }
+                if (previous == null) main.user = LobbySession.GetTitleScreen()?.user ?? new User();
+                head.initHead(null!, 0);
             }
-            catch (Exception ex)
+            finally
             {
-                Log.Warning("[ConnectionUI] Lobby head CDB failed headId={HeadId}: {Message}", headId, ex.Message);
+                if (previous == null) main.user = null!;
             }
-
-            return false;
+            Place(head.customHeadSpr, head.customHeadInf);
+            Place(head.eye, head.customEyeInf);
+            if (head.customBackSpr != null) head.customBackSpr.set_visible(false);
+            if (!head.customHead && head.eye != null)
+            {
+                // updateHeadFx switches the initial additive eye to the body's
+                // blend mode on the first idle frame. The glow batch stays additive.
+                head.eye.blendMode = body.blendMode;
+                head.eye.color.x = 1;
+                head.eye.color.y = 191 / 255.0;
+                head.eye.color.z = 0;
+            }
+            return head;
         }
-#pragma warning restore CS8602
-
-        internal static SpriteLib? LoadAtlas(string atlas)
+        catch
         {
-            if (string.IsNullOrWhiteSpace(atlas))
-                atlas = "customHead";
-
-            if (_cachedLib != null && string.Equals(_cachedAtlas, atlas, StringComparison.Ordinal))
-                return _cachedLib;
-
-            try
-            {
-                DynamicLoadAtlas id = Assets.Class.getDynamicLoadAtlasEnumFromString(atlas.AsHaxeString());
-                Assets.Class.loadAtlas(id);
-                var lib = Assets.Class.tryGetAtlas(id);
-                if (lib == null)
-                    return null;
-
-                _cachedLib = lib;
-                _cachedAtlas = atlas;
-                return lib;
-            }
-            catch (Exception ex)
-            {
-                Log.Warning("[ConnectionUI] Lobby head atlas failed atlas={Atlas}: {Message}", atlas, ex.Message);
-                return null;
-            }
+            if (head.pool != null) head.dispose();
+            throw;
         }
+    }
 
-        internal static bool TryResolveGroup(SpriteLib lib, string baseSpr, out string group)
-        {
-            return TryResolveGroup(lib, baseSpr, null, out group);
-        }
-
-        internal static bool TryResolveGroup(SpriteLib lib, string baseSpr, string? preferAnim, out string group)
-        {
-            group = baseSpr;
-            if (string.IsNullOrWhiteSpace(baseSpr) || lib?.groups == null)
-                return false;
-
-            string? best = null;
-            int bestScore = int.MinValue;
-            string? bestAnimated = null;
-            int bestAnimatedScore = int.MinValue;
-            try
-            {
-                var keys = lib.groups.keys();
-                while (keys.hasNext())
-                {
-                    string key = keys.next().ToString();
-                    int score = ScoreGroup(key, baseSpr);
-                    if (score <= bestScore)
-                        continue;
-                    bestScore = score;
-                    best = key;
-                }
-
-                if (!string.IsNullOrWhiteSpace(preferAnim))
-                {
-                    // The CDB IdleAnim (e.g. BobbyFlammeIdle) pins the exact idle timeline,
-                    // which wins over the loose baseSpr suffix match (Fall/Run variants).
-                    keys = lib.groups.keys();
-                    while (keys.hasNext())
-                    {
-                        string key = keys.next().ToString();
-                        if (!key.EndsWith("/" + preferAnim, StringComparison.Ordinal)
-                            && !string.Equals(key, preferAnim, StringComparison.Ordinal))
-                            continue;
-                        int score = ScoreGroup(key, preferAnim);
-                        if (score <= bestAnimatedScore)
-                            continue;
-                        bestAnimatedScore = score;
-                        bestAnimated = key;
-                    }
-                    if (bestAnimated != null && bestAnimatedScore >= 200)
-                    {
-                        group = bestAnimated;
-                        return true;
-                    }
-                }
-            }
-            catch
-            {
-            }
-
-            if (string.IsNullOrEmpty(best) || bestScore < 200)
-                return false;
-
-            group = best;
-            return true;
-        }
-
-        private static int ScoreGroup(string group, string baseSpr)
-        {
-            // Loose "contains" matches pick the wrong tile (the grey shield on the legs).
-            bool pathTail = group.EndsWith("/" + baseSpr, StringComparison.Ordinal);
-            bool exact = string.Equals(group, baseSpr, StringComparison.Ordinal);
-            if (!pathTail && !exact)
-                return int.MinValue;
-
-            int score = pathTail ? 260 : 200;
-            if (group.IndexOf("Idle", StringComparison.OrdinalIgnoreCase) >= 0)
-                score += 40;
-            if (group.IndexOf("Fall", StringComparison.OrdinalIgnoreCase) >= 0
-                || group.IndexOf("Run", StringComparison.OrdinalIgnoreCase) >= 0
-                || group.IndexOf("Fire", StringComparison.OrdinalIgnoreCase) >= 0
-                || group.IndexOf("Atk", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                score -= 60;
-            }
-
-            return score;
-        }
+    // Idle eyeDir is 0.5. HeroHead uses int(1 + 5 * eyeDir) and y - 1.
+    // Mirror and scale once at the root, including the per-part CDB offsets.
+    private static void Place(HSprite? sprite, HeadPart? part)
+    {
+        if (sprite == null) return;
+        sprite.x = 3 + (part?.offsetX ?? 0);
+        sprite.y = -1 + (part?.offsetY ?? 0);
+        sprite.scaleX = sprite.scaleY = part?.scale ?? 1;
+        sprite.set_visible(true);
+        sprite.posChanged = true;
     }
 }

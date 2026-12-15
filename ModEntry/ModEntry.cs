@@ -318,12 +318,6 @@ namespace DeadCellsMultiplayerMod
             // reward/story triggers into boss cinematics.
             return eventId.StartsWith("room", StringComparison.OrdinalIgnoreCase);
         }
-        private static readonly HashSet<string> BossDeathCineTypeNames = new(StringComparer.Ordinal)
-        {
-            "BeholderDeath", "GiantDeath", "GiantDeath4", "KillKingCinem", "KillQueenCinem",
-            "QueenDefeated", "KillDookuBeastCinem", "RichterDeath",
-            "EndCollectorPreSmash", "SmashCinem", "EndCollectorPostSmash", "EndCollectorPostSmashKS"
-        };
         // Mid-fight transformations, NOT room intros. They get the sync quarantine and the
         // control-unlock watchdog like intros, but must NEVER be network-replayed with a hero
         // position snap: FakeKillDooku replay teleported the second player over the changing
@@ -351,7 +345,7 @@ namespace DeadCellsMultiplayerMod
         /// </summary>
         private static readonly HashSet<string> BossIntroCineLongFormTypeNames = new(StringComparer.Ordinal)
         {
-            "EnterRoomMedusa", "EnterTimeKeeperRoomFirst",
+            "EnterRoomMedusa", "EnterTimeKeeperRoomFirst", "EnterGiantRoom", "EnterModifiedGiantRoom",
             "StartAmazonBrutalBossFight", "StartAmazonSurvivalBossFight", "StartAmazonTacticBossFight"
         };
         private string? _lastBossCineSentLevelId;
@@ -422,6 +416,7 @@ namespace DeadCellsMultiplayerMod
         {
             for (int i = 0; i < clients.Length; i++)
             {
+                clients[i]?.Actions.Clear();
                 var head = clientHeads[i];
                 if (head != null)
                 {
@@ -664,6 +659,8 @@ namespace DeadCellsMultiplayerMod
             Hook_Game.init += Hook_gameinit;
             HookWeaponVisuals();
             Hook_GlowKey.applyGlowData += Hook_GlowKey_applyGlowData;
+            RegisterPickupCinematics();
+            dc.libs.misc.Hook_Cinematic.update += UpdateQueenTimeline;
             Hook_Hero.wakeup += hook_hero_wakeup;
             Hook_Hero.onLevelChanged += hook_level_changed;
             Hook_Game.activateSubLevel += Hook_Game_activateSubLevel;
@@ -707,19 +704,6 @@ namespace DeadCellsMultiplayerMod
             Hook__HeroDeathContinue.__constructor__ += Hook__HeroDeathContinue__constructor__;
             Hook__HeroDeathRespawn.__constructor__ += Hook__HeroDeathRespawn__constructor__;
             Hook__HeroDeathDLCP.__constructor__ += Hook__HeroDeathDLCP__constructor__;
-            Hook__BeholderDeath.__constructor__ += Hook__BeholderDeath__constructor__;
-            Hook__GiantDeath.__constructor__ += Hook__GiantDeath__constructor__;
-            Hook__GiantDeath4.__constructor__ += Hook__GiantDeath4__constructor__;
-            Hook__KillKingCinem.__constructor__ += Hook__KillKingCinem__constructor__;
-            Hook__KillQueenCinem.__constructor__ += Hook__KillQueenCinem__constructor__;
-            Hook__QueenDefeated.__constructor__ += Hook__QueenDefeated__constructor__;
-            Hook__KillDookuBeastCinem.__constructor__ += Hook__KillDookuBeastCinem__constructor__;
-            Hook__FakeKillDooku.__constructor__ += Hook__FakeKillDooku__constructor__;
-            Hook__RichterDeath.__constructor__ += Hook__RichterDeath__constructor__;
-            Hook__EndCollectorPreSmash.__constructor__ += Hook__EndCollectorPreSmash__constructor__;
-            Hook__SmashCinem.__constructor__ += Hook__SmashCinem__constructor__;
-            Hook__EndCollectorPostSmash.__constructor__ += Hook__EndCollectorPostSmash__constructor__;
-            Hook__EndCollectorPostSmashKS.__constructor__ += Hook__EndCollectorPostSmashKS__constructor__;
             Ghost.KingWeaponHooks.Install();
         }
 
@@ -1564,7 +1548,6 @@ namespace DeadCellsMultiplayerMod
             ApplyReceivedBossHeroTeleport();
             TickPulledBossTrigger();
             ApplyReceivedBossCine();
-            SuppressRemoteBossDeathCineIfNeeded();
             EnforceBossIntroCineControlUnlock();
             TraceActiveCineTypeChange();
 

@@ -20,6 +20,14 @@ public static class UiScale
         return Math.Min(preferred, Math.Min(width / 1120, height / 800));
     }
 
+    // TitleScreen already offsets the scene inside the letterbox. Its children
+    // use coordinates relative to that offset, including in each split-screen seat.
+    internal static int SceneSpan(int window, double inset)
+    {
+        double visible = window - 2 * inset;
+        return inset > 0 && visible >= 160 ? (int)Math.Round(visible) : window;
+    }
+
     public static double GetResolutionScale()
     {
         var window = Window.Class.getInstance();

@@ -22,6 +22,17 @@ public class UiScaleTests
         Assert.InRange(33.48 * layout, 20, 0.05 * height);
     }
 
+    [Theory]
+    [InlineData(1009, 204.5, 600)]
+    [InlineData(720, 0, 720)]
+    [InlineData(2560, 320, 1920)]
+    [InlineData(720, -5, 720)]
+    [InlineData(720, 600, 720)]
+    public void MenuFitsTheTitleScene(int window, double inset, int span)
+    {
+        Assert.Equal(span, UiScale.SceneSpan(window, inset));
+    }
+
     [Fact]
     public void SmallWindowChromeChangesDoNotCauseSteps()
     {

@@ -122,13 +122,13 @@ namespace DeadCellsMultiplayerMod
                 screen.clearMenu();
 
                 UiBegin();
-                if (LocalCoop.LocalSeat.Current is { MenuHost: true })
+                if (LocalCoop.LocalSeat.Current is { MenuHost: true } hostSeat)
                     UiInfo(NetRef?.HasRemote == true ? LocalText("Local co-op", "Локальная игра") :
-                        LocalText("Preparing Player 2. First launch needs about 2.5 GB.", "Загрузка игрока 2. Нужно около 2,5 ГБ на диске."), 0x9098A8);
+                        GuestLoadingText(hostSeat.GuestProgress), 0x9098A8);
                 else if (_menuTransport == ConnectionTransport.Steam)
-                    UiInfo(Localize("Steam lobby — invite friends, then launch when everyone is Ready."), 0x9098A8);
+                    UiInfo(LocalText("Steam  ·  Invite friends and ready up.", "Steam  ·  Пригласите друзей в лобби."), 0x9098A8);
                 else
-                    UiInfo(Localize("LAN lobby — waiting for players. Launch unlocks when everyone is Ready."), 0x9098A8);
+                    UiInfo(LocalText("LAN  ·  Everyone must be ready to start.", "LAN  ·  Для старта нужны все игроки."), 0x9098A8);
                 var multiplayerSaveLabel = GetMultiplayerSaveButtonLabel();
                 var continueLabel = GetContinueButtonLabel(screen);
                 var startLabel = GetStartNormalModeButtonLabel();
@@ -136,10 +136,11 @@ namespace DeadCellsMultiplayerMod
                 var continueCompatible = IsHostContinueCompatible(out var continueBlockReason);
                 var canContinue = canLaunch && continueCompatible;
                 var disabledContinueReason = canLaunch ? continueBlockReason : "Not all players ready";
-                UiButton(continueLabel, () => ContinueHostRun(screen), canContinue ? Localize("Continue the selected multiplayer save") : Localize(disabledContinueReason), canContinue);
+                UiButton(continueLabel, () => ContinueHostRun(screen), canContinue ? LocalText("Resume the selected save", "Загрузить выбранное сохранение") :
+                    !canLaunch ? LocalText("Waiting for everyone to ready up", "Ждём готовности игроков") : Localize(disabledContinueReason), canContinue);
                 UiButton(startLabel, () => StartHostRunNormalMode(screen), GetText.Instance.GetString("Launch game"), canLaunch, 0x59D5FF);
-                UiButton("Custom Mode", () => OpenHostCustomMode(screen), Localize("Configure and launch multiplayer custom mode"), canLaunch);
-                UiButton(GetReadyButtonLabel(), () => ToggleLocalReadyFromMenu(screen), Localize("Toggle your ready state"));
+                UiButton(LocalText("Custom mode", "Особый режим"), () => OpenHostCustomMode(screen), LocalText("Choose rules for this run", "Настроить правила забега"), canLaunch);
+                UiButton(GetReadyButtonLabel(), () => ToggleLocalReadyFromMenu(screen), ReadSessionSnapshot().LocalReady ? LocalText("Cancel ready", "Снять готовность") : LocalText("Mark yourself as ready", "Подтвердить готовность"));
                 if (LocalCoop.LocalSeat.Current is { } localSeat && (localSeat.MenuGuest || localSeat.MenuHost))
                     UiInfo(multiplayerSaveLabel, 0x9098A8);
                 else UiButton(multiplayerSaveLabel, () => OpenMultiplayerSlotMenu(screen), Localize("Choose multiplayer save slot"));
@@ -150,7 +151,7 @@ namespace DeadCellsMultiplayerMod
                         () => OpenSteamHostInviteOverlay(screen),
                         Localize("Open the Steam friends invite list"));
                 }
-                UiButton(GetText.Instance.GetString("Back"), () =>
+                UiButton(LocalText("Close lobby", "Закрыть лобби"), () =>
                 {
                     var transport = _menuTransport;
                     bool local = LocalCoop.LocalSeat.Current?.MenuHost == true;
@@ -168,7 +169,7 @@ namespace DeadCellsMultiplayerMod
                 RemoveMenuItems(screen, "About Core Modding", GetText.Instance.GetString("Play multiplayer"));
                 _inHostStatusMenu = true;
                 _inClientWaitingMenu = false;
-                UiCommit(showLobby: true);
+                UiCommit(page: MenuPage.Host);
             }
             catch (Exception ex)
             {
@@ -209,13 +210,13 @@ namespace DeadCellsMultiplayerMod
                 screen.clearMenu();
 
                 UiBegin();
-                UiInfo(Localize("Connected — ready up and wait for the host to launch."), 0x9098A8);
-                UiInfo($"Selected mode: {GetPendingLaunchSummaryLabel(screen)}", 0xE0E0E0);
+                UiInfo(LocalText("The host starts the game once everyone is ready.", "Хост начнёт игру, когда все будут готовы."), 0x9098A8);
+                UiInfo(LocalText("Mode", "Режим") + "  ·  " + GetPendingLaunchSummaryLabel(screen), 0xE0E0E0);
                 if (_menuTransport == ConnectionTransport.Steam)
-                    UiInfo(Localize("Transport: Steam"), 0x8A93A6);
+                    UiInfo("Steam", 0x8A93A6);
                 else
-                    UiInfo(Localize("Transport: LAN"), 0x8A93A6);
-                UiButton(GetReadyButtonLabel(), () => ToggleLocalReadyFromMenu(screen), Localize("Toggle your ready state"));
+                    UiInfo(LocalCoop.LocalSeat.Current == null ? "LAN" : LocalText("Local co-op", "Локальная игра"), 0x8A93A6);
+                UiButton(GetReadyButtonLabel(), () => ToggleLocalReadyFromMenu(screen), ReadSessionSnapshot().LocalReady ? LocalText("Cancel ready", "Снять готовность") : LocalText("Mark yourself as ready", "Подтвердить готовность"));
                 var multiplayerSaveLabel = GetMultiplayerSaveButtonLabel();
                 if (LocalCoop.LocalSeat.Current is { } localSeat && (localSeat.MenuGuest || localSeat.MenuHost))
                     UiInfo(multiplayerSaveLabel, 0x9098A8);
@@ -237,7 +238,7 @@ namespace DeadCellsMultiplayerMod
                 RemoveMenuItems(screen, "About Core Modding", GetText.Instance.GetString("Play multiplayer"));
                 _inClientWaitingMenu = true;
                 _inHostStatusMenu = false;
-                UiCommit(showLobby: true);
+                UiCommit(page: MenuPage.Client);
             }
             catch (Exception ex)
             {
@@ -1452,9 +1453,9 @@ namespace DeadCellsMultiplayerMod
         }
 
         /// <summary>Renders the current ConnectionUI screen.</summary>
-        internal static void UiCommit(bool showLobby = false, bool hubLayout = false)
+        internal static void UiCommit(MenuPage page = MenuPage.Notice)
         {
-            ConnectionUI.CommitMenu(showLobby, hubLayout);
+            ConnectionUI.CommitMenu(page);
         }
 
         /// <summary>

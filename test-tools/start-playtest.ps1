@@ -16,7 +16,10 @@ $GameRoot = (Resolve-Path -LiteralPath $GameRoot).Path
 $exe = Join-Path $GameRoot "coremod\core\host\startup\DeadCellsModding.exe"
 $mod = Join-Path $GameRoot "coremod\mods\DeadCellsMultiplayerMod"
 $manifest = Get-Content -LiteralPath (Join-Path $mod "modinfo.json") -Raw | ConvertFrom-Json
-if ($manifest.version -ne "0.9.0-beta.1") { throw "Expected installed test build 0.9.0-beta.1" }
+$installed = Get-Item -LiteralPath (Join-Path $mod "DeadCellsMultiplayerMod.dll")
+if ($manifest.version -ne "0.9.0" -or $installed.VersionInfo.ProductName -ne "DeadCellsMultiplayerMod (isolated playtest)") {
+    throw "Expected isolated playtest build 0.9.0. Refusing to run on regular saves."
+}
 $package = Join-Path $PSScriptRoot "..\DeadCellsMultiplayerMod\DeadCellsMultiplayerMod.dll"
 if ((Test-Path -LiteralPath $package) -and
     (Get-FileHash -LiteralPath $package).Hash -ne (Get-FileHash -LiteralPath (Join-Path $mod "DeadCellsMultiplayerMod.dll")).Hash) {

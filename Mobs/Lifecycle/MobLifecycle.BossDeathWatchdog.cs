@@ -376,6 +376,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             if (!destroyed)
             {
+                GiantArenaSync.FinishDeath(mob);
                 TryWakeMobForForcedSimulation(mob);
                 try
                 {

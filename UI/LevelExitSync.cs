@@ -864,7 +864,9 @@ public partial class LevelExitSync :
                     return;
                 }
 
-                var target = FindExitTargetByCoordinates(currentLevel, commit.DoorCx, commit.DoorCy);
+                var target = commit.DestinationLevelId == "Challenge"
+                    ? FindChallengeRift(currentLevel)
+                    : FindExitTargetByCoordinates(currentLevel, commit.DoorCx, commit.DoorCy);
                 if (target == null)
                 {
                     // A room can finish activating after the network commit. Retry
@@ -1126,7 +1128,8 @@ public partial class LevelExitSync :
         // stale old-level state bleeding into the next biome. The commit
         // (ClearSyncQuiesceAfterRebuild) reopens it, and it also self-expires so a transition that
         // never completes cannot leave sync disabled forever.
-        DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.QuiesceForLevelTransition();
+        DeadCellsMultiplayerMod.Mobs.MobsSynchronization.MobsSynchronization.QuiesceForLevelTransition(
+            target is Portal && SafeRead(() => hero._level?.map?.id?.ToString() == "Challenge", false));
 
         ModEntry.PrepareRemoteKingsForLevelTransition(
             string.Create(
@@ -1249,18 +1252,22 @@ public partial class LevelExitSync :
                 if (state.UserId <= 0 || state.UserId == localId)
                     continue;
 
+                var reportedLevelId = state.LevelId ?? string.Empty;
+                var localLevelId = SafeRead(() => currentLevel?.map?.id?.ToString() ?? string.Empty, string.Empty);
+                var rift = state.ChallengeRift && reportedLevelId.Length > 0 && reportedLevelId == localLevelId
+                    ? FindChallengeRift(currentLevel) : null;
+                var doorX = rift?.cx ?? state.DoorCx;
+                var doorY = rift?.cy ?? state.DoorCy;
                 var wasReady = _playerStates.TryGetValue(state.UserId, out var prev) &&
                                prev.Pressed &&
                                prev.InsideCircle &&
-                               prev.DoorCx == state.DoorCx &&
-                               prev.DoorCy == state.DoorCy;
-                var isReady = state.Pressed && state.InsideCircle;
+                               prev.DoorCx == doorX &&
+                               prev.DoorCy == doorY;
+                var isReady = state.Pressed && state.InsideCircle && (!state.ChallengeRift || rift != null);
 
                 // Level boundary: a door key is only meaningful inside the level it came from.
                 // A peer that has already moved on (or has not arrived yet) must not be counted as
                 // "ready at this door" just because the grid coordinates happen to collide.
-                var reportedLevelId = state.LevelId ?? string.Empty;
-                var localLevelId = SafeRead(() => currentLevel?.map?.id?.ToString() ?? string.Empty, string.Empty);
                 var reportedFromOtherLevel = reportedLevelId.Length > 0 &&
                                              localLevelId.Length > 0 &&
                                              !string.Equals(reportedLevelId, localLevelId, StringComparison.Ordinal);
@@ -1270,7 +1277,7 @@ public partial class LevelExitSync :
                     s_hostLeftThisLevel = reportedFromOtherLevel;
                 }
 
-                if (reportedFromOtherLevel)
+                if (reportedFromOtherLevel || (state.ChallengeRift && rift == null))
                 {
                     // Record presence (so the player still counts as connected) but never as ready.
                     var otherLevelState = GetOrCreatePlayerState(state.UserId);
@@ -1291,9 +1298,9 @@ public partial class LevelExitSync :
                 var trackedState = GetOrCreatePlayerState(state.UserId);
                 anyChanged |= ApplyPlayerState(
                     trackedState,
-                    BuildDoorKey(state.DoorCx, state.DoorCy),
-                    state.DoorCx,
-                    state.DoorCy,
+                    BuildDoorKey(doorX, doorY),
+                    doorX,
+                    doorY,
                     state.Pressed,
                     state.InsideCircle,
                     state.IsOutOfGame,
@@ -1303,7 +1310,7 @@ public partial class LevelExitSync :
 
                 if (!wasReady && isReady)
                 {
-                    var target = FindExitTargetByCoordinates(currentLevel, state.DoorCx, state.DoorCy);
+                    var target = FindExitTargetByCoordinates(currentLevel, doorX, doorY);
                     PushReachedExitMessage(state.UserId, target, net);
                 }
             }
@@ -1389,6 +1396,8 @@ public partial class LevelExitSync :
         if (!forceSend && !changed && !timedOut)
             return;
 
+        var challengeRift = _exitTargetsByDoorKey.TryGetValue(_localDoorKey, out var door) &&
+                            door is Portal && ResolveExitDestinationLevelId(door) == "Challenge";
         net.SendExitReady(
             _localDoorCx,
             _localDoorCy,
@@ -1396,7 +1405,8 @@ public partial class LevelExitSync :
             _localInsideCircle,
             _localDoorOutOfGame,
             _localDoorOnScreen,
-            SafeRead(() => ModEntry.me?._level?.map?.id?.ToString() ?? string.Empty, string.Empty));
+            SafeRead(() => ModEntry.me?._level?.map?.id?.ToString() ?? string.Empty, string.Empty),
+            challengeRift);
         _hasLastSentState = true;
         _lastSentDoorCx = _localDoorCx;
         _lastSentDoorCy = _localDoorCy;
@@ -1573,6 +1583,23 @@ public partial class LevelExitSync :
 
         return int.TryParse(key.AsSpan(0, sep), NumberStyles.Integer, CultureInfo.InvariantCulture, out cx) &&
                int.TryParse(key.AsSpan(sep + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out cy);
+    }
+
+    // A challenge entrance can shift within its room even with the same level seed.
+    // Only remap an explicitly identified rift, and only to a unique local portal.
+    private Portal? FindChallengeRift(Level? level)
+    {
+        if (level == null) return null;
+        EnsureExitTargetCandidates(level);
+        Portal? match = null;
+        foreach (var candidate in _exitTargetCandidates)
+        {
+            if (candidate is not Portal portal || !IsTrackedExitTargetCandidate(level, portal) ||
+                ResolveExitDestinationLevelId(portal) != "Challenge") continue;
+            if (match != null) return null;
+            match = portal;
+        }
+        return match;
     }
 
     private Entity? FindExitTargetByDoorKey(Level? level, string key)

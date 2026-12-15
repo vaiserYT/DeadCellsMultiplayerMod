@@ -350,6 +350,15 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return string.Empty;
 
             var presencePayload = BuildMobAffectPresencePayload(mob);
+            if (!BossSyncHelpers.IsBossMob(mob))
+            {
+                // A replica can pick the local hero between attack packets.
+                // Explicit zero clears stale commitments after disengagement.
+                var player = session.Ai.GetHostTargetUserIdForBossState(mob);
+                var marker = "pt:" + player.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                return AppendEliteMarker(string.IsNullOrEmpty(presencePayload)
+                    ? marker : presencePayload + "." + marker, mob);
+            }
             // Phase 2: stamp the stable boss identity (host-only; 0 for non-bosses) so the client can
             // rebind this boss across native phase/proxy rebuilds by identity instead of proximity.
             var bossEntityId = session.Registry.GetOrAssignHostBossEntityId(mob);

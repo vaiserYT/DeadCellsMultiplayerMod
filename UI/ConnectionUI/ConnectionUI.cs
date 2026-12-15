@@ -28,26 +28,12 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
     /// </summary>
     public partial class ConnectionUI
     {
-        // ---------------------------------------------------------------- palette
-        private static readonly int PanelInner = 0x14161F;
-        private static readonly int PanelInnerEdge = 0x2A3A5E;
-        private static readonly int PanelInnerTop = 0x3A4A6E;
-        private static readonly int AccentColor = 0x59D5FF;
-        private static readonly int TextColor = 0xC9C9C9;
-        private static readonly int HelpColor = 0x9098A8;
-        // Disabled stays in the navy/blue family — no neutral gray that fights the palette.
-        private static readonly int DisabledColor = 0x5A657C;
-        private static readonly int DisabledHelpColor = 0x4A5568;
-        private static readonly int DisabledPlateEdge = 0x1C2638;
-        private static readonly int DisabledPlateFace = 0x12161F;
-        private static readonly int DisabledPlateTop = 0x243044;
-        private static readonly int FieldFace = 0x0C121D;
-        private static readonly int FieldBorder = 0x46546F;
-        private static readonly int ContentCardFill = 0x10131C;
-        private static readonly int ContentCardEdge = 0x2E3F66;
-        private const double ButtonCornerRadius = 10.0;
-        private const double FieldCornerRadius = 8.0;
-        private const double CardCornerRadius = 16.0;
+        private const int PanelInner = 0x101329, PanelInnerEdge = 0x404968, PanelInnerTop = 0x536384;
+        private const int AccentColor = 0x66E7DA, Gold = 0xFFD484, Rose = 0xFF899F;
+        private const int TextColor = 0xF5F3EC, HelpColor = 0xB4C4DD;
+        private const int DisabledColor = 0x93A1BC, DisabledHelpColor = 0x93A1BC;
+        private const int FieldFace = 0x0B1021, FieldBorder = 0x455779;
+        private const double FieldCornerRadius = 4;
 
         internal enum UiMode
         {
@@ -133,8 +119,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private double _lobbyPanelHeight;
         private UiMode _mode = UiMode.Lobby;
         private bool _keepLobbyVisible;
-        /// <summary>Only the first Host/Join hub uses the wide centered panel + 2-column row.</summary>
-        private bool _hubLayout;
+        private MenuPage _page;
 
         // menu list rendering (absolute layout inside the styled panel)
         private dc.h2d.Object? _menuRoot;
@@ -157,7 +142,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private const int LayoutMetricProbeIntervalFrames = 10;
         private int _lobbyCodeProbeCountdown;
         private Graphics? _hoverBorder;
-        private static readonly int HoverBorderColor = 0x59D5FF;
         /// <summary>Same callback as the screen's Back/Disconnect button; fired on Escape.</summary>
         private Action? _menuEscapeAction;
 
@@ -192,6 +176,10 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 
         internal static object? LobbyTextMetrics() =>
             TryGetLiveInstance()?.connectionLabels.Select(name => name.TextMetrics()).ToArray();
+
+        internal static object? MenuViewport() => TryGetLiveInstance() is { } ui
+            ? new { width = ui._layoutW, height = ui._layoutH, originX = ui.root.absX, originY = ui.root.absY, page = ui._page.ToString() }
+            : null;
 
         internal static object? TextMetrics()
         {
@@ -341,22 +329,18 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 
         /// <summary>
         /// Renders the accumulated pending screen. Call once at the end of a LobbySession Show* method.
-        /// <paramref name="hubLayout"/> is only for the first Host/Join screen.
         /// </summary>
-        public static void CommitMenu(bool showLobby = false, bool hubLayout = false)
+        internal static void CommitMenu(MenuPage page)
         {
             var instance = TryGetLiveInstance();
-            if (instance == null)
-                return;
+            if (instance == null) return;
             instance._mode = UiMode.Menu;
-            instance._keepLobbyVisible = showLobby;
-            instance._hubLayout = hubLayout && !showLobby;
-            // Rebuild panel at the correct width (lobby column vs hub), then draw buttons.
+            instance._keepLobbyVisible = page is MenuPage.Host or MenuPage.Client;
+            instance._page = page;
             instance._menuVisible = true;
             instance.onResize();
         }
 
-        /// <summary>Tear down menu chrome and hide the hub (does not call TitleScreen.mainMenu).</summary>
         public static void DismissAndHide()
         {
             var instance = TryGetLiveInstance();
@@ -374,7 +358,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             instance._mode = UiMode.Lobby;
             instance._menuVisible = false;
             instance._keepLobbyVisible = false;
-            instance._hubLayout = false;
+            instance._page = MenuPage.Notice;
             if (instance._menuRoot != null)
             {
                 try { instance._menuRoot.visible = false; } catch { }
@@ -398,335 +382,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             this.onResize();
         }
 
-        private void RebuildMenuScreen()
-        {
-            var uiScale = UiScale.GetResolutionScale();
-            double bgWidth = this._layoutW;
-            double bgHeight = this._layoutH;
-            // Hub layout = first Host/Join screen only. All other menus use the left column.
-            bool hubLayout = this._hubLayout && !this._keepLobbyVisible;
-
-            var actions = new List<PendingButton>();
-            var backs = new List<PendingButton>();
-            if (hubLayout)
-            {
-                for (int i = 0; i < PendingButtons.Count; i++)
-                {
-                    var btn = PendingButtons[i];
-                    if (IsBackButton(btn))
-                        backs.Add(btn);
-                    else
-                        actions.Add(btn);
-                }
-            }
-
-            // Constrain the column to the actual stack, including the outer card padding.
-            double stack = EstimateMenuStackHeight(hubLayout, actions, backs, 1, 16);
-            uiScale = System.Math.Min(uiScale, bgHeight / (stack + 52));
-
-            // Rebuild the absolute-positioned menu list container.
-            var host = this._panelRoot;
-            if (host == null)
-                return;
-            _menuHits.Clear();
-            RemoveNames(_fieldLabels);
-            this._menuRoot?.remove();
-            this._menuRoot = new dc.h2d.Object(null);
-            host.addChild(this._menuRoot);
-            this._menuChromeRoot = new dc.h2d.Object(this._menuRoot);
-            this._menuHoverRoot = new dc.h2d.Object(this._menuRoot);
-            this._menuLabelRoot = new dc.h2d.Object(this._menuRoot);
-            this._menuHitRoot = new dc.h2d.Object(this._menuRoot);
-            ClearHoverBorder();
-            this._menuEscapeAction = null;
-            // Lobby-created screens (host status / client waiting): Escape must not fire Back/Disconnect.
-            if (!this._keepLobbyVisible)
-            {
-                for (int i = 0; i < PendingButtons.Count; i++)
-                {
-                    var pending = PendingButtons[i];
-                    if (pending.Enabled && pending.OnClick != null && IsEscapeNavButton(pending))
-                        this._menuEscapeAction = pending.OnClick;
-                }
-            }
-
-            double padX = 28.0 * uiScale;
-            // Hub uses a centered cluster; other menus keep a left content column on the full-screen panel.
-            // When the lobby card is up, leave room on the right so columns don't collide.
-            double lobbyReserve = 0.0;
-            if (this._keepLobbyVisible)
-                lobbyReserve = GetLobbyPanelWidth(UiScale.GetResolutionScale()) + 24.0 * uiScale;
-            double listW = hubLayout
-                ? bgWidth - padX * 2.0
-                : System.Math.Min(bgWidth - padX * 2.0 - lobbyReserve, SideContentWidth * uiScale);
-            double colGap = 14.0 * uiScale;
-            double rowGap = 16.0 * uiScale;
-            double cursorY;
-
-            if (this._keepLobbyVisible)
-            {
-                EnsureLobbyPanel();
-                // Actions stay left; lobby card is top-right — no longer stacked under the list.
-                cursorY = 22.0 * uiScale;
-            }
-            else
-            {
-                // Non-lobby screens: hide player-list chrome.
-                HideLobbyPanel();
-                cursorY = hubLayout ? 0.0 : 22.0 * uiScale;
-            }
-
-            // Hub only: button cluster at top-center of the LARGE background panel.
-            double clusterW = listW;
-            double clusterX = padX;
-            if (hubLayout)
-            {
-                clusterW = System.Math.Min(listW, NavButtonClusterWidth * uiScale);
-                clusterX = (bgWidth - clusterW) * 0.5;
-                cursorY = 28.0 * uiScale;
-            }
-
-            // Soft content card behind the button stack so the full-screen panel feels less empty.
-            {
-                double cardPad = 18.0 * uiScale;
-                double contentH = stack * uiScale;
-                double cardX = (hubLayout ? clusterX : padX) - cardPad;
-                double cardY = cursorY - cardPad;
-                double cardW = (hubLayout ? clusterW : listW) + cardPad * 2.0;
-                double cardH = contentH + cardPad * 2.0;
-                var cardGfx = new Graphics(this._menuChromeRoot ?? this._menuRoot);
-                UiChrome.DrawContentCard(
-                    cardGfx,
-                    cardX,
-                    cardY,
-                    cardW,
-                    cardH,
-                    CardCornerRadius * uiScale,
-                    ContentCardFill,
-                    ContentCardEdge,
-                    accentColor: AccentColor);
-            }
-
-            foreach (var info in PendingInfos)
-            {
-                MenuLine(_fieldLabels, _menuLabelRoot, info.Text, info.Color, 20 * uiScale,
-                    hubLayout ? clusterX : padX, cursorY, clusterW - 8 * uiScale, 26 * uiScale, hubLayout);
-                cursorY += 26.0 * uiScale;
-            }
-
-            if (PendingInfos.Count > 0)
-                cursorY += 10.0 * uiScale;
-
-            if (hubLayout)
-            {
-                // Row 1: Host | Join (with tips). Row 2: Back. Top-center of big panel.
-                for (int i = 0; i < actions.Count; i += 2)
-                {
-                    bool pair = i + 1 < actions.Count;
-                    if (pair)
-                    {
-                        double btnW = (clusterW - colGap) * 0.5;
-                        double btnH = System.Math.Max(
-                            GetButtonHeight(actions[i], showHelp: true, uiScale, styled: true),
-                            GetButtonHeight(actions[i + 1], showHelp: true, uiScale, styled: true));
-                        PlaceMenuButton(actions[i], clusterX, cursorY, btnW, btnH, uiScale, showHelp: true, centerText: true);
-                        PlaceMenuButton(actions[i + 1], clusterX + btnW + colGap, cursorY, btnW, btnH, uiScale, showHelp: true, centerText: true);
-                        cursorY += btnH + rowGap;
-                    }
-                    else
-                    {
-                        double btnH = GetButtonHeight(actions[i], showHelp: true, uiScale, styled: true);
-                        PlaceMenuButton(actions[i], clusterX, cursorY, clusterW, btnH, uiScale, showHelp: true, centerText: true);
-                        cursorY += btnH + rowGap;
-                    }
-                }
-
-                for (int i = 0; i < backs.Count; i++)
-                {
-                    double btnH = GetButtonHeight(backs[i], showHelp: true, uiScale, styled: true);
-                    PlaceMenuButton(backs[i], clusterX, cursorY, clusterW, btnH, uiScale, showHelp: true, centerText: true);
-                    cursorY += btnH + rowGap;
-                }
-            }
-            else
-            {
-                // Other menus: same new button style, stacked in the left styled panel.
-                for (int i = 0; i < PendingButtons.Count; i++)
-                {
-                    var btn = PendingButtons[i];
-                    double btnH = GetButtonHeight(btn, showHelp: true, uiScale, styled: true);
-                    PlaceMenuButton(btn, padX, cursorY, listW, btnH, uiScale, showHelp: true, centerText: false);
-                    cursorY += btnH + rowGap;
-                }
-            }
-
-            // Hide lobby-code overlay while a menu screen is up.
-            if (this.lobbyCodeFlow != null)
-            {
-                try { this.lobbyCodeFlow.set_visible(false); } catch { }
-            }
-
-            this._menuVisible = true;
-            this._menuRoot.set_visible(true);
-        }
-
-        private static bool IsBackButton(PendingButton btn)
-        {
-            var label = btn.Label ?? string.Empty;
-            if (label.IndexOf("back", StringComparison.OrdinalIgnoreCase) >= 0)
-                return true;
-            try
-            {
-                var localized = GetText.Instance.GetString("Back");
-                if (!string.IsNullOrEmpty(localized)
-                    && string.Equals(label, localized, StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
-            catch
-            {
-            }
-            return false;
-        }
-
-        /// <summary>Buttons Escape should trigger (Back, or Disconnect on the client lobby screen).</summary>
-        private static bool IsEscapeNavButton(PendingButton btn)
-        {
-            if (IsBackButton(btn))
-                return true;
-
-            var label = btn.Label ?? string.Empty;
-            if (label.IndexOf("disconnect", StringComparison.OrdinalIgnoreCase) >= 0)
-                return true;
-            try
-            {
-                var localized = GetText.Instance.GetString("Disconnect");
-                if (!string.IsNullOrEmpty(localized)
-                    && string.Equals(label, localized, StringComparison.OrdinalIgnoreCase))
-                    return true;
-            }
-            catch
-            {
-            }
-            return false;
-        }
-
-        private static double GetButtonHeight(PendingButton btn, bool showHelp, double uiScale, bool styled)
-        {
-            // Textblocks need a taller well once the value glyphs are larger.
-            if (btn.FieldStyle)
-                return 84.0 * uiScale;
-            if (showHelp && !string.IsNullOrWhiteSpace(btn.Help))
-                return (styled ? 96.0 : 50.0) * uiScale;
-            return (styled ? 64.0 : 34.0) * uiScale;
-        }
-
-        /// <summary>Pre-measures the button/info stack so the content card can hug it.</summary>
-        private static double EstimateMenuStackHeight(
-            bool hubLayout,
-            List<PendingButton> actions,
-            List<PendingButton> backs,
-            double uiScale,
-            double rowGap)
-        {
-            double h = 0.0;
-            if (PendingInfos.Count > 0)
-            {
-                h += PendingInfos.Count * 26.0 * uiScale;
-                h += 10.0 * uiScale;
-            }
-
-            if (hubLayout)
-            {
-                for (int i = 0; i < actions.Count; i += 2)
-                {
-                    bool pair = i + 1 < actions.Count;
-                    double btnH = pair
-                        ? System.Math.Max(
-                            GetButtonHeight(actions[i], showHelp: true, uiScale, styled: true),
-                            GetButtonHeight(actions[i + 1], showHelp: true, uiScale, styled: true))
-                        : GetButtonHeight(actions[i], showHelp: true, uiScale, styled: true);
-                    h += btnH + rowGap;
-                }
-
-                for (int i = 0; i < backs.Count; i++)
-                    h += GetButtonHeight(backs[i], showHelp: true, uiScale, styled: true) + rowGap;
-            }
-            else
-            {
-                for (int i = 0; i < PendingButtons.Count; i++)
-                    h += GetButtonHeight(PendingButtons[i], showHelp: true, uiScale, styled: true) + rowGap;
-            }
-
-            // Drop the trailing gap; keep a little breathing room for the soft shadow.
-            if (h > rowGap)
-                h -= rowGap;
-            h += 6.0 * uiScale;
-            return System.Math.Max(h, 80.0 * uiScale);
-        }
-
-        private void PlaceMenuButton(
-            PendingButton btn,
-            double x,
-            double y,
-            double w,
-            double h,
-            double uiScale,
-            bool showHelp,
-            bool centerText)
-        {
-            if (btn.FieldStyle)
-            {
-                PlaceMenuTextBlock(btn, x, y, w, h, uiScale);
-                return;
-            }
-
-            DrawButtonPlate(btn, x, y, w, h, uiScale);
-
-            bool hasHelp = showHelp && !string.IsNullOrWhiteSpace(btn.Help);
-            int color = btn.Enabled ? (btn.Color == 0xFFFFFF ? TextColor : btn.Color) : DisabledColor;
-            double left = x + 14 * uiScale, width = w - 28 * uiScale;
-            MenuLine(_fieldLabels, _menuLabelRoot!, btn.Label, color, 30 * uiScale,
-                left, y, width, hasHelp ? h * 0.58 : h, centerText);
-            if (hasHelp)
-                MenuLine(_fieldLabels, _menuLabelRoot!, btn.Help, btn.Enabled ? HelpColor : DisabledHelpColor,
-                    21 * uiScale, left, y + h * 0.52, width, h * 0.4, centerText);
-
-            AttachMenuHit(btn, x, y, w, h, fieldHover: false);
-        }
-
-        /// <summary>
-        /// Form-style textblock: muted caption above + recessed value well. Must not read as a button.
-        /// </summary>
-        private void PlaceMenuTextBlock(
-            PendingButton btn,
-            double x,
-            double y,
-            double w,
-            double h,
-            double uiScale)
-        {
-            SplitFieldCaption(btn, out var caption, out var value);
-
-            MenuLine(_fieldLabels, _menuLabelRoot!, caption, btn.Enabled ? 0xAAB4CA : DisabledHelpColor,
-                20 * uiScale, x + 2 * uiScale, y, w - 4 * uiScale, 26 * uiScale);
-
-            double wellY = y + 28.0 * uiScale;
-            double wellH = System.Math.Max(44.0 * uiScale, h - 32.0 * uiScale);
-            DrawFieldBox(btn, x, wellY, w, wellH);
-
-            var labelWidth = w - 52 * uiScale;
-            var field = NicknameFont.Create(this._menuLabelRoot ?? this._menuRoot, value,
-                UiScale.NicknamePixels(uiScale), btn.Enabled ? 0xE8EEF7 : DisabledColor,
-                maxWidth: (int)labelWidth);
-            _fieldLabels.Add(field);
-            PlaceName(field, x + 14 * uiScale, wellY, labelWidth, wellH, centered: false);
-
-            MenuLine(_fieldLabels, _menuLabelRoot!, "›", AccentColor, 24 * uiScale,
-                x + w - 36 * uiScale, wellY, 30 * uiScale, wellH, true);
-
-            AttachMenuHit(btn, x, wellY, w, wellH, fieldHover: true);
-        }
-
         private static void SplitFieldCaption(PendingButton btn, out string caption, out string value)
         {
             string raw = btn.Label ?? string.Empty;
@@ -744,78 +399,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             value = string.IsNullOrWhiteSpace(raw) ? "—" : raw.Trim();
         }
 
-        private void AttachMenuHit(PendingButton btn, double x, double y, double w, double h, bool fieldHover)
-        {
-            if (!btn.Enabled || btn.OnClick == null || this._menuRoot == null)
-                return;
-
-            var hitParent = this._menuHitRoot ?? this._menuRoot;
-            var hit = new dc.h2d.Interactive(w, h, hitParent, null);
-            hit.x = x;
-            hit.y = y;
-            var cb = btn.OnClick;
-            var generation = CoopSession.Generation;
-            double hx = x, hy = y, hw = w, hh = h;
-            hit.onOver = _menuHits.Bind(_ =>
-            {
-                if (fieldHover)
-                    SetFieldHoverBorder(hx, hy, hw, hh);
-                else
-                    SetHoverBorder(hx, hy, hw, hh);
-            });
-            hit.onOut = _menuHits.Bind(_ => ClearHoverBorder());
-            hit.onClick = _menuHits.Bind(_ =>
-            {
-                if (!ReferenceEquals(Instance, this) || !ReferenceEquals(_menuHitRoot, hitParent) ||
-                    generation != CoopSession.Generation || !_menuVisible || _promptOpen)
-                    return;
-                ClearHoverBorder();
-                try { cb(); }
-                catch (Exception ex) { Log.Debug("[ConnectionUI] Button callback failed: {Message}", ex.Message); }
-            });
-        }
-
-        private void SetHoverBorder(double x, double y, double w, double h)
-        {
-            ClearHoverBorder();
-            var parent = this._menuHoverRoot ?? this._menuRoot;
-            if (parent == null)
-                return;
-            var g = new Graphics(parent);
-            this._hoverBorder = g;
-            double uiScale = UiScale.GetResolutionScale();
-            UiChrome.DrawHoverRing(
-                g,
-                x,
-                y,
-                w,
-                h,
-                ButtonCornerRadius * uiScale,
-                HoverBorderColor,
-                PanelInner);
-        }
-
-        /// <summary>Same cyan hover language as buttons, punched with the field face color.</summary>
-        private void SetFieldHoverBorder(double x, double y, double w, double h)
-        {
-            ClearHoverBorder();
-            var parent = this._menuHoverRoot ?? this._menuRoot;
-            if (parent == null)
-                return;
-            var g = new Graphics(parent);
-            this._hoverBorder = g;
-            double uiScale = UiScale.GetResolutionScale();
-            UiChrome.DrawHoverRing(
-                g,
-                x,
-                y,
-                w,
-                h,
-                FieldCornerRadius * uiScale,
-                HoverBorderColor,
-                FieldFace);
-        }
-
         private void ClearHoverBorder()
         {
             try { this._hoverBorder?.remove(); } catch { }
@@ -825,9 +408,10 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private void DismissMenuUi()
         {
             _menuHits.Clear();
+            _targets.Clear();
             _panelHits.Clear();
             this._menuVisible = false;
-            this._hubLayout = false;
+            this._page = MenuPage.Notice;
             this._mode = UiMode.Lobby;
             this._menuEscapeAction = null;
             ClearHoverBorder();
@@ -844,47 +428,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             ClearLobbyPanel();
             try { this._panelRoot?.remove(); } catch { }
             this._panelRoot = null;
-        }
-
-        /// <summary>
-        /// Recessed textblock well: soft shadow + rounded border + dug-in face.
-        /// </summary>
-        private void DrawFieldBox(PendingButton btn, double x, double y, double w, double h)
-        {
-            var parent = this._menuChromeRoot ?? this._menuRoot;
-            if (parent == null)
-                return;
-            var g = new Graphics(parent);
-            double uiScale = UiScale.GetResolutionScale();
-            UiChrome.DrawInsetWell(
-                g,
-                x,
-                y,
-                w,
-                h,
-                FieldCornerRadius * uiScale,
-                btn.Enabled ? FieldBorder : DisabledPlateEdge,
-                btn.Enabled ? FieldFace : DisabledPlateFace,
-                btn.Enabled);
-        }
-
-        private void DrawButtonPlate(PendingButton btn, double x, double y, double w, double h, double uiScale)
-        {
-            var parent = this._menuChromeRoot ?? this._menuRoot;
-            if (parent == null)
-                return;
-            var g = new Graphics(parent);
-            UiChrome.DrawRaisedPlate(
-                g,
-                x,
-                y,
-                w,
-                h,
-                ButtonCornerRadius * uiScale,
-                btn.Enabled ? PanelInnerEdge : DisabledPlateEdge,
-                btn.Enabled ? PanelInner : DisabledPlateFace,
-                btn.Enabled ? PanelInnerTop : DisabledPlateTop,
-                btn.Enabled);
         }
 
         // ================================================================ lobby display
@@ -1002,20 +545,11 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 double panelH = pad + codeBlockH + pad;
 
                 var chrome = new Graphics(this._lobbyPanelRoot);
-                UiChrome.DrawContentCard(
-                    chrome,
-                    0,
-                    0,
-                    panelW,
-                    panelH,
-                    CardCornerRadius * uiScale,
-                    ContentCardFill,
-                    ContentCardEdge);
-
-                MenuLine(_codeLabels, _lobbyPanelRoot, GetText.Instance.GetString("Lobby code"), 0xAAB4CA,
-                    20 * uiScale, pad, pad, panelW - 2 * pad, 26 * uiScale);
-                MenuLine(_codeLabels, _lobbyPanelRoot, lobbyCode, AccentColor, 26 * uiScale,
-                    pad, pad + 26 * uiScale, panelW - 2 * pad, 40 * uiScale);
+                Frame(chrome, 0, 0, panelW, panelH, uiScale, AccentColor);
+                MenuLine(_codeLabels, _lobbyPanelRoot, GetText.Instance.GetString("Lobby code") + T(" · Click to copy", " · Нажмите для копирования"), HelpColor,
+                    20 * uiScale, pad, pad, panelW - 2 * pad, 26 * uiScale, true);
+                MenuLine(_codeLabels, _lobbyPanelRoot, lobbyCode, AccentColor, 28 * uiScale,
+                    pad, pad + 26 * uiScale, panelW - 2 * pad, 40 * uiScale, true);
 
                 this.lastLobbyIdLabelText = lobbyCode;
                 this._lobbyPanelHeight = panelH;
@@ -1112,6 +646,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private void clean()
         {
             _menuHits.Clear();
+            _targets.Clear();
             _panelHits.Clear();
             _promptHits.Clear();
             if (ReferenceEquals(Instance, this))
@@ -1141,15 +676,14 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 
         // Button column width inside the full-screen panel (non-hub menus).
         private const int SideContentWidth = 560;
-        private const double NavButtonClusterWidth = 780.0;
         private void onResize()
         {
             if (this.rootFlow == null || this.root == null)
                 return;
 
             var win = dc.hxd.Window.Class.getInstance();
-            double screenWidth = win.get_width();
-            double screenHeight = win.get_height();
+            double screenWidth = UiScale.SceneSpan(win.get_width(), root.absX);
+            double screenHeight = UiScale.SceneSpan(win.get_height(), root.absY);
             if (screenWidth <= 0 || screenHeight <= 0) return;
 
             ClearLobbyCodeUi();
@@ -1161,7 +695,6 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                 try { this.rootFlow.visible = false; } catch { }
             }
 
-            // Panel is always absolute full screen — never a short/cropped box.
             BuildFullScreenPanel(screenWidth, screenHeight);
             this._lastLayoutUiScale = UiScale.GetResolutionScale();
             this._lastLayoutPixelScale = UiScale.PixelScale;
@@ -1169,15 +702,13 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
             this._lobbyCodeProbeCountdown = LayoutMetricProbeIntervalFrames;
 
             bool showLobbyCard = this._mode == UiMode.Lobby || this._keepLobbyVisible;
-            if (showLobbyCard)
+            if (showLobbyCard && this._mode != UiMode.Menu)
                 EnsureLobbyPanel();
             else
                 HideLobbyPanel();
 
             if (this._mode == UiMode.Menu && this._menuVisible)
                 RebuildMenuScreen();
-
-            UpdateLobbyIdLabel(forceRefreshText: true);
 
             // Display-mode / resolution changes rebuild the panel on top of an open prompt.
             // Re-draw the prompt last so it stays above and matches the new size.
@@ -1188,28 +719,9 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         private void DrawStyledPanelFrame(dc.h2d.Object parent, double panelW, double panelH)
         {
             var g = new Graphics(parent);
-            int fill = PanelInner;
-            double fillAlpha = 0.94;
-            g.beginFill(Ref<int>.From(ref fill), Ref<double>.From(ref fillAlpha));
-            g.drawRect(0, 0, panelW, panelH);
-            g.endFill();
-
-            // Soft vignette corners so the full-bleed panel feels less flat.
-            int vignette = 0x000000;
-            double vA = 0.18;
-            g.beginFill(Ref<int>.From(ref vignette), Ref<double>.From(ref vA));
-            g.drawRect(0, 0, panelW, 18);
-            g.drawRect(0, panelH - 28, panelW, 28);
-            g.endFill();
-
-            int edge = AccentColor;
-            double edgeAlpha = 0.45;
-            g.beginFill(Ref<int>.From(ref edge), Ref<double>.From(ref edgeAlpha));
-            g.drawRect(0, 0, panelW, 2);
-            g.drawRect(0, panelH - 2, panelW, 2);
-            g.drawRect(0, 0, 2, panelH);
-            g.drawRect(panelW - 2, 0, 2, panelH);
-            g.endFill();
+            Rect(g, 0, 0, panelW, panelH, 0x080D22, .72);
+            Rect(g, 0, 0, panelW, panelH * .13, 0x070B1A, .14);
+            Rect(g, 0, panelH * .87, panelW, panelH * .13, 0x070B1A, .24);
         }
 
         /// <summary>Full-screen styled backdrop for every ConnectionUI menu.</summary>
@@ -1265,8 +777,8 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
                     var liveUiScale = UiScale.GetResolutionScale();
                     var livePixelScale = UiScale.PixelScale;
                     if (win != null &&
-                        (win.get_width() != this._layoutW ||
-                         win.get_height() != this._layoutH ||
+                        (UiScale.SceneSpan(win.get_width(), root.absX) != this._layoutW ||
+                         UiScale.SceneSpan(win.get_height(), root.absY) != this._layoutH ||
                          double.IsNaN(this._lastLayoutUiScale) ||
                          System.Math.Abs(liveUiScale - this._lastLayoutUiScale) > 0.001 ||
                          System.Math.Abs(livePixelScale - this._lastLayoutPixelScale) > 0.001))
@@ -1281,10 +793,11 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 
             bool promptWasOpen = this._promptOpen;
             TickTextPrompt();
+            TickNavigation(promptWasOpen);
             TickMenuEscape(promptWasOpen);
 
-            // Lobby head particle emitters advance on a fixed 60fps step (game baseFps).
-            try { LobbyHeadFx.TickAll(1.0 / 60.0); } catch { }
+            if (_lobbyBeheadedRoot?.visible == true)
+                LobbyHeadFx.TickAll(System.Math.Min(3.0, GetLobbyAnimDt()) / 60.0);
 
             if (this._mode != UiMode.Menu || this._keepLobbyVisible)
             {
@@ -1343,7 +856,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
         /// <summary>Escape = same as Back/Disconnect, unless the text prompt consumed Escape this frame.</summary>
         private void TickMenuEscape(bool promptWasOpen)
         {
-            if (promptWasOpen || this._promptOpen)
+            if (promptWasOpen || this._promptOpen || Environment.TickCount64 < _allowKeysAt)
                 return;
             // Host/client lobby (session already created): never treat Escape as Back/Disconnect.
             if (this._keepLobbyVisible)

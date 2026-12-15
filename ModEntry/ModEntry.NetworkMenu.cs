@@ -70,6 +70,9 @@ namespace DeadCellsMultiplayerMod
             else
                 ResetNetworkState();
             CoopSession.Open(create());
+            // The title screen can still hold the single-player User. Now the
+            // multiplayer store is active, resolve both cosmetics before joining.
+            _ConnectionUI.RefreshLocalHeroCosmeticsForSaveSlot();
             ConnectionUI.NotifyConnectionsChanged();
         }
 

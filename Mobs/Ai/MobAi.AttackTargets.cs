@@ -56,8 +56,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (mob == null || !IsMobHostileToPlayers(mob))
                 return false;
 
-            if (targetUserId > 0 && TryResolveClientDirectPlayerCombatTarget(mob, targetUserId, out target))
-                return true;
+            if (targetUserId > 0)
+                return TryResolveClientDirectPlayerCombatTarget(mob, targetUserId, out target);
             if (TryGetCurrentClientAttackTarget(mob, out target))
                 return true;
             if (TryGetCurrentClientNemesisTarget(mob, out target))
@@ -79,7 +79,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             lock (Sync)
             {
-                if (!forceRetarget &&
+                if (targetUserId <= 0 &&
                     clientCachedAttackTargetByMob.TryGetValue(mob, out var cached) &&
                     cached != null &&
                     IsPreservablePlayerCombatTargetForMob(mob, cached))
@@ -168,8 +168,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (!IsMobHostileToPlayers(mob))
                 return null;
 
-            if (targetUserId > 0 && TryResolveClientDirectPlayerCombatTarget(mob, targetUserId, out var directTarget))
-                return directTarget;
+            if (targetUserId > 0)
+                return TryResolveClientDirectPlayerCombatTarget(mob, targetUserId, out var directTarget)
+                    ? directTarget : null;
             if (TryGetCurrentClientAttackTarget(mob, out var attackTarget))
                 return attackTarget;
             if (TryGetCurrentClientNemesisTarget(mob, out var nemesisTarget))

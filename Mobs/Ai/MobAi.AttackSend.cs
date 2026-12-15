@@ -31,7 +31,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             var x = GetWorldX(mob);
             var y = GetWorldY(mob);
             var dir = NormalizeDir(mob.dir);
-            var encodedSkill = Uri.EscapeDataString(skillId);
+            var encodedSkill = Uri.EscapeDataString(GiantArenaSync.WithPattern(mob, skillId));
             var reqTarget = requiresTargetInArea ? 1 : 0;
             var dataVal = data ?? 0;
             // Phase 3: per-boss monotonic attack sequence (0 for non-bosses) so the client can drop
