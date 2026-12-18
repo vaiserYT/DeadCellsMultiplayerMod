@@ -78,10 +78,15 @@ internal sealed class LocalProfile(string game, string mod, string profiles, Act
                 Copy(file, Path.Combine(root, file.Name), file.Name.Equals("res.pak", StringComparison.OrdinalIgnoreCase));
         }
         report?.Invoke(102);
-        foreach (var tree in new[] { "lang", @"coremod\core", @"coremod\plugins\ModCore.ModLoader.Default" })
+        const string core = @"coremod\core";
+        CopyTree(new DirectoryInfo(Path.Combine(game, core)), Path.Combine(root, core));
+
+        // DCCM can ship the default loader inside ModCore.dll. Only older
+        // layouts need a separate plugin copied into the guest profile.
+        foreach (var tree in new[] { "lang", @"coremod\plugins\ModCore.ModLoader.Default" })
         {
             var source = new DirectoryInfo(Path.Combine(game, tree));
-            if (tree != "lang" || source.Exists) CopyTree(source, Path.Combine(root, tree));
+            if (source.Exists) CopyTree(source, Path.Combine(root, tree));
         }
         foreach (var path in new[] { @"coremod\ModCoreVersion.txt", @"coremod\config\modcore.json" })
         {

@@ -18,7 +18,7 @@ public sealed class LocalProfileTests : IDisposable
         _profiles = Path.Combine(_temp, "Local Profiles");
         _options = Path.Combine(_game, @"save\dc_options.json");
         foreach (var file in new[] { LocalProfile.Startup, @"coremod\ModCoreVersion.txt", "res.pak",
-                     @"coremod\plugins\ModCore.ModLoader.Default\test", @"coremod\core\logs\skip.log" })
+                     @"coremod\core\logs\skip.log" })
             Write(Path.Combine(_game, file), "stub");
         foreach (var name in new[] { "DeadCellsMultiplayerMod.dll", "res.pak", "modinfo.json", "steam_api64.dll" })
             Write(Path.Combine(_mod, name), "mod");
@@ -59,6 +59,32 @@ public sealed class LocalProfileTests : IDisposable
         Assert.Equal("fr", (string?)updated["lang"]);
         Assert.Equal(4, (int)updated["curSlot"]!);
         Assert.False(File.Exists(_options));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BuiltInLoaderDoesNotRequireAnExternalPlugin(bool hasPluginsDirectory)
+    {
+        if (hasPluginsDirectory)
+            Directory.CreateDirectory(Path.Combine(_game, @"coremod\plugins"));
+        using var lease = _profile.Acquire();
+        string root = _profile.Prepare(1, 3, _store);
+        Assert.True(File.Exists(Path.Combine(root, LocalProfile.Startup)));
+        Assert.True(File.Exists(Path.Combine(root, @"coremod\mods\DeadCellsMultiplayerMod\modinfo.json")));
+        Assert.False(Directory.Exists(Path.Combine(root, @"coremod\plugins\ModCore.ModLoader.Default")));
+    }
+
+    [Fact]
+    public void LegacyInstallStillCopiesOnlyTheDefaultLoader()
+    {
+        const string loader = @"coremod\plugins\ModCore.ModLoader.Default\ModCore.ModLoader.Default.dll";
+        const string unrelated = @"coremod\plugins\OtherPlugin\OtherPlugin.dll";
+        Write(Path.Combine(_game, loader), "loader");
+        Write(Path.Combine(_game, unrelated), "unrelated");
+        string root = _profile.Prepare(1, 3, _store);
+        Assert.Equal("loader", File.ReadAllText(Path.Combine(root, loader)));
+        Assert.False(File.Exists(Path.Combine(root, unrelated)));
     }
 
     [Fact]
