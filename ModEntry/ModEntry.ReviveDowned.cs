@@ -30,7 +30,11 @@ namespace DeadCellsMultiplayerMod
             return IsRemotePlayerDowned(MultiplayerHostAssignedId);
         }
 
-        internal static void PrepareDownedExit(Entity target)
+        private long _walkUntil;
+        internal static bool WalkInTransition => Instance is { _carryDeathThroughExit: true } mod &&
+            Environment.TickCount64 < mod._walkUntil;
+
+        internal static void PrepareDownedExit(Entity target, bool walkIn = false)
         {
             var instance = Instance;
             var hero = me;
@@ -40,10 +44,12 @@ namespace DeadCellsMultiplayerMod
             // The exit cinematic must be the only owner of motion during the load.
             // Keep the down state until onLevelChanged. A refused door can then resume
             // normal downed maintenance when the transition watchdog releases it.
-            instance.ApplyLocalDownedExitPenaltyIfNeededCore();
+            int cx = target.cx, cy = target.cy;
+            instance._carryDeathThroughExit = true;
+            instance._walkUntil = walkIn ? Environment.TickCount64 + 30000 : 0;
             instance.StopLocalDeadCine();
             instance.RestoreLocalHeroPhysics(hero);
-            try { hero.setPosCase(target.cx, target.cy, 0.5, 1.0); } catch { }
+            try { hero.setPosCase(cx, cy, 0.5, 1.0); } catch { }
         }
 
         internal static bool IsRemotePlayerDowned(int userId)

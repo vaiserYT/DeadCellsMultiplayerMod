@@ -477,7 +477,14 @@ namespace DeadCellsMultiplayerMod
             if (client != null && !IsRemoteKingTransitionActive)
             {
                 if (!string.Equals(prev, cleaned, StringComparison.Ordinal) || client.spr == null)
+                {
+                    var oldSprite = client.spr?.HashlinkPointer;
                     client.ApplyRemoteSkin(cleaned);
+                    // Kinghead.init attaches its layers to the body sprite. A
+                    // costume swap can replace that parent with no HEAD packet.
+                    if (client.spr?.HashlinkPointer != oldSprite)
+                        instance.ScheduleGhostHeadRecreate(index, immediate: true);
+                }
             }
         }
 
@@ -551,6 +558,15 @@ namespace DeadCellsMultiplayerMod
                     string.Create(
                         System.Globalization.CultureInfo.InvariantCulture,
                         $"slot={slot} remoteId={clientIds[slot]} hadExisting={(hadExisting ? 1 : 0)} desiredHead={desiredHead}"));
+        }
+
+        private static bool PlaceRemoteKing(int index, GhostKing client, double drawX, double drawY)
+        {
+            bool moved = rLastX[index] != drawX || rLastY[index] != drawY;
+            client.setPosPixel(drawX, drawY);
+            rLastX[index] = drawX;
+            rLastY[index] = drawY;
+            return moved;
         }
 
         private void ReceiveGhostCoords()
@@ -674,11 +690,7 @@ namespace DeadCellsMultiplayerMod
 
                     // Always re-apply remote Y (and X). GhostKing physics can drift between
                     // snapshots; skipping unchanged coords left peers floating/sinking.
-                    var posChanged = rLastX[index] != drawX || rLastY[index] != drawY;
-                    client.setPosPixel(drawX, drawY);
-                    rLastX[index] = drawX;
-                    rLastY[index] = drawY;
-                    if (posChanged)
+                    if (PlaceRemoteKing(index, client, drawX, drawY))
                         headDirty = true;
 
                     if (clientLastDirs[index] != remote.Dir)
@@ -1848,6 +1860,7 @@ namespace DeadCellsMultiplayerMod
         internal void DisposeCoopGhostRuntimeForWorldTeardown(dc.pr.Game? disposingGame = null)
         {
             _ = disposingGame;
+            ClearTeam();
 
             // Put the camera back on the (still alive) local hero and stop the spectate logic from
             // touching it until the new world exists. Otherwise a downed player's camera could be

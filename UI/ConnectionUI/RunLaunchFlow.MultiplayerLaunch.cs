@@ -541,8 +541,10 @@ namespace DeadCellsMultiplayerMod
 
             // A joining player has no copy of the run to load: their own slot holds some other
             // world. Either the host's world is in hand and gets loaded, or nothing is loaded.
+            if (_role == NetRole.Client) CaptureContinueProfile();
             if (_role == NetRole.Client && !TryBeginClientHostWorldLoad(out var worldReason))
             {
+                _continueProfile = null;
                 _log?.Warning("[NetMod][Continue] Not resuming: {Reason}", worldReason);
                 ClearContinueLaunchGuard();
                 return;
@@ -550,6 +552,8 @@ namespace DeadCellsMultiplayerMod
 
             try
             {
+                ModEntry.ArmDeathResume(loading: true);
+                if (_role == NetRole.Client) BeginCharacterRun(loading: true);
                 ModEntry.Instance?.PrepareForContinueLaunch();
 
                 var main = dc.Main.Class.ME;
@@ -654,6 +658,8 @@ namespace DeadCellsMultiplayerMod
 
         internal static void TryLaunchNewGame(TitleScreen? screen, bool custom, bool streamEnabled)
         {
+            ModEntry.ArmDeathResume(loading: false);
+            if (_role == NetRole.Client) BeginCharacterRun(loading: false);
             SetAuthoritativePendingNewGameLaunch(custom, streamEnabled);
 
             if (custom && screen != null)

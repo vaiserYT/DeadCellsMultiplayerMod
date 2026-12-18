@@ -11,26 +11,31 @@ internal static class LocalControls
         host is >= 0 and < SlotCount && guest is >= 0 and < SlotCount && host != guest;
 
     // Left, right, up, down, jump, dodge, primary, secondary, skill 1, skill 2,
-    // interact, heal, homunculus, map, menu, confirm, map camera L/R/U/D, swap, alt.
+    // interact, heal, homunculus, map, menu, confirm, map camera L/R/U/D, swap, alt, ping, cooperate.
     internal static ReadOnlySpan<int> Output =>
-        [65,68,87,83,32,16,49,50,81,69,82,70,86,9,27,13,74,76,73,75,88,89];
+        [65,68,87,83,32,16,49,50,81,69,82,70,86,9,27,13,74,76,73,75,88,89,113,114];
     internal static ReadOnlySpan<int> Left =>
-        [65,68,87,83,32,160,74,75,81,69,82,70,86,9,27,84,90,88,67,66,71,72];
+        [65,68,87,83,32,160,74,75,81,69,82,70,86,9,27,84,90,88,67,66,71,72,113,114];
     internal static ReadOnlySpan<int> Right =>
-        [37,39,38,40,96,99,97,98,100,101,102,103,104,105,8,13,111,106,109,107,110,161];
+        [37,39,38,40,96,99,97,98,100,101,102,103,104,105,8,13,111,106,109,107,110,161,117,118];
 
     internal static uint KeyboardFrame(uint down, uint taps, uint previous, bool wasFocused) =>
         down | (wasFocused ? taps & ~previous : 0u);
 
-    internal static uint Keyboard(Device device, Func<int, bool> down)
+    internal static bool HasNumberAlias(ReadOnlySpan<int> keys, int i) =>
+        keys[i] is >= 96 and <= 105 && keys[i] == Right[i] && !keys.Contains(keys[i] - 48);
+
+    internal static uint Keyboard(Device device, Func<int, bool> down) =>
+        Keyboard(device, device == Device.KeyboardLeft ? Left : Right, down);
+
+    internal static uint Keyboard(Device device, ReadOnlySpan<int> keys, Func<int, bool> down)
     {
-        var keys = device == Device.KeyboardLeft ? Left : Right;
         uint bits = 0;
         for (int i = 0; i < keys.Length; i++)
         {
             int key = keys[i];
             // Allow a compact keyboard with no numeric keypad.
-            if (down(key) || (device == Device.KeyboardRight && key is >= 96 and <= 105 && down(key - 48)))
+            if (down(key) || (device == Device.KeyboardRight && HasNumberAlias(keys, i) && down(key - 48)))
                 bits |= 1u << i;
         }
         return bits;
@@ -45,6 +50,13 @@ internal static class LocalControls
         uint bits = 0;
         for (int i = 0; i < masks.Length; i++)
             if ((buttons & masks[i]) != 0) bits |= 1u << i;
+        // Left stick click plus a d-pad direction. Do not move or swap
+        // equipment while the chord is held.
+        if ((buttons & 0x40) != 0 && (buttons & 5) != 0)
+        {
+            bits &= ~((1u << 20) | 15u);
+            bits |= (buttons & 1) != 0 ? 1u << 22 : 1u << 23;
+        }
         if (lx < -threshold) bits |= 1;
         if (lx > threshold) bits |= 2;
         if (ly > threshold) bits |= 4;

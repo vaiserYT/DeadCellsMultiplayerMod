@@ -26,7 +26,6 @@ namespace DeadCellsMultiplayerMod
         private bool _cameraCycleCommaTextPressed;
         private bool _cameraCyclePeriodTextPressed;
         private bool _cameraSpectateTextInputHookInstalled;
-        private bool _automaticDownedSpectateActive;
         private HlAction<Event>? _cameraSpectateWindowEventHandler;
 
         private dc.en.Hero? _cameraFrozenForHero;
@@ -39,8 +38,7 @@ namespace DeadCellsMultiplayerMod
         /// </summary>
         internal void FreezeCameraSpectateForWorldTeardown()
         {
-            var tracksRemote = _spectatedRemoteCameraId > 0 || _automaticDownedSpectateActive;
-            _automaticDownedSpectateActive = false;
+            var tracksRemote = _spectatedRemoteCameraId > 0 || _localDeadCine?.Head != null;
             _spectatedRemoteCameraId = 0;
             _spectatedCameraOrderIndex = 0;
             _cameraRefollowUntilTicks = 0;
@@ -69,14 +67,18 @@ namespace DeadCellsMultiplayerMod
             {
                 // Bookkeeping only: the downed state was cleared by the teardown, so do not let the
                 // "spectate ended" path re-aim a camera whose targets are being destroyed.
-                _automaticDownedSpectateActive = false;
                 _spectatedRemoteCameraId = 0;
                 _cameraRefollowUntilTicks = 0;
                 return;
             }
 
             EnsureCameraSpectateTextInputHook();
-            MaintainAutomaticDownedSpectate();
+            if (_localFakeDead)
+            {
+                _spectatedRemoteCameraId = 0;
+                _cameraRefollowUntilTicks = 0;
+                return;
+            }
             EnsureSpectatedRemoteCameraStillValid();
             MaintainLocalCameraRefollow();
 
@@ -372,79 +374,6 @@ namespace DeadCellsMultiplayerMod
 
             _cameraRefollowUntilTicks = 0;
             TrackPreferredCameraTarget(immediate: true, forceTrack: true);
-        }
-
-        private void MaintainAutomaticDownedSpectate()
-        {
-            var shouldAutoSpectate = _netRole != NetRole.None && _localFakeDead && me != null;
-            if (!shouldAutoSpectate)
-            {
-                if (!_automaticDownedSpectateActive)
-                    return;
-
-                var previousTargetId = _spectatedRemoteCameraId;
-                _automaticDownedSpectateActive = false;
-                _spectatedRemoteCameraId = 0;
-                _spectatedCameraOrderIndex = 0;
-                RequestLocalCameraRefollow($"auto-spectate-ended:{previousTargetId}");
-                Logger.Information("[NetMod][Spectate] automatic downed spectate ended; camera restored to local player");
-                return;
-            }
-
-            if (!_automaticDownedSpectateActive)
-            {
-                _automaticDownedSpectateActive = true;
-                _cameraRefollowUntilTicks = 0;
-            }
-
-            // Preserve a valid manually selected living teammate. This keeps camera cycling useful
-            // in sessions with more than two players without the automatic selector fighting it.
-            if (_spectatedRemoteCameraId > 0 &&
-                TryResolveRemoteCameraTarget(_spectatedRemoteCameraId, out _))
-            {
-                return;
-            }
-
-            var previousInvalidTargetId = _spectatedRemoteCameraId;
-            _spectatedRemoteCameraId = 0;
-            _spectatedCameraOrderIndex = 0;
-
-            if (!TryFindFirstLivingRemoteCameraTarget(out var targetId, out var targetOrderIndex))
-            {
-                // When everyone is down, keep the local corpse view until the synchronized restart
-                // instead of issuing a viewport.track call every frame.
-                if (previousInvalidTargetId > 0)
-                    RequestLocalCameraRefollow($"auto-spectate-no-living-target:{previousInvalidTargetId}");
-                return;
-            }
-
-            _spectatedRemoteCameraId = targetId;
-            _spectatedCameraOrderIndex = targetOrderIndex;
-            _cameraRefollowUntilTicks = 0;
-            TrackPreferredCameraTarget(immediate: true, forceTrack: true);
-            Logger.Information("[NetMod][Spectate] automatic downed spectate following remote player {RemoteId}", targetId);
-        }
-
-        private bool TryFindFirstLivingRemoteCameraTarget(out int targetId, out int targetOrderIndex)
-        {
-            targetId = 0;
-            targetOrderIndex = 0;
-            var orderIndex = 0;
-
-            for (var i = 0; i < clientIds.Length; i++)
-            {
-                var remoteId = clientIds[i];
-                if (remoteId <= 0)
-                    continue;
-                if (!TryResolveRemoteCameraTarget(remoteId, out _))
-                    continue;
-
-                targetId = remoteId;
-                targetOrderIndex = orderIndex;
-                return true;
-            }
-
-            return false;
         }
 
         private void MaintainLocalCameraRefollow()

@@ -86,5 +86,7 @@ internal static class BuildInfo
     //     cannot associate a native side-room spawn with a delayed host entry.
     //   * Protocol 30: remote body frames, weapon colors, swings and impacts.
     //   * Protocol 31: cosmetic thrown sprites and elemental ground effects.
-    public const int NetworkProtocolVersion = 31;
+    // Protocol 32: owner-scoped active skill sprites and grenade effects.
+    // Protocol 33: INTERDOOR key_open/paid_open mirror the consumed key or payment.
+    public const int NetworkProtocolVersion = 33;
 }

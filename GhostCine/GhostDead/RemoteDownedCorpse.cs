@@ -25,6 +25,7 @@ namespace DeadCellsMultiplayerMod
         private bool _groundedPoseApplied;
         private long _lethalFallStartedTicks;
         private bool _hasTarget;
+        private bool _waitingForBody;
         private double _targetX;
         private double _targetY;
         private int _targetDir;
@@ -54,7 +55,7 @@ namespace DeadCellsMultiplayerMod
             CaptureGhostVisibility();
             CaptureTemplateHeroVisibility();
             HideGhost();
-            CreateCorpse();
+            // UpdateTarget receives the body state before our first update.
             EnsureTemplateHeroVisible();
             UpdateTarget(x, y, dir);
             EnsureViewportTracksTemplateHero(immediate: true);
@@ -62,6 +63,8 @@ namespace DeadCellsMultiplayerMod
 
         public void UpdateTarget(double x, double y, int dir, double? headX = null, double? headY = null, string? headAnim = null)
         {
+            _waitingForBody = headAnim == ModEntry.BodyChoiceMarker;
+            if (_waitingForBody && _corpse != null) DisposeCorpse();
             var normalizedDir = ResolveTargetDir(dir);
             var changed = !_hasTarget ||
                           Math.Abs(_targetX - x) > 0.001 ||
@@ -142,7 +145,7 @@ namespace DeadCellsMultiplayerMod
             }
 
             HideGhost();
-            EnsureCorpse();
+            if (!_waitingForBody) EnsureCorpse();
             EnsureHomunculus();
             EnsureTemplateHeroVisible();
             EnsureViewportTracksTemplateHero(immediate: false);
@@ -751,6 +754,7 @@ namespace DeadCellsMultiplayerMod
 
         private void EnsureViewportTracksTemplateHero(bool immediate)
         {
+            if (ModEntry.IsLocalPlayerDowned()) return;
             var hero = _templateHero;
             if (hero == null || hero.destroyed)
                 return;

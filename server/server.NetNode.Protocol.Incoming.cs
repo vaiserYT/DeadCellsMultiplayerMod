@@ -1070,7 +1070,7 @@ public sealed partial class NetNode
             lock (_sync)
             {
                 var state = GetOrCreateRemoteLocked(owner);
-                state.Actions ??= new ActionTrack();
+                state.Actions ??= new ActionTrack(state.Motion.Buffered);
                 if (!state.Actions.Add(action, Environment.TickCount64)) return true;
             }
             if (_role == NetRole.Host && senderId.HasValue)
@@ -1361,6 +1361,12 @@ public sealed partial class NetNode
 
                 }
             }
+            return true;
+        }
+
+        if (line.StartsWith("TEAM|", StringComparison.Ordinal))
+        {
+            forwardLine = ReceiveTeam(line, forceSenderId ? senderId : null);
             return true;
         }
 

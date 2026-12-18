@@ -20,20 +20,43 @@ internal sealed class RevivalCoordinator
     internal string Phase => Downed ? "Downed" : Pending != 0 ? "Reviving" :
         Holding != 0 ? "Holding" : "Alive";
 
-    internal void Down(long now)
+    internal bool NeedsBody { get; private set; }
+
+    // Standing actors use cy + yr = cy + 1. setPosPixel floors that
+    // coordinate into the solid cell below. Include subpixel landing drift.
+    internal static double HeadSpawnY(double feetY)
+    {
+        var floor = Math.Floor(feetY / 24) * 24;
+        return feetY - floor <= .5 ? floor - .5 : feetY;
+    }
+
+    internal static bool BetweenEntranceAndPile(double entrance, double pile, double gate) =>
+        gate > Math.Min(entrance, pile) && gate < Math.Max(entrance, pile);
+
+    internal static bool HeadInReach(double hx, double hy, double x, double y)
+    {
+        const double radius = Core.Constants.GameConstants.ReviveHomunculusBodyMaxDistancePx;
+        var dx = hx - x;
+        var dy = hy - y;
+        return dx * dx + dy * dy <= radius * radius;
+    }
+
+    internal void Down(long now, bool leftBodyBehind = false)
     {
         CancelHold();
         LocalDownId = now;
+        NeedsBody = leftBodyBehind;
     }
 
     internal long StandUp()
     {
         var id = LocalDownId;
         LocalDownId = 0;
+        NeedsBody = false;
         return id;
     }
 
-    internal bool CanAccept(long downId) => Downed && (downId == 0 || downId == LocalDownId);
+    internal bool CanAccept(long downId) => Downed && !NeedsBody && (downId == 0 || downId == LocalDownId);
 
     internal bool Hold(int target, long downId, long now)
     {

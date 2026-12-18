@@ -249,11 +249,19 @@ public sealed partial class NetNode : IDisposable
 
     internal SteamConnect.HostLobbyResult? HostLobbyResult =>
         _steamBridge?.HostLobbyResult ?? _steamHostStartupResult;
+    // Decide once per session, before starting either receive loop. A normal
+    // LAN connection to localhost still uses the online playback path.
+    private readonly bool _smoothRemoteMotion = true;
+
+    internal static bool ShouldSmoothTcpMotion(IPEndPoint endpoint, int? localSeatPort) =>
+        localSeatPort != endpoint.Port || !IPAddress.IsLoopback(endpoint.Address);
+
     private NetNode(ILogger log, NetRole role, IPEndPoint ep)
     {
         _log  = log;
         _role = role;
         _useSteamTransport = false;
+        _smoothRemoteMotion = ShouldSmoothTcpMotion(ep, DeadCellsMultiplayerMod.LocalCoop.LocalSeat.Current?.Port);
         _steamHostId = new CSteamID(0);
 
         if (role == NetRole.Host)

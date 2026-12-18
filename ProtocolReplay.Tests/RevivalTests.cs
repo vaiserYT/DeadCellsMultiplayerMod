@@ -6,6 +6,55 @@ namespace DeadCellsMultiplayerMod.ProtocolReplay.Tests;
 
 public sealed class RevivalTests
 {
+    [Theory]
+    [InlineData(720, 719.5)]
+    [InlineData(720.498, 719.5)]
+    [InlineData(719.5, 719.5)]
+    [InlineData(712, 712)]
+    public void HeadStartsInTheWalkableCell(double feet, double expected)
+    {
+        Assert.Equal(expected, RevivalCoordinator.HeadSpawnY(feet));
+    }
+
+    [Theory]
+    [InlineData(33, 113, 85, true)]
+    [InlineData(113, 33, 85, true)]
+    [InlineData(33, 113, 118, false)]
+    [InlineData(33, 113, 30, false)]
+    [InlineData(33, 33, 85, false)]
+    public void HelperCanOnlyOpenGatesOnTheWayToThePile(double entrance, double pile, double gate, bool expected)
+    {
+        Assert.Equal(expected, RevivalCoordinator.BetweenEntranceAndPile(entrance, pile, gate));
+    }
+
+    [Theory]
+    [InlineData(64, 0, true)]
+    [InlineData(0, -64, true)]
+    [InlineData(48, 48, false)]
+    [InlineData(double.NaN, 0, false)]
+    public void HeadMustBeWithinRadiusOfItsOwnBody(double dx, double dy, bool allowed)
+    {
+        Assert.Equal(allowed, RevivalCoordinator.HeadInReach(300 + dx, 500 + dy, 300, 500));
+    }
+
+    [Fact]
+    public void LeavingBodyBehindRejectsEvenMatchingOrLegacyReviveRequests()
+    {
+        var state = new RevivalCoordinator();
+        state.Down(99);
+        Assert.True(state.CanAccept(99));
+        state.Down(99, leftBodyBehind: true);
+        Assert.True(state.Downed);
+        Assert.True(state.NeedsBody);
+        Assert.False(state.CanAccept(99));
+        Assert.False(state.CanAccept(0));
+        Assert.Equal(99, state.StandUp());
+        Assert.False(state.NeedsBody);
+        state.Down(100);
+        Assert.True(state.CanAccept(100));
+        Assert.False(state.CanAccept(99));
+    }
+
     private static readonly long Second = Stopwatch.Frequency;
 
     [Fact]

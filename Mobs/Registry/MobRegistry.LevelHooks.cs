@@ -100,6 +100,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         private void TrackRegisteredEntity(Level self, Entity clid)
         {
+            ModEntry.Instance?.NoticeSkill(clid);
             // Do not write an empty groupName into every vanilla entity. The current game build
             // can legitimately register sprites before their animation group is assigned. Only
             // validate the multiplayer-created KingSkin, and repair it through the animation API.

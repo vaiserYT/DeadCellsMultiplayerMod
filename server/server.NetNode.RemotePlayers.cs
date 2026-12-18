@@ -12,7 +12,7 @@ public sealed partial class NetNode
         /// <summary>When the newest accepted position arrived (Stopwatch ticks).</summary>
         public long LastPositionTicks;
         /// <summary>Jitter buffer the teammate is drawn from (see RemoteMotionSmoother).</summary>
-        public readonly DeadCellsMultiplayerMod.Network.RemoteMotionSmoother Motion = new();
+        public readonly DeadCellsMultiplayerMod.Network.RemoteMotionSmoother Motion;
         public bool HasRemote;
         public string? LevelId;
         public string? RoomLevelId;
@@ -40,9 +40,10 @@ public sealed partial class NetNode
         public readonly PoseHistory<HeadPose> Heads = new();
         public ActionTrack? Actions;
 
-        public RemotePlayerState(int id)
+        public RemotePlayerState(int id, bool buffered)
         {
             Id = id;
+            Motion = new(buffered);
         }
     }
 }

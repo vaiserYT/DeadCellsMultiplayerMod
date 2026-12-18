@@ -24,6 +24,17 @@ public partial class ModEntry
         {
             var sprite = hero.spr;
             if (sprite == null || sprite.destroyed) return;
+            // Hero.update is gated while a cinematic owns the local hero.
+            // Keep exchanging positions with existing actors only. No entity
+            // creation, attacks or gameplay updates inside the cinematic.
+            var world = hero._level?.game;
+            bool cinematic = world?.curCine is { destroyed: false } cine &&
+                cine is not dc.cine.LevelTransition && !IsModFakeDeathCine(cine) &&
+                !IsRemoteKingCreationBlocked && !IsRemoteKingTransitionGuardArmed &&
+                !hero.destroyed && world.hero?.HashlinkPointer == hero.HashlinkPointer &&
+                world.curLevel?.HashlinkPointer == hero._level?.HashlinkPointer &&
+                GetPositionLevelIdCached() == level;
+            if (cinematic && !_localFakeDead) SendHeroCoords();
             var now = Environment.TickCount64;
             if (!_localFakeDead && sprite.groupName is { } name)
             {
@@ -44,6 +55,13 @@ public partial class ModEntry
                         Part(source.customHeadSpr), Part(source.eye), Part(source.customBackSpr));
                     if (now >= _headHeartbeat || head != (_sentHead with { Sequence = stamp }))
                     {
+                        // Returning to BaseFlame skips HeroHead.initCustomHead.
+                        // Keep the reliable selection in step with the sampled pose.
+                        if (_lastSentHeroHeadSkin != skin && world?.user != null)
+                        {
+                            net.SendHeroHeadSkin(skin);
+                            _lastSentHeroHeadSkin = skin;
+                        }
                         net.SendHeadPose(head);
                         _sentHead = head;
                         _headHeartbeat = now + 120;
@@ -56,6 +74,7 @@ public partial class ModEntry
                 }
             }
 
+            int visiblePeers = 0;
             for (int i = 0; i < clients.Length; i++)
             {
                 var ghost = clients[i];
@@ -66,6 +85,20 @@ public partial class ModEntry
                 if (target == null || target.destroyed || target.HashlinkPointer == sprite.HashlinkPointer) continue;
                 try
                 {
+                    visiblePeers |= 1 << i;
+                    if (cinematic && ghost._level?.HashlinkPointer == hero._level?.HashlinkPointer &&
+                        net.TryGetSmoothedRemotePosition(clientIds[i], out var x, out var y))
+                    {
+                        if (PlaceRemoteKing(i, ghost, x, y - .2))
+                            MarkGhostHeadDirty(i, immediate: true);
+                        // Some scripts stop Entity.postUpdate, including the sprite follow.
+                        if (!ghost.easeSpritePos)
+                        {
+                            target.x = x;
+                            target.y = y - .2;
+                            target.posChanged = true;
+                        }
+                    }
                     ghost.dir = pose.Dir;
                     ApplyFrame(target, pose.Group, pose.Frame);
                     if (clientHeads[i] is { } replica)
@@ -100,6 +133,12 @@ public partial class ModEntry
                 catch (Exception ex) { LogVisualSyncFailureOnce("remote pose", ex); }
             }
             SyncKingActions(net, hero, sprite, level, branch, now);
+            if (visiblePeers != 0 && !_localFakeDead && !IsRemoteKingCreationBlocked &&
+                !IsRemoteKingTransitionGuardArmed && (cinematic || world?.curCine == null))
+            {
+                try { SpaceCinematicPlayers(net.id, hero, sprite, cinematic, visiblePeers); }
+                catch (Exception ex) { LogVisualSyncFailureOnce("scene spacing", ex); }
+            }
             // Hero.update can still have the preceding pose, and can be skipped
             // by cinematics. Resolve every head bone after the final body frame.
             if (dc.pr.Game.Class.ME != null)

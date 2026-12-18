@@ -16,6 +16,42 @@ namespace DeadCellsMultiplayerMod.Interaction;
 
 public partial class InteractionSync
 {
+    internal static Entity? TeamMechanism(Level level, int x, int y, int range)
+    {
+        if (s_instance == null) return null;
+        var cache = GetInteractionCache(level);
+        Entity? best = null;
+        int distance = range * range;
+        void Check(Entity entity)
+        {
+            if (entity == null || entity.destroyed || entity._level.HashlinkPointer != level.HashlinkPointer) return;
+            int dx = entity.cx - x, dy = entity.cy - y, d = dx * dx + dy * dy;
+            if (d > distance) return;
+            if (entity is PressurePlate plate && !plate.active) return;
+            if (entity is Button b && (b is BossRushTierButton || b.isActivated())) return;
+            distance = d;
+            best = entity;
+        }
+        foreach (var plate in cache.PressurePlates) Check(plate);
+        foreach (var button in cache.Buttons) Check(button);
+        foreach (var button in cache.TriggerButtons) Check(button);
+        return best;
+    }
+
+    internal static bool UseTeamMechanism(Hero hero, int x, int y)
+    {
+        switch (TeamMechanism(hero._level, x, y, 0))
+        {
+            case PressurePlate plate:
+                plate.trigger(hero);
+                return true;
+            case Button button when button.canBeActivated(hero):
+                button.onActivate(hero, false);
+                return true;
+            default: return false;
+        }
+    }
+
     private void Hook_PressurePlate_trigger(Hook_PressurePlate.orig_trigger orig, PressurePlate self, Entity by)
     {
         orig(self, by);

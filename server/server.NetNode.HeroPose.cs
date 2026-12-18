@@ -143,7 +143,7 @@ public sealed partial class NetNode
         {
             if (!_remotes.TryGetValue(owner, out var state) || !state.HasPosition) return false;
             var motion = state.Motion;
-            var at = motion.Count == 0 ? double.MaxValue : LocalClockMs() - motion.OffsetMs - motion.DelayMs;
+            var at = !motion.Buffered || motion.Count == 0 ? double.MaxValue : LocalClockMs() - motion.OffsetMs - motion.DelayMs;
             pose = state.Poses.Read(at);
             head = state.Heads.Read(at);
             return pose.Sequence > 0;

@@ -277,6 +277,7 @@ namespace DeadCellsMultiplayerMod
             {
                 MUser.ClearCoopId(deletedMultiplayerSlot.Value);
                 DeadCellsMultiplayerMod.AdvancedCoop.CoopAdvancedHardening.DeleteUnlockRecord(deletedMultiplayerSlot.Value);
+                DeleteProfile(deletedMultiplayerSlot.Value);
                 NotifyMultiplayerSaveSlotChanged();
             }
         }
@@ -1037,6 +1038,7 @@ namespace DeadCellsMultiplayerMod
                 dc.tool.File.Class.saveBytes.Invoke(MakeHLString(targetRelativePath), sourceBytes);
                 MUser.ClearCoopId(targetSlot);
                 DeadCellsMultiplayerMod.AdvancedCoop.CoopAdvancedHardening.DeleteUnlockRecord(targetSlot);
+                DeleteProfile(targetSlot);
                 return true;
             }
             catch (Exception ex)

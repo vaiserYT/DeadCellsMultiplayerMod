@@ -288,10 +288,13 @@ class Suite:
             host, client = self.both("progress")
             require(host["live"] and client["live"] and not host["foreign"] and client["foreign"],
                     "expected a live host profile and its foreign copy")
-            for key in ("unlocked", "unlockedCount", "skins", "completed", "runs", "bossCells"):
-                require(original[0][key] == host[key] == client[key], f"wrong resumed {key}")
-            require(set(original[0]["permanent"]) <= set(host["permanent"]) <= set(client["permanent"]),
-                    "missing host unlocks after Continue")
+            require(original[0]["bossCells"] == host["bossCells"] == client["bossCells"],
+                    "wrong resumed world difficulty")
+            for saved, live in zip(original, (host, client)):
+                for key in ("unlockedCount", "skins", "completed", "runs", "forge"):
+                    require(saved[key] == live[key], f"wrong personal {key} on slot {live['slot']}")
+                require(set(saved["unlocked"]) == set(live["unlocked"]), "wrong personal unlocks")
+                require(set(saved["permanent"]) <= set(live["permanent"]), "lost personal runes")
             self.wait(lambda x, y: x == y and all(e.get("indexed", True) for e in x),
                       "same exits after Continue", "exitmap")
             self.wait(same_registry, "same mob registry after Continue", "mobhealth")
@@ -317,7 +320,12 @@ class Suite:
             command = f"exit {x} {y}"
             if self.args.first:
                 first = int(self.args.first == "client")
-                self.call(first, command)
+                walking = self.call(first, command)
+                if isinstance(walking, dict):
+                    while walking["state"] != "at exit":
+                        require(walking["active"], f"walk to {dest} stopped: {walking}")
+                        time.sleep(.2)
+                        walking = self.call(first, "bot status")
                 time.sleep(2.5)
                 ui = self.both("exitui")[first]
                 require(all(p["level"] == before[0]["level"] for p in self.both("probe")),

@@ -45,7 +45,8 @@ public sealed class LocalProfileTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(root, @"coremod\core\logs")));
         var options = Read(root);
         Assert.Equal(3, (int)options["curSlot"]!);
-        Assert.Equal(0, (int)options["musicVolume"]!);
+        foreach (var channel in new[] { "masterVolume", "musicVolume", "sfxVolume", "ambientVolume" })
+            Assert.Equal(0, (int)options[channel]!);
         Assert.Equal(0, (int)options["displayMode"]!);
         foreach (var layout in new[] { "keyboard_custom", "keyboard_normal" })
         {

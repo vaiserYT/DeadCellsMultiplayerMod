@@ -184,7 +184,9 @@ internal sealed class LocalProfile(string game, string mod, string profiles, Act
         options["curSlot"] = slot;
         options["captureMouse"] = false;
         options["isEditingCustomBindings"] = false;
-        if (seat == 1) options["musicVolume"] = 0;
+        if (seat == 1)
+            foreach (var channel in new[] { "masterVolume", "musicVolume", "sfxVolume", "ambientVolume" })
+                options[channel] = 0;
         foreach (var name in new[] { "keyboard_normal", "keyboard_custom" })
         {
             if (options[name] is not JsonObject keys) options[name] = keys = new JsonObject();

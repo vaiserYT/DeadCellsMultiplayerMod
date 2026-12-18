@@ -320,6 +320,13 @@ namespace DeadCellsMultiplayerMod
             try
             {
                 var net = _net;
+                if (_localFakeDead && net is { IsAlive: true, HasRemote: false } && me != null)
+                {
+                    // Do not stand up when the last peer briefly disconnects.
+                    CaptureAndFreezeLocalHeroPhysics(me);
+                    me.lockControlsS(.25);
+                    return;
+                }
                 if (_netRole == NetRole.None || net == null || !net.IsAlive || !net.HasRemote || me == null)
                 {
                     if (_localFakeDead || _remoteDowned.Count > 0 || _revival.Pending != 0 || _revival.Holding != 0)
@@ -405,7 +412,10 @@ namespace DeadCellsMultiplayerMod
                             revivedClient = clients[revivedIdx];
 
                         if (_remoteDowned.Remove(state.UserId))
+                        {
                             combatStateChanged = true;
+                            if (state.LevelId == GetCurrentLevelId()) PlayBodyFx(me, state.X, state.Y, true);
+                        }
                         _downedAnnouncements.Remove(state.UserId);
 
                         // Dispose the corpse first: its onDispose restores the visibility state it
@@ -430,6 +440,8 @@ namespace DeadCellsMultiplayerMod
                             UserId = state.UserId
                         };
                         _remoteDowned[state.UserId] = existing;
+                        if (state.HeadAnim != BodyChoiceMarker && state.LevelId == GetCurrentLevelId())
+                            PlayBodyFx(me, state.X, state.Y, false);
                         combatStateChanged = true;
                     }
 
@@ -523,11 +535,9 @@ namespace DeadCellsMultiplayerMod
                         req.ReviverId == localId || _remoteDowned.ContainsKey(req.ReviverId))
                         continue;
 
-                    // The cinematic can be delayed or unavailable. The pinned point sent
-                    // in PDOWN remains authoritative even without a rendered corpse.
                     if (!_hasLocalDownedAnchor || _localDownedLevelId != GetCurrentLevelId() ||
-                        (_localDeadCine != null && _localDeadCine.TryGetHomunculusPixelPosition(out var hx, out var hy) &&
-                         !HeadInReach(hx, hy, _localDownedX, _localDownedY)))
+                        _localDeadCine == null || !_localDeadCine.TryGetHomunculusPixelPosition(out var hx, out var hy) ||
+                        !RevivalCoordinator.HeadInReach(hx, hy, _localDownedX, _localDownedY))
                         continue;
 
                     if (!IsReviverPositionValidForLocalCorpse(net, req.ReviverId))
@@ -716,7 +726,6 @@ namespace DeadCellsMultiplayerMod
             {
                 AbortLocalDiveStateForFakeDeath(hero, "enter-fake-death");
                 ResetAllDownedGameOverState();
-                _localExitPenaltyApplied = false;
                 _localFakeDeadStartedTicks = Stopwatch.GetTimestamp();
                 _localDeadCineCreateAfterTicks = _localFakeDeadStartedTicks +
                     (long)(Stopwatch.Frequency * LocalDeadCineCreateDelaySeconds);
@@ -767,11 +776,12 @@ namespace DeadCellsMultiplayerMod
                 catch { }
 
                 try { hero._targetable = false; } catch { }
+                StoreDeath(hero);
                 if (MultiplayerModUI.LevelExit.LevelExitSync.TransitionInProgress)
                 {
                     // A lethal hit can land after the commit but before the map changes.
                     // Leave the native stairs/portal animation in control of movement.
-                    ApplyLocalDownedExitPenaltyIfNeededCore();
+                    _carryDeathThroughExit = true;
                     SendLocalDownedState(net, isDowned: true, force: true);
                     return;
                 }
@@ -782,8 +792,8 @@ namespace DeadCellsMultiplayerMod
                 SnapHeroToDownedPosition(hero, _localDownedX, _localDownedY, clampToGround: true);
                 // Do not construct DeadBase from inside Hero.kill/onDie/checkCursedWeaponHit. The
                 // next normal frame creates it after the engine finishes the lethal hit stack.
-
                 SendLocalDownedState(net, isDowned: true, force: true);
+                MultiplayerUI.PushSystemMessage(Localize("Return to your body for revival, or crawl to the exit."));
             }
             catch (Exception ex)
             {
@@ -831,6 +841,8 @@ namespace DeadCellsMultiplayerMod
                 return;
             }
 
+            if (_carryDeathThroughExit) _carryDeathThroughExit = false; // rejected exit
+            if (_locatePileOnArrival) LocateBodyPile(me);
             if (_localDeadCine == null &&
                 (_localDeadCineCreateAfterTicks == 0 || now >= _localDeadCineCreateAfterTicks))
             {
@@ -852,6 +864,7 @@ namespace DeadCellsMultiplayerMod
             }
 
             SnapHeroToDownedPosition(me, _localHeldX, _localHeldY, clampToGround: true);
+            if (_revival.NeedsBody && TickBodyChoice(net)) return;
             SendLocalDownedState(net, isDowned: true, force: false);
         }
 
@@ -872,14 +885,14 @@ namespace DeadCellsMultiplayerMod
             SnapHeroToDownedPosition(me, _postReviveLockX, _postReviveLockY);
         }
 
-        private static void SnapHeroToDownedPosition(Hero hero, double x, double y, bool clampToGround = true)
+        private static void SnapHeroToDownedPosition(Hero hero, double x, double y, bool clampToGround = false)
         {
             if (hero == null || !double.IsFinite(x) || !double.IsFinite(y))
                 return;
 
             // The target is already a validated history/teammate anchor. Avoid LevelMap ground
             // projection here because the native getGroundYr bridge is the startup-crash source.
-            try { hero.setPosPixel(x, y); } catch { }
+            try { hero.setPosPixel(x, clampToGround ? RevivalCoordinator.HeadSpawnY(y) : y); } catch { }
         }
 
         private void ReviveLocalPlayer(NetNode net, int reviverId)
@@ -890,7 +903,7 @@ namespace DeadCellsMultiplayerMod
             ResetAllDownedGameOverState();
             var hero = me;
             var downId = _revival.StandUp();
-            _localExitPenaltyApplied = false;
+            ClearBodyChoice();
             _localFakeDeadStartedTicks = 0;
             _localDeadCineCreateAfterTicks = 0;
             _nextDownedStateSendTicks = 0;
@@ -941,83 +954,10 @@ namespace DeadCellsMultiplayerMod
                 try { hero.fullHeal(); } catch { }
             }
 
+            ForgetDeath();
+            LobbySession.SaveCharacter(hero, force: true);
+            PlayBodyFx(hero, reviveX, reviveY, true);
             SendLocalDownedState(net, isDowned: false, force: true, downId, reviverId);
-        }
-
-        private void ApplyLocalDownedExitPenaltyIfNeededCore()
-        {
-            if (!_localFakeDead || _localExitPenaltyApplied || me == null)
-                return;
-
-            _localExitPenaltyApplied = true;
-            var hero = me;
-
-            try { hero.spdComboKills = 0; } catch { }
-            try { hero.perfectKillsCount = 0; } catch { }
-            try { hero.goldCombo = 0; } catch { }
-
-            try
-            {
-                var data = hero._level?.game?.data;
-                if (data != null)
-                {
-                    data.killCount = 0;
-                    data.corruptedHealingKillCount = 0;
-                }
-            }
-            catch
-            {
-            }
-
-            try
-            {
-                bool noStats = true;
-                hero.tryToSubstractMoney(int.MaxValue, Ref<bool>.From(ref noStats));
-            }
-            catch
-            {
-                try
-                {
-                    var data = hero._level?.game?.data;
-                    if (data != null)
-                        data.money = 0;
-                    hero.hudSetMoney(0);
-                }
-                catch
-                {
-                }
-            }
-
-            try
-            {
-                var inventory = hero.inventory;
-                if (inventory != null)
-                {
-                    inventory.removeAll("BrutalityUp".AsHaxeString());
-                    inventory.removeAll("SurvivalUp".AsHaxeString());
-                    inventory.removeAll("TacticUp".AsHaxeString());
-                }
-            }
-            catch
-            {
-            }
-
-            try { hero.computeTiers(); } catch { }
-
-            try
-            {
-                var data = hero._level?.game?.data;
-                if (data != null)
-                {
-                    data.money = 0;
-                    data.brutalityTier = hero.brutalityTier;
-                    data.survivalTier = hero.survivalTier;
-                    data.tacticTier = hero.tacticTier;
-                }
-            }
-            catch
-            {
-            }
         }
 
         /// <summary>
@@ -1084,6 +1024,10 @@ namespace DeadCellsMultiplayerMod
                 nearest = self?.FindNearestReviveTarget()?.UserId,
                 holding = self?._revival.Holding ?? 0,
                 pending = self?._revival.Pending ?? 0,
+                head = self?._localDeadCine?.Head is { } head ? new { head.cx, head.cy, head.xr, head.yr, head.attachedToHero,
+                    locked = head.controller?.manualLock, tracking = head._level?.viewport?.tracked?.HashlinkPointer == head.HashlinkPointer } : null,
+                bodyX = self?._localDownedX, bodyY = self?._localDownedY, selecting = ChoosingBody,
+                needsBody = self?._revival.NeedsBody, money = me?._level?.game?.data?.money,
                 phase = self?._revival.Phase,
                 downId = self?._revival.LocalDownId ?? 0
             };
@@ -1195,7 +1139,7 @@ namespace DeadCellsMultiplayerMod
                 if (distSq > ReviveUseDistancePx * ReviveUseDistancePx)
                     continue;
 
-                if (state.HasHeadPosition && !HeadInReach(state.HeadX, state.HeadY, state.X, state.Y))
+                if (!state.HasHeadPosition || state.HeadAnim == BodyChoiceMarker || !RevivalCoordinator.HeadInReach(state.HeadX, state.HeadY, state.X, state.Y))
                     continue;
 
                 if (distSq < bestDistSq)
@@ -1213,13 +1157,6 @@ namespace DeadCellsMultiplayerMod
             _testHoldTarget = 0;
             _testHoldDeadline = 0;
             _revival.CancelHold();
-        }
-
-        private static bool HeadInReach(double hx, double hy, double x, double y)
-        {
-            var dx = hx - x;
-            var dy = hy - y;
-            return dx * dx + dy * dy <= ReviveHomunculusBodyMaxDistancePx * ReviveHomunculusBodyMaxDistancePx;
         }
 
         private Heal? _reservedFlask;
@@ -1312,7 +1249,13 @@ namespace DeadCellsMultiplayerMod
             {
                 headX = hx;
                 headY = hy;
-                _localDeadCine.TryGetHomunculusAnim(out headAnim);
+                if (!_revival.NeedsBody) _localDeadCine.TryGetHomunculusAnim(out headAnim);
+            }
+            if (isDowned && _revival.NeedsBody)
+            {
+                headX ??= _localDownedX;
+                headY ??= _localDownedY;
+                headAnim = BodyChoiceMarker;
             }
 
             var now = Stopwatch.GetTimestamp();
@@ -1373,7 +1316,7 @@ namespace DeadCellsMultiplayerMod
             var downId = _revival.StandUp();
             _localDeathConversionInProgress = false;
             _fakeDeathFlowInProgress = false;
-            _localExitPenaltyApplied = false;
+            ClearBodyChoice();
             _localFakeDeadStartedTicks = 0;
             _localDeadCineCreateAfterTicks = 0;
             StopLocalDeadCine();
@@ -1581,6 +1524,7 @@ namespace DeadCellsMultiplayerMod
                 // Broadcast the revived (not-downed) state on restart so the peer clears its stale
                 // remote-downed tracking; otherwise the host keeps pinning this player as a corpse
                 // and gates interactions (e.g. exit doors) as if still downed.
+                instance.ForgetDeath();
                 instance.ResetFakeDeathState(unlockLocalHero: true, sendNetworkUpState: true);
             }
             catch

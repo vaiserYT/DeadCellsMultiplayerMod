@@ -71,8 +71,8 @@ class World:
                                dict(id="BaseFlame", parts=0, attached=True, active=92,
                                     effects=4, additive=True, eye="fxSmallStar")])
         elif cmd == "progress":
-            advanced = i == 0 or me["inRun"]
-            return dict(head="BaseFlame" if i else "BobbyFlame", live=me["inRun"], foreign=me.get("foreign", False),
+            advanced = i == 0 or (me["inRun"] and not me.get("foreign"))
+            return dict(slot=i, forge=[500,3000,10000] if advanced else [17,0,0], head="BaseFlame" if i else "BobbyFlame", live=me["inRun"], foreign=me.get("foreign", False),
                         runs=100 if advanced else 1, completed=5 if advanced else 0,
                         bossCells=2, skins=3, permanent=(["BossRune1"] if advanced else []) + me["runes"],
                         unlocked=["TestItem"] if advanced else [], unlockedCount=int(advanced))
@@ -147,7 +147,7 @@ class RunnerTests(unittest.TestCase):
                 self.assertFalse(paired(a, b | {key: bad}))
         self.assertFalse(paired(a | {"foreign": True}, b))
 
-    def test_continue_loads_host_progress_then_transitions(self):
+    def test_continue_keeps_personal_progress_then_transitions(self):
         for p in self.world.players:
             p.update(title=True, inRun=False, connected=False, role="None")
         self.suite.run("continue")
@@ -190,6 +190,18 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(Failure, "disposable profiles"):
             self.suite.run("runes")
 
+    def test_continue_rejects_cloned_forge(self):
+        def reply(i, cmd):
+            result = self.world.execute(i, cmd)
+            if i == 1 and cmd == "progress" and result["live"]:
+                result["forge"] = self.world.execute(0, cmd)["forge"]
+            return result
+        for i, p in enumerate(self.world.players):
+            p.update(title=True, inRun=False, connected=False, role="None")
+            self.suite.peers[i].request = lambda cmd, timeout, i=i: reply(i, cmd)
+        with self.assertRaisesRegex(Failure, "wrong personal forge"):
+            self.suite.run("continue")
+
     def test_continue_rejects_changed_progress_even_if_both_match(self):
         def reply(i, cmd):
             result = self.world.execute(i, cmd)
@@ -199,7 +211,7 @@ class RunnerTests(unittest.TestCase):
         for i, p in enumerate(self.world.players):
             p.update(title=True, inRun=False, connected=False, role="None")
             self.suite.peers[i].request = lambda cmd, timeout, i=i: reply(i, cmd)
-        with self.assertRaisesRegex(Failure, "wrong resumed unlocked"):
+        with self.assertRaisesRegex(Failure, "wrong personal unlocks"):
             self.suite.run("continue")
 
     def test_registry_rejects_incomplete_or_divergent_replicas(self):

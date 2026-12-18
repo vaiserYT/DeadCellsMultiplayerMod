@@ -7,7 +7,7 @@ using Window = dc.hxd.Window;
 namespace DeadCellsMultiplayerMod.LocalCoop;
 
 // Both the in-game host and the standalone launcher use the same seat and input path.
-internal sealed class LocalSeat
+internal sealed partial class LocalSeat
 {
     internal static LocalSeat? Current { get; private set; }
     private readonly SharedWindow? _shared;
@@ -17,6 +17,8 @@ internal sealed class LocalSeat
     internal readonly Device Device;
     internal readonly int Port;
     private readonly bool _dual;
+    private readonly LocalBindings _bindings = LocalBindings.Load();
+    private ReadOnlySpan<int> PhysicalKeys => Device == Device.KeyboardLeft ? LocalControls.Left : _bindings.Keys;
     private nint _window;
     private uint _held, _taps;
     private int _pressCount;
@@ -46,7 +48,7 @@ internal sealed class LocalSeat
         Device = device;
         Port = port;
         _dual = Environment.GetEnvironmentVariable("DCMM_LOCAL_LAYOUT") == "monitors";
-        _page = MemoryMappedFile.CreateOrOpen("Local\\DCMM-" + pair.ToString("N"), 32);
+        _page = MemoryMappedFile.CreateOrOpen("Local\\DCMM-" + pair.ToString("N"), SharedWindow.PageSize);
         _view = _page.CreateViewAccessor();
         _view.Write(4 * seat, Environment.ProcessId);
         if (menuHost || Environment.GetEnvironmentVariable("DCMM_LOCAL_LAYOUT") == "single")
@@ -86,7 +88,7 @@ internal sealed class LocalSeat
             // A short physical tap can start and end between two GetAsyncKeyState polls.
             if (!player._dispatch && e.kind.Index == EventKind.Indexes.EKeyDown &&
                 player.Device is Device.KeyboardLeft or Device.KeyboardRight)
-                player._taps |= LocalControls.Keyboard(player.Device, key => key == e.keyCode);
+                player._taps |= LocalControls.Keyboard(player.Device, player.PhysicalKeys, key => key == e.keyCode);
             if (!player._dispatch && e.kind.Index is EventKind.Indexes.EKeyDown or EventKind.Indexes.EKeyUp
                 or EventKind.Indexes.ETextInput or EventKind.Indexes.EFocusLost) return;
             orig(self, e);
@@ -155,6 +157,11 @@ internal sealed class LocalSeat
             }
             if (_shared != null && now >= _nextLayout)
             {
+                if (Seat == 0 && _shared.Owner != 0)
+                {
+                    const int vkF8 = 0x77, vkF9 = 0x78;
+                    _shared.HandleShortcuts(_shared.Focused, GetAsyncKeyState(vkF8), GetAsyncKeyState(vkF9));
+                }
                 if (_shared.TryLayout(_window, Seat, now, out var area))
                     (_x, _y, _width, _height) = area;
             }
@@ -178,20 +185,22 @@ internal sealed class LocalSeat
                     // A buffered tap lasts one sample only. Repeats and the low bit of
                     // GetAsyncKeyState must never extend a released physical key.
                     uint down = 0;
-                    var bindings = Device == Device.KeyboardLeft ? LocalControls.Left : LocalControls.Right;
+                    var bindings = PhysicalKeys;
                     for (int i = 0; i < bindings.Length; i++)
                     {
                         int key = bindings[i];
                         int state = GetAsyncKeyState(key);
-                        if (Device == Device.KeyboardRight && key is >= 96 and <= 105)
+                        if (Device == Device.KeyboardRight && LocalControls.HasNumberAlias(bindings, i))
                             state |= (int)GetAsyncKeyState(key - 48);
                         if (state < 0) down |= 1u << i;
                         if ((state & 1) != 0) _taps |= 1u << i;
                     }
                     mask = LocalControls.KeyboardFrame(down, _taps, _held, wasFocused);
                 }
-                else if (XInputGetState(Device == Device.Pad1 ? 0u : 1u, out var pad) == 0)
+                else if (_bindings.AdapterMode == 0 && XInputGetState(Device == Device.Pad1 ? 0u : 1u, out var pad) == 0)
                     mask = LocalControls.Pad(pad.Buttons, pad.LT, pad.RT, pad.LX, pad.LY, pad.RX, pad.RY);
+                else
+                    mask = LegacyPad.Read(Device == Device.Pad1 ? 0 : 1, _bindings.SquareFirst);
             }
             _taps = 0;
             var changes = mask ^ _held;
@@ -220,18 +229,14 @@ internal sealed class LocalSeat
 
     private void SetLayout()
     {
-        var separate = _dual && SDL_GetNumVideoDisplays() >= 2;
-        if (SDL_GetDisplayUsableBounds(separate ? Seat : 0, out var bounds) != 0)
-            throw new InvalidOperationException("Cannot get SDL display bounds");
-        var width = bounds.W / (separate ? 1 : 2);
-        var x = bounds.X + (separate ? 0 : width * Seat);
-        SDL_SetWindowFullscreen(_window, 0);
-        SDL_SetWindowBordered(_window, 0);
-        SDL_SetWindowSize(_window, width, bounds.H);
-        SDL_SetWindowPosition(_window, x, bounds.Y);
-        SDL_GetWindowPosition(_window, out _x, out _y);
-        SDL_GetWindowSize(_window, out _width, out _height);
-        Log.Information("[LocalCoop] P{Seat} window {X},{Y} {Width}x{Height}", Seat+1,_x,_y,_width,_height);
+        var sdl = SdlWindow.Resolve(_window);
+        var bounds = sdl.ScreenArea(Seat, _dual);
+        if (sdl.ReadMode().Fullscreen != 0) sdl.SetFullscreen(0);
+        sdl.SetBordered(false);
+        if (!SetWindowPos(sdl.Hwnd, 0, bounds.X, bounds.Y, bounds.W, bounds.H, 0x0034))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        (_x, _y, _width, _height) = (bounds.X, bounds.Y, bounds.W, bounds.H);
+        Log.Information("[LocalCoop] P{Seat} SDL{Major} window {X},{Y} {Width}x{Height}", Seat+1,sdl.Major,_x,_y,_width,_height);
     }
 
     internal object Probe() => new { Seat, shared = _shared?.Attached == true, owner = _shared?.Owner.ToInt64(), device = Device.ToString(), _pressCount, _focused, _fault, _held, _x, _y, _width, _height,
@@ -241,7 +246,7 @@ internal sealed class LocalSeat
     {
         // Synthetic device input passes through the same binding tables as hardware.
         uint mask = Device is Device.KeyboardLeft or Device.KeyboardRight
-            ? LocalControls.Keyboard(Device, key => key == code)
+            ? LocalControls.Keyboard(Device, PhysicalKeys, key => key == code)
             : LocalControls.Pad((ushort)code, 0, 0, 0, 0, 0, 0);
         TestHold(mask, ms);
     }
@@ -261,19 +266,9 @@ internal sealed class LocalSeat
         public byte LT, RT;
         public short LX, LY, RX, RY;
     }
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Rect { public int X, Y, W, H; }
-
     [DllImport("user32")] private static extern short GetAsyncKeyState(int key);
+    [DllImport("user32", SetLastError = true)] private static extern bool SetWindowPos(nint window, nint after, int x, int y, int w, int h, int flags);
     [DllImport("user32")] private static extern nint GetForegroundWindow();
     [DllImport("user32")] private static extern uint GetWindowThreadProcessId(nint hwnd, out int pid);
     [DllImport("xinput1_4")] private static extern uint XInputGetState(uint index, out PadState state);
-    [DllImport("SDL2", CallingConvention=CallingConvention.Cdecl)] private static extern int SDL_GetNumVideoDisplays();
-    [DllImport("SDL2", CallingConvention=CallingConvention.Cdecl)] private static extern int SDL_GetDisplayUsableBounds(int index, out Rect rect);
-    [DllImport("SDL2", CallingConvention=CallingConvention.Cdecl)] private static extern int SDL_SetWindowFullscreen(nint w, uint flags);
-    [DllImport("SDL2", CallingConvention=CallingConvention.Cdecl)] private static extern void SDL_SetWindowBordered(nint w, int enabled);
-    [DllImport("SDL2", CallingConvention=CallingConvention.Cdecl)] private static extern void SDL_SetWindowPosition(nint w, int x, int y);
-    [DllImport("SDL2", CallingConvention=CallingConvention.Cdecl)] private static extern void SDL_SetWindowSize(nint w, int width, int height);
-    [DllImport("SDL2", CallingConvention=CallingConvention.Cdecl)] private static extern void SDL_GetWindowPosition(nint w, out int x, out int y);
-    [DllImport("SDL2", CallingConvention=CallingConvention.Cdecl)] private static extern void SDL_GetWindowSize(nint w, out int width, out int height);
 }

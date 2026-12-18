@@ -1197,7 +1197,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (!MultiplayerSettingsStorage.EnableMobsSync)
                 return false;
 
-            if (mob == null)
+            if (mob == null || ModEntry.IsSkillActor(mob))
                 return false;
 
             try

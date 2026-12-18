@@ -28,6 +28,22 @@ namespace DeadCellsMultiplayerMod.Tools;
 /// </remarks>
 internal static class TestHarness
 {
+#if DCMM_BETA
+    private static readonly Queue<string> AudioEvents = new();
+    internal static void ObserveAudio(dc.level.LevelAudio audio)
+    {
+        try
+        {
+            int limit = 64;
+            for (var e = audio.newEvents; e != null && limit-- > 0; e = e.next)
+            {
+                if (AudioEvents.Count >= 64) AudioEvents.Dequeue();
+                AudioEvents.Enqueue($"{e.snd?.entry?.get_path()} {e.target?.GetType().Name} {e.volume}");
+            }
+        }
+        catch { }
+    }
+#endif
     internal static readonly bool Enabled =
         string.Equals(Environment.GetEnvironmentVariable("DCCM_TEST_HARNESS"), "1", StringComparison.Ordinal);
 
@@ -38,7 +54,7 @@ internal static class TestHarness
     private static int _testKey;
     private static long _releaseKeyAt;
 
-    private static void DispatchGameKey(int key, bool down)
+    internal static void DispatchGameKey(int key, bool down)
     {
         double x = 0, y = 0;
         dc.hxd.EventKind kind = down ? new dc.hxd.EventKind.EKeyDown() : new dc.hxd.EventKind.EKeyUp();
@@ -51,6 +67,9 @@ internal static class TestHarness
             return;
 
         var now = Environment.TickCount64;
+#if DCMM_BETA
+        TestPlayer.Tick(now);
+#endif
         if (now < s_nextPollTickMs)
             return;
         s_nextPollTickMs = now + 100;
@@ -150,6 +169,16 @@ internal static class TestHarness
 
     private static object ExecuteGameCommand(string command)
     {
+#if DCMM_BETA
+        if (command.StartsWith("exit ", StringComparison.Ordinal)) command = "bot " + command;
+        if (command.StartsWith("bot ", StringComparison.Ordinal) || command.StartsWith("equipskill ", StringComparison.Ordinal)
+            || command is "skillprobe" or "skilllist")
+        {
+            if (!Enabled || !int.TryParse(Environment.GetEnvironmentVariable("DCCM_SAVE_SLOT"), out _))
+                return "ERR isolated test slot required";
+            return TestPlayer.Command(command.Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        }
+#endif
         switch (command)
         {
             case "probe":
@@ -202,6 +231,85 @@ internal static class TestHarness
                 return ModEntry.Instance?.ArrowProbe() ?? "ERR no mod";
             case "weaponprobe":
                 return new { slots = ReadSlots(), frames = SpriteFrames.ToArray() };
+#if DCMM_BETA
+            case "audioprobe":
+            {
+                var events = AudioEvents.ToArray();
+                AudioEvents.Clear();
+                var options = dc.Main.Class.ME.options;
+                return new { events, options.masterVolume, options.sfxVolume, options.musicVolume, options.ambientVolume };
+            }
+            case "testdrop":
+            case "testmotion":
+            case "characterprobe":
+            case "testkeydoor":
+            case "testkey":
+            case "testgold":
+            case "testforge":
+            case "testcharacter":
+            case "testsave":
+            {
+                if (!Enabled || BuildInfo.Channel != "beta" ||
+                    !int.TryParse(Environment.GetEnvironmentVariable("DCCM_SAVE_SLOT"), out _) ||
+                    ModEntry.me is not { } player || player._level?.game is not { } game)
+                    return "ERR requires a pinned test run";
+                if (command == "testmotion") return LobbySession.NetRef?.DescribeRemoteMotion() ?? "offline";
+                if (command == "testdrop")
+                {
+                    var gear = player.inventory.getEquippedWeaponOn(1) ?? player.inventory.getActiveOn(0);
+                    if (gear == null) return "ERR equip secondary weapon or skill first";
+                    var dropped = player.dropAndUpdateItem(gear);
+                    bool hud = true, init = false, transform = false, armory = false;
+                    player.onEquipedItemsChange(ref hud, ref init, ref transform);
+                    new ItemDrop(player._level, player.cx, player.cy, dropped, false, ref armory).init();
+                    return new { id = dropped.getItemKind().ToString(), player.cx, player.cy };
+                }
+                if (command == "testsave")
+                    return dc.Main.Class.ME.writeSave();
+                if (command == "testkeydoor")
+                {
+                    var door = new dc.en.inter.door.LockedDoor(player._level, player.cx + 5, player.cy, null, null);
+                    door.init();
+                    return new { door.cx, door.cy };
+                }
+                if (command == "testkey")
+                {
+                    var key = dc.tool.InventItem.Class.fromItem.Invoke("GenericKey".AsHaxeString(), null);
+                    player.inventory.add(key);
+                    return player.inventory.countItemKind("GenericKey".AsHaxeString());
+                }
+                if (command == "testgold") game.data.money = 50000;
+                if (command == "testforge") game.user.itemMeta.forgeInvestedCells.set(1, 17);
+                var flask = LobbySession.Flask(player);
+                if (command == "testcharacter")
+                {
+                    TestWeapons.AddTestSkill(player);
+                    player.life = System.Math.Min(37, player.maxLife);
+                    player.cells = 17;
+                    game.data.money = 543;
+                    flask.healings = 1;
+                }
+                var perks = player.inventory.getAllPerks();
+                var runtime = player.weaponsManager.mainWeapons;
+                return new {
+                    player.life, player.maxLife, player.cells, flask.healings, game.data.money,
+                    perks = Enumerable.Range(0, perks.length).Select(i =>
+                        ((dc.tool.InventItem)perks.getDyn(i)).getItemKind().ToString()).ToArray(),
+                    keys = player.inventory.countItemKind("GenericKey".AsHaxeString()),
+                    player.brutalityTier, player.tacticTier, player.survivalTier,
+                    skills = Enumerable.Range(0, 2).Select(i =>
+                        player.inventory.getActiveOn(i)?.getItemKind()?.ToString() ?? "-").ToArray(),
+                    active = player.inventory.getActiveOn(0)?.kind is dc.tool.InventItemKind.Active skill
+                        ? skill.Param0.ToString() : "-",
+                    inventory = Enumerable.Range(0, 2).Select(i =>
+                        player.inventory.getEquippedWeaponOn(i)?.kind is dc.tool.InventItemKind.Weapon w
+                            ? w.Param0.ToString() : "-").ToArray(),
+                    equipped = Enumerable.Range(0, 2).Select(i => i < runtime.length &&
+                        runtime.getDyn(i) is dc.tool.Weapon weapon &&
+                        weapon.item?.HashlinkPointer == player.inventory.getEquippedWeaponOn(i)?.HashlinkPointer).ToArray()
+                };
+            }
+#endif
             case "runeprobe":
                 return RuneProbe();
             case "testquit":
@@ -383,7 +491,8 @@ internal static class TestHarness
             if (head == null || ghost == null)
                 continue;
             peers.Add(new {
-                player = ModEntry.clientIds[i], requested = ghost.RemoteHeadSkinId,
+                player = ModEntry.clientIds[i], requested = ghost.RemoteHeadSkinId, body = ghost.RemoteSkinId,
+                x = ghost.spr?.x, y = ghost.spr?.y,
                 applied = head.forcedCustomHead?.item?.ToString(),
                 effects = head.forcedCustomHead?.particleEffects?.length,
                 group = ghost.spr?.groupName?.ToString(), frame = ghost.spr?.frame,
@@ -403,6 +512,9 @@ internal static class TestHarness
             });
         }
         return new { local = Main.Class.ME?.user?.heroHeadSkin?.ToString(),
+                     body = Main.Class.ME?.user?.heroSkin?.ToString(),
+                     appliedBody = ModEntry.me?.getSkinInfo()?.item?.ToString(),
+                     x = ModEntry.me?.spr?.x, y = ModEntry.me?.spr?.y,
                      localActive = ModEntry.me?.heroHead?.pool?.nalloc,
                      localHead = ModEntry.me?.heroHead?.customHeadSpr?.groupName?.ToString(),
                      localFrame = ModEntry.me?.heroHead?.customHeadSpr?.frame, peers };
@@ -448,6 +560,7 @@ internal static class TestHarness
                     if (info.index == slot)
                     {
                         user = info.user;
+                        if (user != null) LobbySession.ApplySlotProgress(user);
                         break;
                     }
                 }
@@ -471,9 +584,12 @@ internal static class TestHarness
         return new {
             live = live != null, slot = LobbySession.ResolveSaveSlotNumber(null),
             foreign = LobbySession.IsForeignWorldUser(user),
+            body = user.heroSkin?.ToString() ?? "PrisonerDefault",
+            effectiveCells = user.br_numActivated(), ownedCells = user.br_numGot(),
             head = user.heroHeadSkin?.ToString() ?? "BaseFlame",
             runs = user.userStats?.runs, completed = user.userStats?.runsCompleted,
             bossCells = user.bossRuneActivated, permanent, unlocked,
+            forge = Enumerable.Range(1, 3).Select(i => meta.f_getInvestedCells(i)).ToArray(),
             unlockedCount = meta.countUnlockedItems(), skins = user.countUnlockedSkin()
         };
     }
@@ -543,6 +659,8 @@ internal static class TestHarness
                 if (ModEntry.clients[i]?.spr is { } spr)
                 {
                     row += $" {ModEntry.clientIds[i]}={spr.groupName}:{spr.frame}";
+                    if (ModEntry.clients[i].Actions.SceneOffset is var dx && dx != 0)
+                        row += $" spacing{ModEntry.clientIds[i]}={dx:0.#}";
                     if (ModEntry.clientHeads[i] is { } head)
                         row += $" head{ModEntry.clientIds[i]}={head.AnchorGroup}:{head.AnchorFrame}";
                 }
@@ -933,14 +1051,13 @@ internal static class TestHarness
 
             case "exit":
             {
-                // What pressing interact at a level exit does: stand there, then activate it.
-                if (hero == null) { output.AppendLine("ERR no hero"); break; }
-                var exit = FindAt<Exit>(level, parts);
-                if (exit == null) { output.AppendLine("ERR no exit there"); break; }
-                hero.cancelVelocities();
-                hero.setPosCase(exit.cx, exit.cy, 0.5, 1.0);
-                exit.onActivate(hero, false);
-                output.AppendLine($"OK exit {exit.cx}:{exit.cy} activated");
+#if DCMM_BETA
+                output.AppendLine(parts.Length == 3
+                    ? JsonSerializer.Serialize(ExecuteGameCommand($"bot exit {parts[1]} {parts[2]}"))
+                    : "ERR exit <x> <y>");
+#else
+                output.AppendLine("ERR use a beta harness to walk to an exit");
+#endif
                 break;
             }
 

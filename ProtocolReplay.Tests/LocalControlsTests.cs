@@ -1,5 +1,7 @@
 using DeadCellsMultiplayerMod.LocalCoop;
 using DeadCellsMultiplayerMod.Mobs.MobsSynchronization;
+using System.Runtime.InteropServices;
+using SDL = SDL3.SDL;
 using Xunit;
 
 namespace DeadCellsMultiplayerMod.ProtocolReplay.Tests;
@@ -16,9 +18,180 @@ public sealed class LocalControlsTests
     }
 
     [Fact]
+    public void TwoDisplaysKeepSwapAcrossModesAndHandleNegativeOrigins()
+    {
+        var mode = SplitLayout.Monitors;
+        mode = SharedWindow.NextLayout(mode, SplitLayout.Swapped, true);
+        Assert.Equal(SplitLayout.Monitors | SplitLayout.Swapped, mode);
+        mode = SharedWindow.NextLayout(mode, SplitLayout.Stacked, true);
+        Assert.Equal(SplitLayout.Swapped, mode);
+        mode = SharedWindow.NextLayout(mode, SplitLayout.Stacked, true);
+        Assert.Equal(SplitLayout.Stacked | SplitLayout.Swapped, mode);
+        Assert.Equal(SplitLayout.Monitors | SplitLayout.Swapped, SharedWindow.NextLayout(mode, SplitLayout.Stacked, true));
+        Assert.Equal(SplitLayout.Swapped, SharedWindow.NextLayout(mode, SplitLayout.Stacked, false));
+        Assert.Equal((1280, 240, 1920, 1080), SharedWindow.RelativeDisplay((0,0,1920,1080),(-1280,-240)));
+        Assert.Equal((0, 0, 1280, 960), SharedWindow.RelativeDisplay((-1280,-240,0,720),(-1280,-240)));
+        Assert.Equal((0, 1200, 1920, 1080), SharedWindow.RelativeDisplay((0,0,1920,1080),(0,-1200)));
+    }
+
+    [Fact]
+    public void PlayerTwoCanRebindLettersWithoutStealingPlayerOneOrDuplicatingAliases()
+    {
+        var settings = new LocalBindings();
+        Assert.All(settings.Keys, k => Assert.True(LocalBindings.Allowed(k)));
+        uint Press(int key) => LocalControls.Keyboard(Device.KeyboardRight, settings.Keys, k => k == key);
+        settings.Assign(6, 'U');
+        Assert.Equal(64u, Press('U'));
+        Assert.Equal(0u, Press('1'));
+        Assert.Equal(0u, Press(97));
+        settings.Assign(7, 'U');
+        Assert.Equal(128u, Press('U'));
+        Assert.Equal(64u, Press(98));
+        settings.Assign(7, '0');
+        Assert.Equal(128u, Press('0'));
+        Assert.Equal(16u, Press(96));
+        Assert.Equal(settings.Keys.Length, settings.Keys.Distinct().Count());
+        foreach (int reserved in new[] { 119,120,121,27,65,74,113 })
+            Assert.Throws<ArgumentOutOfRangeException>(() => settings.Assign(6, reserved));
+    }
+
+    [Theory]
+    [InlineData(false, 8, 1, 4, 2)]
+    [InlineData(true, 1, 8, 2, 4)]
+    public void LegacyPadAttacksAreSeparateFromJumpAndRoll(bool squareFirst, int square, int triangle, int cross, int circle)
+    {
+        uint Press(int mask) => LegacyPad.Translate((uint)mask, 32768, 32768, 65535, squareFirst);
+        Assert.Equal(1u << 6, Press(square));
+        Assert.Equal(1u << 7, Press(triangle));
+        Assert.Equal(1u << 4, Press(cross));
+        Assert.Equal(1u << 5, Press(circle));
+        Assert.Equal(0u, Press(0));
+        Assert.Equal(6u, LegacyPad.Translate(0, 32768, 32768, 4500, squareFirst));
+    }
+
+    [Fact]
+    public void HostOnlyPlaysRecentNearbyActionSounds()
+    {
+        var sound = new LocalAudioQueue.Cue(1000, 10, 2, .7, 1.1, "PrisonStart", "sfx/weapon/bow_shot1.wav");
+        double Gain(int x, int y, long time = 1020, string level = "PrisonStart") =>
+            LocalAudioQueue.Gain(sound, time, level, x, y);
+        Assert.Equal(1, Gain(11, 3));
+        Assert.Equal(.5, Gain(23, 2));
+        Assert.Equal(0, Gain(28, 2));
+        Assert.Equal(0, Gain(10, 30));
+        Assert.Equal(0, Gain(10, 2, 1500));
+        Assert.Equal(0, Gain(10, 2, level: "T_PrisonStart"));
+        Assert.False(LocalAudioQueue.Allowed("sfx/enm/attack.wav"));
+        Assert.False(LocalAudioQueue.Allowed("sfx/hero/../music.wav"));
+        using var page = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(null, SharedWindow.PageSize);
+        using var sender = page.CreateViewAccessor();
+        using var receiver = page.CreateViewAccessor();
+        var guest = new LocalAudioQueue(sender);
+        var host = new LocalAudioQueue(receiver);
+        for (int i = 0; i < 96; i++)
+        {
+            guest.Push(sound);
+            Assert.True(host.Pop(out var received));
+            Assert.Equal(sound, received);
+            Assert.False(host.Pop(out _));
+        }
+    }
+
+    private const uint Video = 0x20, Hidden = 8;
+    [DllImport("SDL2.dll")] private static extern int SDL_InitSubSystem(uint flags);
+    [DllImport("SDL2.dll")] private static extern void SDL_QuitSubSystem(uint flags);
+    [DllImport("SDL2.dll")] private static extern nint SDL_CreateWindow(string title, int x, int y, int width, int height, uint flags);
+    [DllImport("SDL2.dll")] private static extern void SDL_DestroyWindow(nint window);
+    [DllImport("SDL2.dll")] private static extern uint SDL_GetWindowFlags(nint window);
+
+    [Theory]
+    [InlineData(2, 2)]
+    [InlineData(3, 3)]
+    [InlineData(3, 2)]
+    [InlineData(2, 3)]
+    public void GuestAttachesTheCorrectSdlWindow(int hostApi, int guestApi)
+    {
+        // Use a hidden stand-in for the host frame so this exercises the native
+        // attachment path without starting the game or taking desktop focus.
+        using var page = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(null, SharedWindow.PageSize);
+        using var view = page.CreateViewAccessor();
+        bool use2 = hostApi == 2 || guestApi == 2, use3 = hostApi == 3 || guestApi == 3;
+        static nint Create(int api, string title) => api == 3
+            ? SDL.CreateWindow(title, 640, 480, SDL.WindowFlags.Hidden)
+            : SDL_CreateWindow(title, 0, 0, 640, 480, Hidden);
+        static void Destroy(int api, nint handle)
+        {
+            if (handle == 0) return;
+            if (api == 3) SDL.DestroyWindow(handle);
+            else SDL_DestroyWindow(handle);
+        }
+        static bool IsBorderless(int api, nint handle) => api == 3
+            ? SDL.GetWindowFlags(handle).HasFlag(SDL.WindowFlags.Borderless)
+            : (SDL_GetWindowFlags(handle) & 16) != 0;
+        nint owner = 0, guest = 0;
+        bool registered = false, video2 = false, video3 = false;
+        try
+        {
+            // The game uses two processes. Our single-process test must give
+            // SDL3 its own Win32 class to avoid SDL2's default "SDL_app".
+            if (use2 && use3) Assert.True(registered = SDL.RegisterApp("DCMMTestSDL3", 0, 0), SDL.GetError());
+            if (use3) Assert.True(video3 = SDL.InitSubSystem(SDL.InitFlags.Video), SDL.GetError());
+            if (use2) Assert.True(video2 = SDL_InitSubSystem(Video) == 0);
+            owner = Create(hostApi, "Host");
+            guest = Create(guestApi, "Guest");
+            Assert.NotEqual(0, owner);
+            Assert.NotEqual(0, guest);
+            var hostWindow = SdlWindow.Resolve(owner);
+            var guestWindow = SdlWindow.Resolve(guest);
+            if (hostApi == 3) Assert.Equal(3, hostWindow.Major);
+            if (guestApi == 3) Assert.Equal(3, guestWindow.Major);
+            var hwnd = hostWindow.Hwnd;
+            Assert.NotEqual(0, hwnd);
+            Assert.NotEqual(hwnd, guestWindow.Hwnd);
+            var left = hostWindow.ScreenArea(0, false);
+            var second = guestWindow.ScreenArea(1, false);
+            Assert.Equal(left.X + left.W, second.X);
+            Assert.True(left.W > 0 && second.H > 0);
+            Assert.True(guestWindow.ScreenArea(1, true).W > 0);
+            Assert.True(guestWindow.ReadMode().Bordered);
+            guestWindow.SetFullscreen(0);
+            view.Write(0, Environment.ProcessId);
+            view.Write(16, (long)hwnd);
+            var frame = new SharedWindow(view);
+            Assert.True(frame.TryLayout(guest, 1, 1000, out var right));
+            Assert.True(frame.Attached);
+            Assert.Equal(hwnd, frame.Owner);
+            Assert.True(right.Item1 > 0 && right.Item3 > 0 && right.Item4 > 0);
+            Assert.True(IsBorderless(guestApi, guest));
+            Assert.False(IsBorderless(hostApi, owner));
+            using var hostView = page.CreateViewAccessor();
+            var hostFrame = new SharedWindow(hostView);
+            hostFrame.HandleShortcuts(true, 0, 0);
+            hostFrame.HandleShortcuts(true, -1, 0);
+            Assert.True(frame.TryLayout(guest, 1, 1001, out var bottom));
+            Assert.True(bottom.Item1 >= 0);
+            Assert.Equal(right.Item4, bottom.Item2 + bottom.Item4);
+            Assert.True(bottom.Item2 > 0 && bottom.Item3 > right.Item3);
+            hostFrame.HandleShortcuts(true, -1, -1);
+            Assert.True(frame.TryLayout(guest, 1, 1002, out var top));
+            Assert.Equal((bottom.Item1, 0, bottom.Item3, bottom.Item2), top);
+            Assert.True(frame.Attached);
+            frame.Restore(1);
+        }
+        finally
+        {
+            Destroy(guestApi, guest);
+            Destroy(hostApi, owner);
+            if (video2) SDL_QuitSubSystem(Video);
+            if (video3) SDL.QuitSubSystem(SDL.InitFlags.Video);
+            if (registered) SDL.UnregisterApp();
+        }
+    }
+
+    [Fact]
     public void HostWaitsForGuestRendererBeforeSplitting()
     {
-        using var page = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(null, 32);
+        using var page = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(null, SharedWindow.PageSize);
         using var view = page.CreateViewAccessor();
         var frame = new SharedWindow(view);
         view.Write(4, Environment.ProcessId);
@@ -31,6 +204,52 @@ public sealed class LocalControlsTests
         }
         Assert.False(frame.TryLayout(0, 1, 200000, out _));
         Assert.Equal(1, view.ReadInt32(SharedWindow.GuestWindowReady));
+    }
+
+    [Theory]
+    [InlineData(1920, 1009)]
+    [InlineData(1365, 768)]
+    [InlineData(2, 2)]
+    public void StackedAndSwappedScreensCoverTheWholeFrame(int width, int height)
+    {
+        var top = SharedWindow.Area(0, width, height, SplitLayout.Stacked);
+        var bottom = SharedWindow.Area(1, width, height, SplitLayout.Stacked);
+        Assert.Equal((0, 0, width, height / 2), top);
+        Assert.Equal((0, top.H, width, height - top.H), bottom);
+        foreach (var layout in new[] { SplitLayout.SideBySide, SplitLayout.Stacked })
+            for (int seat = 0; seat < 2; seat++)
+                Assert.Equal(SharedWindow.Area(seat, width, height, layout),
+                    SharedWindow.Area(1 - seat, width, height, layout | SplitLayout.Swapped));
+    }
+
+    [Fact]
+    public void StackedViewsStayCenteredAtTheSameWidthWithOddHeights()
+    {
+        Assert.Equal((557, 0, 806, 504), SharedWindow.RenderArea(0, 1920, 1009, SplitLayout.Stacked));
+        Assert.Equal((557, 504, 806, 505), SharedWindow.RenderArea(1, 1920, 1009, SplitLayout.Stacked));
+        Assert.Equal((0, 960, 800, 960), SharedWindow.RenderArea(0, 800, 1920, SplitLayout.Stacked | SplitLayout.Swapped));
+    }
+
+    [Fact]
+    public void LayoutKeysToggleOnceAndIgnoreFocusChanges()
+    {
+        using var page = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(null, SharedWindow.PageSize);
+        using var view = page.CreateViewAccessor();
+        var host = new SharedWindow(view);
+        host.HandleShortcuts(true, 0, 0);
+        host.HandleShortcuts(true, -1, 0);
+        host.HandleShortcuts(true, -1, 0);
+        host.HandleShortcuts(true, short.MinValue, 0);
+        Assert.Equal(SplitLayout.Stacked, host.Layout);
+        host.HandleShortcuts(false, 0, -1);
+        host.HandleShortcuts(true, 0, -1);
+        host.HandleShortcuts(true, 0, short.MinValue);
+        Assert.Equal(SplitLayout.Stacked, host.Layout);
+        host.HandleShortcuts(true, 0, 0);
+        host.HandleShortcuts(true, 1, 1);
+        Assert.Equal(SplitLayout.Swapped, host.Layout);
+        host.HandleShortcuts(true, 0, 1);
+        Assert.Equal(SplitLayout.SideBySide, host.Layout);
     }
 
     [Theory]

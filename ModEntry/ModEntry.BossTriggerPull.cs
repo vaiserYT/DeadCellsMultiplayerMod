@@ -235,7 +235,7 @@ namespace DeadCellsMultiplayerMod
                     return;
 
                 var game = dc.pr.Game.Class.ME;
-                if (GameHasAnyCinematic(game) || IsLocalPlayerDowned())
+                if (GameHasAnyCinematic(game))
                     return;
 
                 var levelId = _pendingPulledBossTriggerLevelId;
@@ -244,7 +244,9 @@ namespace DeadCellsMultiplayerMod
                 var dir = _pendingPulledBossTriggerDir;
                 ClearPendingPulledBossTrigger();
 
-                MoveHeroToBossPull(hero, x, y, dir);
+                // The local boss still needs its native intro and phase setup.
+                // A dead player keeps the corpse anchor and the free head.
+                if (!IsLocalPlayerDowned()) MoveHeroToBossPull(hero, x, y, dir);
                 RunWithSuppressedBossCineSend(() => trigger.trigger(hero));
                 if (DidBossTriggerStart(game, trigger))
                 {

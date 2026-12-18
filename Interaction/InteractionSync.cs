@@ -260,6 +260,7 @@ public partial class InteractionSync :
         PollLocalFixtures(ModEntry.me?._level, net);
         PollTrapPhases(ModEntry.me?._level, net);
         PollTimedShooterPhases(ModEntry.me?._level, net);
+        BroadcastPassageGates(net);
 
         if (net.TryConsumeInterDoorEvents(out var doorEvents))
             ApplyAndRelease(doorEvents, ApplyRemoteDoorEvents);

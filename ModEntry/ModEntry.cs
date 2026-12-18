@@ -164,7 +164,6 @@ namespace DeadCellsMultiplayerMod
         private readonly RevivalCoordinator _revival = new();
         private bool _localFakeDead => _revival.Downed;
         private bool _localDeathConversionInProgress;
-        private bool _localExitPenaltyApplied;
         private long _localFakeDeadStartedTicks;
         private DeadBase? _localDeadCine;
         private double _localDownedX;
@@ -177,7 +176,6 @@ namespace DeadCellsMultiplayerMod
         private double _postReviveLockX;
         private double _postReviveLockY;
         private const double ReviveUseDistancePx = 48.0;
-        private const double ReviveHomunculusBodyMaxDistancePx = 64.0;
         private const double ReviveRemotePositionValidationPx = 96.0;
         private const double RemoteDownedStateStaleSeconds = 6.0;
         private const double DownedStateResendSeconds = 0.4;
@@ -661,12 +659,28 @@ namespace DeadCellsMultiplayerMod
             Hook_GlowKey.applyGlowData += Hook_GlowKey_applyGlowData;
             RegisterPickupCinematics();
             dc.libs.misc.Hook_Cinematic.update += UpdateQueenTimeline;
+            RegisterSharedDrops();
+            Hook_Hero.onEquipedItemsChange += (orig, self, hud, init, transform) =>
+            {
+                orig(self, hud, init, transform);
+                LobbySession.EquipmentChanged(self);
+            };
             Hook_Hero.wakeup += hook_hero_wakeup;
             Hook_Hero.onLevelChanged += hook_level_changed;
             Hook_Game.activateSubLevel += Hook_Game_activateSubLevel;
             Hook_Level.onActivation += Hook_Level_onActivation_SubLevelRenderGuard;
             Hook_User.newGame += GameDataSync.user_hook_new_game;
             Hook_User.unserialize += Hook_User_unserialize;
+            Hook_User.activateMainGame += (orig, user) =>
+            {
+                if (LobbySession.IsClientHostWorldLoadActive && LobbySession.IsForeignWorldUser(user))
+                    LobbySession.ActivateCharacter(orig, user);
+                else
+                {
+                    if (LobbySession.NetRef?.IsHost == true) LobbySession.ApplySlotProgress(user);
+                    orig(user);
+                }
+            };
             Hook_Game.onDispose += Hook_Game_onDispose;
             Hook__Save.save += Hook__Save_save;
             Hook_AnimManager.play += Hook_AnimManager_play;
@@ -681,9 +695,21 @@ namespace DeadCellsMultiplayerMod
                 Hook_Boot.render += static (orig, boot, engine) =>
                 {
                     orig(boot, engine);
+#if DCMM_BETA
+                    TestShot.Render();
+#endif
                     TestHarness.SampleSprites();
                 };
+            dc.level.Hook_LevelAudio.postUpdate += static (orig, audio) =>
+            {
+                LocalCoop.LocalSeat.Current?.SyncAudio(audio);
+#if DCMM_BETA
+                if (TestHarness.Enabled) TestHarness.ObserveAudio(audio);
+#endif
+                orig(audio);
+            };
             Hook_Game.pause += Hook_Game_pause;
+            RegisterBodyChoice();
             Hook_Hero.kill += Hook_Hero_kill;
             Hook_Hero.onDie += Hook_Hero_onDie;
             Hook_Hero.onDamage += Hook_Hero_onDamage;
@@ -1145,6 +1171,8 @@ namespace DeadCellsMultiplayerMod
 
         private void Hook__Save_save(Hook__Save.orig_save orig, User u, bool onlyGameData)
         {
+            if (_netRole == NetRole.Client)
+                LobbySession.SaveCharacter(u.game?.hero, force: true);
             // A connected client is rendering a host-authored world assembled from remote graph,
             // entity and serializer state. Persisting that reconstruction locally is unsafe: the
             // client does not own the authoritative run and transient remote identities can be
@@ -1233,6 +1261,13 @@ namespace DeadCellsMultiplayerMod
 
         private void hook_boot_update(Hook_Boot.orig_update orig, Boot self, double dt)
         {
+            // Never let the last rendered cinematic offset enter simulation,
+            // including after a skip, session leave or change of scene.
+            foreach (var ghost in clients)
+            {
+                try { ghost?.Actions.RestoreSpacing(); }
+                catch (Exception ex) { LogVisualSyncFailureOnce("scene spacing reset", ex); }
+            }
             LocalCoop.LocalSeat.Current?.Tick();
             orig(self, dt);
             System.Threading.Interlocked.Increment(ref FrameCount);
@@ -1437,11 +1472,14 @@ namespace DeadCellsMultiplayerMod
             ResetBossTriggerPulls();
             _lastBossCineSentLevelId = null;
             _lastBossCineSentTick = 0;
+            var carriedDeath = _carryDeathThroughExit ? _revival.LocalDownId : 0;
             ResetFakeDeathState(unlockLocalHero: true, sendNetworkUpState: false, clearRemoteDownedTracking: false, clearDownedAnnouncements: false);
             me = self;
             me._targetable = true;
             orig(self, oldLevel);
             var currentLevelId = GetCurrentLevelId();
+            if (carriedDeath != 0 && _netRole != NetRole.None)
+                AwaitReplacementBody(carriedDeath, currentLevelId);
             Tools.GameTrace.Event("level", "onLevelChanged -> {LevelId} role={Role}", currentLevelId, _netRole);
             if (!string.IsNullOrWhiteSpace(currentLevelId))
                 SendLevel(currentLevelId);
@@ -1569,6 +1607,9 @@ namespace DeadCellsMultiplayerMod
                 return;
 
             me = localHero;
+            ResumeDeath(localHero);
+            if (_netRole == NetRole.Client && !_restoreDownOnLaunch)
+                LobbySession.SaveCharacter(localHero);
             if (DeadCellsMultiplayerMod.Tools.TestHarness.Enabled)
                 DeadCellsMultiplayerMod.Tools.SmoothnessProbe.HeroTick();
             var hitchStart = RuntimeHitchWatch.Start();
@@ -1613,6 +1654,8 @@ namespace DeadCellsMultiplayerMod
 
             stepStart = RuntimeHitchWatch.Start();
             UpdateFakeDeathFlow(dt);
+            try { TickTeam(localHero, _net); }
+            catch (Exception ex) { Tools.HookGuard.Report("Team actions", ex); }
             LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.UpdateFakeDeathFlow", stepStart, null);
 
             stepStart = RuntimeHitchWatch.Start();

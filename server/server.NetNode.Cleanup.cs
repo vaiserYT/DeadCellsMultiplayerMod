@@ -25,6 +25,7 @@ public sealed partial class NetNode
             _pendingPlayerDownStates.Clear();
             _pendingPlayerReviveRequests.Clear();
             _pendingInterDoorEvents.Clear();
+            _teamInbox.Clear();
             _pendingInterElevatorEvents.Clear();
             _pendingInterElevatorStateEvents.Clear();
             _pendingInterPressurePlateEvents.Clear();
@@ -56,7 +57,7 @@ public sealed partial class NetNode
     {
         if (!_remotes.TryGetValue(id, out var state))
         {
-            state = new RemotePlayerState(id);
+            state = new RemotePlayerState(id, _smoothRemoteMotion);
             _remotes[id] = state;
         }
         return state;

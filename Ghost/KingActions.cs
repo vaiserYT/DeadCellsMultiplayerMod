@@ -24,6 +24,44 @@ internal sealed class KingActions
     private readonly List<HomunculusLigament> _threads = new(4);
     private Sample _sample;
     private double _x, _y;
+    internal bool InScene => _sample.Kind is ActionKind.Cinematic or ActionKind.Pickup or ActionKind.BossCell;
+    internal double SceneOffset { get; private set; }
+    private HSprite? _shiftedBody;
+    private double _originalX;
+
+    internal void SpaceBody(HSprite body, double x)
+    {
+        _shiftedBody = body;
+        _originalX = body.x;
+        SceneOffset = x - _originalX;
+        body.x = x;
+        body.posChanged = true;
+        if (_icon != null)
+        {
+            _icon.x = x + _x / 4;
+            _icon.posChanged = true;
+        }
+    }
+
+    internal void RestoreSpacing()
+    {
+        var body = _shiftedBody;
+        if (body == null) return;
+        _shiftedBody = null;
+        var offset = SceneOffset;
+        SceneOffset = 0;
+        if (!body.destroyed && Math.Abs(body.x - (_originalX + offset)) < .001)
+        {
+            body.x = _originalX;
+            body.posChanged = true;
+        }
+        if (_icon?.parent != null)
+        {
+            _icon.x = _originalX + _x / 4;
+            _icon.posChanged = true;
+        }
+    }
+
     internal bool HideHead => _sample.Kind switch
     {
         ActionKind.Homunculus => _eye != null && (_sample.D & 4) != 0,
@@ -216,6 +254,7 @@ internal sealed class KingActions
 
     internal void Clear()
     {
+        try { RestoreSpacing(); } catch { }
         try { RestoreActor(); } catch { }
         _sample = default;
         foreach (var thread in _threads)
