@@ -154,11 +154,11 @@ public sealed partial class NetNode
 
         if (IsDroppableTcpRealtimeLine(line) && !_realtimePacketBudget.TryConsume(line.Length))
         {
-            NetTrafficDiagnostics.RecordBudgetDrop();
+            _traffic.RecordBudgetDrop();
             return Task.CompletedTask;
         }
 
-        NetTrafficDiagnostics.TryFlush(_log, _role.ToString());
+        _traffic.TryFlush(_log, _role.ToString());
 
         if (transport.Role == NetRole.Host)
             return BroadcastLineSafe(line);
@@ -190,11 +190,12 @@ public sealed partial class NetNode
             }
             var bytes = encoded.Bytes;
             var sendType = ResolveSteamSendType(line, bytes.Length);
-            NetTrafficDiagnostics.RecordSent(bytes.Length);
             foreach (var client in steamSnapshot)
             {
                 if (!_steamBridge.TrySend(client.SteamId.m_SteamID, sendType, channel, bytes, out _))
-                    NetTrafficDiagnostics.RecordSendError();
+                    _traffic.RecordSendError();
+                else
+                    _traffic.RecordSent(bytes.Length);
             }
             return;
         }
@@ -259,8 +260,6 @@ public sealed partial class NetNode
             return;
         }
         var bytes = encoded.Bytes;
-        NetTrafficDiagnostics.RecordSent(bytes.Length);
-
         var realtime = IsDroppableTcpRealtimeLine(line);
         var token = _cts?.Token ?? CancellationToken.None;
         var locked = false;
@@ -283,13 +282,13 @@ public sealed partial class NetNode
             }
 
             await stream.WriteAsync(bytes.AsMemory(0, bytes.Length), token).ConfigureAwait(false);
-            await stream.FlushAsync(token).ConfigureAwait(false);
+            _traffic.RecordSent(bytes.Length);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (ObjectDisposedException) { }
         catch (Exception ex)
         {
-            NetTrafficDiagnostics.RecordSendError();
+            _traffic.RecordSendError();
             LogSendErrorThrottled(ex.Message);
         }
         finally
@@ -314,7 +313,7 @@ public sealed partial class NetNode
         int suppressed;
         lock (_sendErrorLogLock)
         {
-            if (now - _sendErrorLogWindowStartMs < 2000)
+            if (_sendErrorLogWindowStartMs != long.MinValue && now - _sendErrorLogWindowStartMs < 2000)
             {
                 _sendErrorsSuppressed++;
                 return;
@@ -344,10 +343,14 @@ public sealed partial class NetNode
             return Task.CompletedTask;
         }
         var bytes = encoded.Bytes;
-        NetTrafficDiagnostics.RecordSent(bytes.Length);
         var st = sendType ?? ResolveSteamSendType(line, bytes.Length);
         if (!_steamBridge.TrySend(client.SteamId.m_SteamID, st, SteamP2PChannelHostToClient, bytes, out var err))
+        {
+            _traffic.RecordSendError();
             _log.Warning("[NetNode] Steam send failed to {SteamId}: {Error}", client.SteamId.m_SteamID, err);
+        }
+        else
+            _traffic.RecordSent(bytes.Length);
         return Task.CompletedTask;
     }
 
@@ -364,15 +367,16 @@ public sealed partial class NetNode
                 MaxProtocolLineChars);
             return Task.CompletedTask;
         }
-        NetTrafficDiagnostics.RecordSent(bytes.Length);
         var sendType = ResolveSteamSendType(line, bytes.Length);
 
         if (!_steamBridge.TrySend(steamId, sendType, channel, bytes, out var err))
         {
-            NetTrafficDiagnostics.RecordSendError();
+            _traffic.RecordSendError();
             var ctx = line.StartsWith("HELLO", StringComparison.Ordinal) ? " HELLO" : string.Empty;
             _log.Warning("[NetNode] Steam send failed to {SteamId}: {Error}{Context}", steamId, err, ctx);
         }
+        else
+            _traffic.RecordSent(bytes.Length);
         return Task.CompletedTask;
     }
 }

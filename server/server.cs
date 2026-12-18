@@ -13,6 +13,7 @@ public enum RemoteAttackAction { Attack, Interrupt }
 public sealed partial class NetNode : IDisposable
 {
     private readonly ILogger _log;
+    private readonly NetTrafficDiagnostics _traffic = new();
     private readonly NetRole _role;
     private readonly NetPacketBudget _realtimePacketBudget = new(96 * 1024, 16.0);
     private readonly LifecycleTracker _lifecycle = new("NetNode");

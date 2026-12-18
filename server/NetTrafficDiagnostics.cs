@@ -5,53 +5,54 @@ using Serilog;
 namespace DeadCellsMultiplayerMod.Network;
 
 /// <summary>Allocation-free aggregate transport diagnostics. Individual packets are never logged.</summary>
-internal static class NetTrafficDiagnostics
+internal sealed class NetTrafficDiagnostics
 {
-    private static long _sentLines;
-    private static long _sentBytes;
-    private static long _receivedLines;
-    private static long _receivedBytes;
-    private static long _sendErrors;
-    private static long _budgetDrops;
-    private static long _lastFlushTicks;
+    private long _sentLines;
+    private long _sentBytes;
+    private long _receivedLines;
+    private long _receivedBytes;
+    private long _sendErrors;
+    private long _budgetDrops;
+    private long _lastFlushTicks;
 
-    public static void RecordSent(int bytes)
+    public void RecordSent(int bytes)
     {
         Interlocked.Increment(ref _sentLines);
         Interlocked.Add(ref _sentBytes, Math.Max(0, bytes));
     }
 
-    public static void RecordReceived(int bytes)
+    public void RecordTcpRead(ReadOnlySpan<byte> data)
+    {
+        Interlocked.Add(ref _receivedBytes, data.Length);
+        Interlocked.Add(ref _receivedLines, data.Count((byte)'\n'));
+    }
+
+    public void RecordReceived(int bytes)
     {
         Interlocked.Increment(ref _receivedLines);
         Interlocked.Add(ref _receivedBytes, Math.Max(0, bytes));
     }
 
-    public static void RecordSendError()
+    public void RecordSendError()
     {
         Interlocked.Increment(ref _sendErrors);
     }
 
-    public static void RecordBudgetDrop()
+    public void RecordBudgetDrop()
     {
         Interlocked.Increment(ref _budgetDrops);
     }
 
-    public static void TryFlush(ILogger log, string role)
+    public void TryFlush(ILogger log, string role)
     {
         var now = Stopwatch.GetTimestamp();
         var previous = Interlocked.Read(ref _lastFlushTicks);
         if (previous != 0 && now - previous < Stopwatch.Frequency * 5L)
             return;
-        Interlocked.Exchange(ref _lastFlushTicks, now);
+        if (Interlocked.CompareExchange(ref _lastFlushTicks, now, previous) != previous)
+            return;
 
-        var sentLines = Interlocked.Exchange(ref _sentLines, 0);
-        var sentBytes = Interlocked.Exchange(ref _sentBytes, 0);
-        var receivedLines = Interlocked.Exchange(ref _receivedLines, 0);
-        var receivedBytes = Interlocked.Exchange(ref _receivedBytes, 0);
-        var sendErrors = Interlocked.Exchange(ref _sendErrors, 0);
-        var budgetDrops = Interlocked.Exchange(ref _budgetDrops, 0);
-
+        var (sentLines, sentBytes, receivedLines, receivedBytes, sendErrors, budgetDrops) = TakeSample();
         log.Information(
             "[NetTraffic] PERF role={Role} sentLines={SentLines} sentBytes={SentBytes} receivedLines={ReceivedLines} receivedBytes={ReceivedBytes} sendErrors={SendErrors} budgetDrops={BudgetDrops}",
             role ?? string.Empty,
@@ -62,4 +63,12 @@ internal static class NetTrafficDiagnostics
             sendErrors,
             budgetDrops);
     }
+
+    internal (long SentLines, long SentBytes, long ReceivedLines, long ReceivedBytes, long SendErrors, long BudgetDrops) TakeSample() =>
+        (Interlocked.Exchange(ref _sentLines, 0),
+         Interlocked.Exchange(ref _sentBytes, 0),
+         Interlocked.Exchange(ref _receivedLines, 0),
+         Interlocked.Exchange(ref _receivedBytes, 0),
+         Interlocked.Exchange(ref _sendErrors, 0),
+         Interlocked.Exchange(ref _budgetDrops, 0));
 }

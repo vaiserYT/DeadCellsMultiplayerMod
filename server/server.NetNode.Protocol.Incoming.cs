@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text;
 using DeadCellsMultiplayerMod;
 using DeadCellsMultiplayerMod.Interaction;
 using DeadCellsMultiplayerMod.AdvancedCoop;
@@ -146,8 +145,6 @@ public sealed partial class NetNode
                 return false;
 
             NetNodeMobTrafficStats.RecordFastPathLine();
-            NetTrafficDiagnostics.RecordReceived(line.Length);
-            NetTrafficDiagnostics.TryFlush(_log, _role.ToString());
             return true;
         }
         catch (Exception ex)
@@ -387,22 +384,6 @@ public sealed partial class NetNode
             return true;
         }
 
-        return false;
-    }
-
-    private static bool TryReadBufferedLine(StringBuilder buffer, out string line)
-    {
-        for (var i = 0; i < buffer.Length; i++)
-        {
-            if (buffer[i] != '\n')
-                continue;
-
-            line = buffer.ToString(0, i).Trim();
-            buffer.Remove(0, i + 1);
-            return true;
-        }
-
-        line = string.Empty;
         return false;
     }
 

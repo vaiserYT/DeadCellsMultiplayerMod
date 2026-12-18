@@ -850,6 +850,8 @@ public sealed partial class NetNode
             if (line.Length == 0)
                 continue;
 
+            _traffic.RecordReceived(Encoding.UTF8.GetByteCount(line));
+            _traffic.TryFlush(_log, _role.ToString());
             var lineCopy = line;
             var restarted = false;
             if (connection != null)

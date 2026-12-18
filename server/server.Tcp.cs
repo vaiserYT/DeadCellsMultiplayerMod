@@ -3,11 +3,11 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
-using System.Text;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using DeadCellsMultiplayerMod;
+using DeadCellsMultiplayerMod.Network;
 using Serilog;
 
 public sealed partial class NetNode
@@ -44,6 +44,16 @@ public sealed partial class NetNode
     {
         try
         {
+            if (tcp.Client.RemoteEndPoint is IPEndPoint peer && ConfigureTcpRetry(tcp.Client, peer.Address))
+                _log.Information("[NetNode] TCP retransmission timeout={Seconds}s", TcpRetrySeconds);
+        }
+        catch (Exception ex) when (ex is SocketException or NotSupportedException or ArgumentException)
+        {
+            _log.Debug("[NetNode] TCP_MAXRT unavailable: {Message}", ex.Message);
+        }
+
+        try
+        {
             var socket = tcp.Client;
             if (socket == null)
                 return;
@@ -58,6 +68,24 @@ public sealed partial class NetNode
             // Per-option support varies by OS/runtime; the application PING is the portable path.
             _log.Debug("[NetNode][Net] TCP keep-alive options unavailable: {Message}", ex.Message);
         }
+    }
+
+    // TCP_MAXRT (Windows SDK ws2ipdef.h) is in seconds. This applies only
+    // to established connections, never to dialing or the lobby handshake.
+    internal const SocketOptionName WindowsTcpMaxRt = (SocketOptionName)5;
+    internal const int TcpRetrySeconds = 60;
+
+    internal static bool ConfigureTcpRetry(Socket socket, IPAddress peer)
+    {
+        if (!OperatingSystem.IsWindows() || IPAddress.IsLoopback(peer))
+            return false;
+
+        // Zero selects the OS retransmission policy. Respect an explicit
+        // longer or unlimited (-1) timeout on this socket.
+        var current = (int)socket.GetSocketOption(SocketOptionLevel.Tcp, WindowsTcpMaxRt)!;
+        if (current < 0 || current >= TcpRetrySeconds) return false;
+        socket.SetSocketOption(SocketOptionLevel.Tcp, WindowsTcpMaxRt, TcpRetrySeconds);
+        return true;
     }
 
     private async Task ConnectWithRetryAsync(CancellationToken ct)
@@ -325,7 +353,9 @@ public sealed partial class NetNode
     private async Task ReadIncomingLinesLoop(NetworkStream stream, ChannelWriter<string> writer, int? senderId, CancellationToken ct)
     {
         var buf = new byte[4096];
-        var sb = new StringBuilder();
+        var frames = new TcpLineReader(MaxProtocolLineChars);
+        long lastRead = Environment.TickCount64;
+        long totalBytes = 0;
 
         // Test switch (DCCM_NET_SIM), off in normal play: carry every received line the way an
         // internet connection over Steam would have - delayed, jittered, lossy on the unreliable
@@ -366,13 +396,20 @@ public sealed partial class NetNode
             {
                 int n = await stream.ReadAsync(buf.AsMemory(0, buf.Length), ct).ConfigureAwait(false);
                 if (n <= 0)
+                {
+                    if (!ct.IsCancellationRequested)
+                        _log.Information("[NetNode] TCP peer closed role={Role} peer={Peer} lastReadMs={Age} bytes={Bytes}",
+                            _role, senderId, Environment.TickCount64 - lastRead, totalBytes);
                     break;
+                }
 
-                sb.Append(Encoding.UTF8.GetString(buf, 0, n));
-                if (sb.Length > MaxProtocolLineChars)
-                    throw new InvalidDataException($"Incoming protocol line exceeded {MaxProtocolLineChars} characters.");
+                lastRead = Environment.TickCount64;
+                totalBytes += n;
+                _traffic.RecordTcpRead(buf.AsSpan(0, n));
+                _traffic.TryFlush(_log, _role.ToString());
 
-                while (TryReadBufferedLine(sb, out var line))
+                int offset = 0;
+                while (frames.TryRead(buf.AsSpan(0, n), ref offset, out var line))
                 {
                     if (line.Length == 0)
                         continue;
@@ -396,6 +433,12 @@ public sealed partial class NetNode
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (ObjectDisposedException) { }
+        catch (Exception ex) when (ex.GetBaseException() is SocketException socket)
+        {
+            if (!ct.IsCancellationRequested)
+                _log.Warning("[NetNode] TCP read failed role={Role} peer={Peer} error={Error} code={Code} lastReadMs={Age} bytes={Bytes}",
+                    _role, senderId, socket.SocketErrorCode, socket.NativeErrorCode, Environment.TickCount64 - lastRead, totalBytes);
+        }
         catch (Exception ex)
         {
             _log.Warning("[NetNode] Recv read error: {msg}", ex.Message);
