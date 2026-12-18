@@ -424,7 +424,7 @@ public partial class LevelExitSync :
             return;
         }
 
-        if (ModEntry.IsLocalPlayerDowned()) return;
+        if (ModEntry.TeamRestartInProgress || ModEntry.IsLocalPlayerDowned()) return;
         if (!IsEntityInsideExitCircle(localHero, target))
         {
             origActivate();
@@ -479,7 +479,9 @@ public partial class LevelExitSync :
     {
         var hero = ModEntry.me;
         var net = LobbySession.NetRef;
-        if (hero == null || net == null || !net.IsAlive || net.id <= 0)
+        // A head in the exit circle can leave a ready vote behind. Never turn
+        // it into a second level launch while launchGame is retiring this world.
+        if (ModEntry.TeamRestartInProgress || hero == null || net == null || !net.IsAlive || net.id <= 0)
         {
             if (_lastLevel != null || _doorVisuals.Count > 0 || _playerStates.Count > 0 || _exitPointer != null)
                 ResetLevelState(null);
@@ -515,7 +517,8 @@ public partial class LevelExitSync :
             // A free head has no Hero.onActivate. Entering the circle is its vote.
             // A stale press from the body must never stand in for a missing head.
             var ready = insideCircle && nearestTarget != null &&
-                !(nearestTarget is Exit door && door.locked && net.IsHost);
+                !(nearestTarget is Exit door && ((door.locked && net.IsHost) ||
+                    string.IsNullOrWhiteSpace(ResolveExitDestinationLevelId(door))));
             if (ready != _localPressed)
             {
                 _localPressed = ready;

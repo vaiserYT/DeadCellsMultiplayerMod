@@ -19,8 +19,6 @@ namespace DeadCellsMultiplayerMod
 
             MainThreadPump.EnqueueCriticalMainThreadCoalesced("game:host-restart", () =>
             {
-                ModEntry.ResetDownedPlayersForRestart();
-
                 var game = ModEntry.Instance?.game;
                 if (game?.user == null)
                 {
@@ -67,8 +65,19 @@ namespace DeadCellsMultiplayerMod
             if (main == null)
                 throw new InvalidOperationException("Main is unavailable for restart launch.");
 
-            PrepareCurrentWorldForRestartTransition(game);
-            main.launchGame(launchMode, null, null);
+            var mod = ModEntry.Instance;
+            mod?.BeginWorldRestart(game);
+            try
+            {
+                ModEntry.ResetDownedPlayersForRestart();
+                PrepareCurrentWorldForRestartTransition(game);
+                main.launchGame(launchMode, null, null);
+            }
+            catch
+            {
+                mod?.EndWorldRestart(game);
+                throw;
+            }
         }
 
         internal static void PrepareCurrentWorldForRestartTransition(dc.pr.Game game)
@@ -121,8 +130,6 @@ namespace DeadCellsMultiplayerMod
                 if (connection == null || !ReferenceEquals(NetRef, connection) ||
                     !connection.IsAlive || _role != NetRole.Client)
                     return;
-                ModEntry.ResetDownedPlayersForRestart();
-
                 var game = ModEntry.Instance?.game;
                 if (game?.user == null)
                 {

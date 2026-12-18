@@ -1159,6 +1159,7 @@ namespace DeadCellsMultiplayerMod
             try { orig(self); }
             finally
             {
+                EndWorldRestart(self);
                 LobbySession.ReleaseForeignWorldUser(user);
                 if (ReferenceEquals(game, self))
                 {

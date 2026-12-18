@@ -6,6 +6,23 @@ namespace DeadCellsMultiplayerMod
 {
     public partial class ModEntry
     {
+        // launchGame queues the replacement. The old hero can still tick (and die
+        // again) until Game.onDispose, even if the next run uses the same seed.
+        private dc.pr.Game? _restartingWorld;
+
+        internal static bool TeamRestartInProgress => Instance is { } mod &&
+            (mod._allDownedGameOverShown || mod._allDownedRestartQueued || mod.IsRestartingWorld(mod.game));
+
+        internal bool IsRestartingWorld(dc.pr.Game? world) =>
+            _restartingWorld != null && ReferenceEquals(world, _restartingWorld);
+
+        internal void BeginWorldRestart(dc.pr.Game world) => _restartingWorld = world;
+
+        internal void EndWorldRestart(dc.pr.Game? world)
+        {
+            if (IsRestartingWorld(world)) _restartingWorld = null;
+        }
+
         internal void PrepareForContinueLaunch()
         {
             DisposeCoopGhostRuntime();
@@ -106,11 +123,11 @@ namespace DeadCellsMultiplayerMod
             return true;
         }
 
-        private static bool IsHeroRuntimeReadyForCoop(dc.pr.Game localGame, Hero hero)
+        private bool IsHeroRuntimeReadyForCoop(dc.pr.Game localGame, Hero hero)
         {
             try
             {
-                if (localGame == null || hero == null || hero.destroyed)
+                if (localGame == null || IsRestartingWorld(localGame) || hero == null || hero.destroyed)
                     return false;
 
                 if (localGame.user == null || localGame.data == null || localGame.controller == null)

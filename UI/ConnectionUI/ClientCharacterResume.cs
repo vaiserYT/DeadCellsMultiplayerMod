@@ -82,7 +82,7 @@ internal static partial class LobbySession
             try { MultiplayerModUI.lifeUI.MultiplayerUI.PushSystemMessage(Localize(message), 8, 1); }
             catch (Exception ex) { _log?.Warning(ex, "[NetMod][Continue] Could not display character warning"); }
         }
-        if (_characterBlocked || hero == null || _role != NetRole.Client || !_inActualRun ||
+        if (_characterBlocked || ModEntry.TeamRestartInProgress || hero == null || _role != NetRole.Client || !_inActualRun ||
             (!force && Environment.TickCount64 < _nextCharacterSave)) return;
         _nextCharacterSave = Environment.TickCount64 + 2000;
         try

@@ -107,6 +107,7 @@ public partial class LevelExitSync
 
     private static bool MayTriggerWalkInExit(Entity? by)
     {
+        if (ModEntry.TeamRestartInProgress) return false;
         try
         {
             var net = LobbySession.NetRef;

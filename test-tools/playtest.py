@@ -380,12 +380,50 @@ class Suite:
                         f"shared a personal reward after {rune}")
         elif case == "head":
             self.head()
+        elif case == "wipe-arboretum":
+            self.wipe_arboretum(before)
+            return
         elif case.startswith("revive-"):
             self.revive(before, 0 if case.endswith("-host") else 1, case.startswith("revive-guard-"),
                         case.startswith("revive-late-"))
         after = self.check_world()
         for key in ("session", "run", "runSeed") + (() if case == "exit" else ("level", "branch", "mapSeed")):
             require(before[0][key] == after[0][key], f"unexpected change of {key}")
+
+    def wipe_arboretum(self, before):
+        # Exercise native level loading, save purges and the all-down restart.
+        # Stay at the entrance: a head here must never vote for an empty destination.
+        def ready(level):
+            self.wait(lambda a, b: paired(a, b) and a["level"] == level and
+                      all(not p["downed"] and p["life"] > 0 for p in (a, b)),
+                      f"both players alive in {level}")
+            self.wait(lambda *s: all("cine=-" in line and "remotes=1" in line for line in s),
+                      f"remote avatars in {level}", "state")
+
+        require(before[0]["level"] == "PrisonStart", "start in Prisoners' Quarters")
+        ready("PrisonStart")
+        for level in ("T_Greenhouse", "Greenhouse"):
+            responses = self.both(f"goalone {level}")
+            require(all("OK leaving" in s for s in responses), str(responses))
+            ready(level)
+        for _ in range(2):
+            saved = self.call(0, "testsave")
+            require(saved is True, f"host save failed: {saved}")
+            time.sleep(1)
+            ready("Greenhouse")
+
+        first = int(self.args.first == "client")
+        self.call(first, "die")
+        self.wait(lambda *p: p[first]["downed"] and not p[1-first]["downed"], "first death")
+        time.sleep(3)
+        self.call(1-first, "die")
+        ready("PrisonStart")
+        time.sleep(2)
+        after = self.check_world()
+        for old, new in zip(before, after):
+            require(new["pid"] == old["pid"] and new["level"] == "PrisonStart" and
+                    new["gameSeed"] == old["gameSeed"] and not new["downed"] and new["life"] > 0,
+                    f"unexpected state after team wipe: {new}")
 
     def rift(self, before):
         parent = before[0]["level"]
@@ -639,7 +677,7 @@ def main():
                                  "vine-host-first", "vine-client-first",
                                  "local-input", "rune-elite-host", "rune-elite-client", "rune-elite-solo",
                                  "revive-host", "revive-client", "revive-guard-host", "revive-guard-client",
-                                 "revive-late-host", "revive-late-client", "exit", "perf"])
+                                 "revive-late-host", "revive-late-client", "wipe-arboretum", "exit", "perf"])
     transport = parser.add_mutually_exclusive_group()
     transport.add_argument("--pids", type=int, nargs=2, metavar=("HOST", "CLIENT"))
     transport.add_argument("--http", type=int, nargs=2, default=(8790, 8791), metavar=("HOST", "CLIENT"))
@@ -648,7 +686,7 @@ def main():
     parser.add_argument("--loopback-steam", action="store_true", help="newgame/continue via test Steam bridge")
     parser.add_argument("--port", type=int, default=1234)
     parser.add_argument("--dest", help="exit scenario only: choose a specific destination")
-    parser.add_argument("--first", choices=["host", "client"], help="first peer to activate an exit or pull the rift lever")
+    parser.add_argument("--first", choices=["host", "client"], help="first peer to activate an exit, pull the rift lever or die in the Arboretum")
     parser.add_argument("--timeout", type=float, default=90)
     parser.add_argument("--mutate", action="store_true", help="allow gameplay changes in dedicated beta slots")
     parser.add_argument("--report", type=Path)
@@ -657,8 +695,8 @@ def main():
         parser.error("--mixed-progress requires newgame")
     if args.dest and args.case != "exit":
         parser.error("--dest requires exit")
-    if args.first and args.case not in ("exit", "rift"):
-        parser.error("--first requires exit or rift")
+    if args.first and args.case not in ("exit", "rift", "wipe-arboretum"):
+        parser.error("--first requires exit, rift or wipe-arboretum")
     ids = args.pids or args.http
     if min(ids) <= 0 or ids[0] == ids[1] or not 1024 <= args.port <= 65535 or not 0 < args.timeout <= 600:
         parser.error("need distinct positive endpoints, port 1024..65535, timeout 0..600 seconds")

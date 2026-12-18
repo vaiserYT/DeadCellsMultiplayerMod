@@ -713,8 +713,8 @@ namespace DeadCellsMultiplayerMod
 
         private void EnterLocalFakeDeath(Hero hero, NetNode net)
         {
-            if (hero == null || net == null || !net.IsAlive || !net.HasRemote || _netRole == NetRole.None ||
-                _localFakeDead || _localDeathConversionInProgress)
+            if (hero == null || IsRestartingWorld(game) || net == null || !net.IsAlive || !net.HasRemote ||
+                _netRole == NetRole.None || _localFakeDead || _localDeathConversionInProgress)
                 return;
 
             _localDeathConversionInProgress = true;

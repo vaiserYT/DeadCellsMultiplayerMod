@@ -115,10 +115,10 @@ namespace DeadCellsMultiplayerMod
                     {
                         ColorMap shader = (ColorMap)k.spr.getShader(ColorMap.Class);
                         if (shader != null)
-                        {
                             k.spr.removeShader(shader);
-                            k.spr.lib = null;
-                        }
+                        // Native sprite disposal needs the library to unregister this
+                        // child. Clearing lib here can stall SpriteLib.destroy forever
+                        // when the host flushes unused assets after a save.
                     }
                 }
                 catch (Exception ex)
