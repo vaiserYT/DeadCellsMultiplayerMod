@@ -17,7 +17,7 @@ internal sealed partial class LocalSeat
     internal readonly Device Device;
     internal readonly int Port;
     private readonly bool _dual;
-    // Reserved between the two monitor rectangles (ending at 68) and the audio queue.
+    // Reserved after the shared window handles and before the audio queue.
     private const int ProfileRevision = 68, CaptureUntil = 72, GuestDevice = 76;
     private LocalBindings _bindings = LocalBindings.Load();
     private int _revision;
@@ -77,7 +77,7 @@ internal sealed partial class LocalSeat
         _view.Write(4 * seat, Environment.ProcessId);
         if (seat == 1) _view.Write(GuestDevice, (int)device);
         if (menuHost || Environment.GetEnvironmentVariable("DCMM_LOCAL_LAYOUT") == "single")
-            _shared = new SharedWindow(_view);
+            _shared = new SharedWindow(_view, menuHost && Window.Class.getInstance.Invoke()?.window?.displayMode == 0);
     }
 
     internal static void Initialize()
@@ -303,6 +303,9 @@ internal sealed partial class LocalSeat
     }
 
     internal object Probe() => new { Seat, shared = _shared?.Attached == true, owner = _shared?.Owner.ToInt64(), device = Device.ToString(), _pressCount, _focused, _fault, _held, _x, _y, _width, _height,
+#if DCMM_BETA
+        geometry = _shared?.ProbeGeometry(),
+#endif
         blurred = Window.Class.getInstance.Invoke()?.wasBlurred, left = Key.Class.isDown(65), right = Key.Class.isDown(68), jump = Key.Class.isDown(32) };
 
 #if DCMM_BETA

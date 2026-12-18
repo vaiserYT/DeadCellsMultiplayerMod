@@ -8,11 +8,11 @@ namespace DeadCellsMultiplayerMod.LocalCoop;
 internal enum SplitLayout { SideBySide = 0, Stacked = 1, Swapped = 2, Monitors = 4 }
 
 // Both games keep their own SDL renderer. Only P1 creates and pumps the
-// outer frame, on the same thread as its SDL window.
-internal sealed partial class SharedWindow(MemoryMappedViewAccessor view)
+// frame(s), on the same thread as its SDL window.
+internal sealed partial class SharedWindow(MemoryMappedViewAccessor view, bool windowed = false)
 {
     internal nint Owner { get; private set; }
-    private nint _child, _oldProc;
+    private nint _child, _oldProc, _frame;
     private SdlWindow? _sdl;
     private int _style;
     private bool _bordered;
@@ -23,8 +23,16 @@ internal sealed partial class SharedWindow(MemoryMappedViewAccessor view)
     private bool _wasFocused;
     private WindowProc? _proc;
     private delegate nint WindowProc(nint hwnd, uint msg, nint w, nint l);
-    internal bool Attached => Owner != 0 && _child != 0 && GetParent(_child) == Owner;
-    internal bool Focused => Attached && GetAncestor(GetForegroundWindow(), 2) == Owner && !IsIconic(Owner);
+    internal bool Attached => _frame != 0 && _child != 0 && GetParent(_child) == _frame;
+    internal bool Focused
+    {
+        get
+        {
+            if (!Attached || IsIconic(Owner)) return false;
+            var root = GetAncestor(GetForegroundWindow(), 2);
+            return root != 0 && (root == Owner || root == GuestFrame);
+        }
+    }
 
     private nint Dispatch(nint hwnd, uint msg, nint w, nint l)
     {
@@ -51,8 +59,28 @@ internal sealed partial class SharedWindow(MemoryMappedViewAccessor view)
             PostMessageW(_child, 0x10, 0, 0);
             return 0;
         }
-        return CallWindowProcW(_oldProc, hwnd, msg, w, l);
+        return CallWindowProcW(hwnd == _guestFrame ? _guestOldProc : _oldProc, hwnd, msg, w, l);
     }
+
+#if DCMM_BETA
+    internal object? ProbeGeometry()
+    {
+        if (!Attached) return null;
+        using var pixels = new DesktopPixels();
+        GetWindowRect(_frame, out var frame);
+        GetWindowRect(_child, out var child);
+        GetClientRect(_frame, out var client);
+        var origin = new Point();
+        ClientToScreen(_frame, ref origin);
+        return new
+        {
+            layout = Layout.ToString(),
+            frame = new[] { frame.L, frame.T, frame.R, frame.B },
+            client = new[] { origin.X, origin.Y, origin.X+client.R, origin.Y+client.B },
+            child = new[] { child.L, child.T, child.R, child.B }
+        };
+    }
+#endif
 
     internal void HideGuest()
     {
@@ -84,11 +112,12 @@ internal sealed partial class SharedWindow(MemoryMappedViewAccessor view)
         if (seat == 0 && Owner != 0)
         {
             view.Write(16, 0L);
+            DestroyGuestFrame();
             SetWindowLongPtrW(Owner, -4, _oldProc);
             DestroyWindow(Owner);
             _proc = null;
         }
-        _child = Owner = 0;
+        _frame = _child = Owner = 0;
         _sdl = null;
     }
 
@@ -115,7 +144,7 @@ internal sealed partial class SharedWindow(MemoryMappedViewAccessor view)
     // the launcher starts. Leave the host window alone during file preparation.
     internal const int GuestWindowReady = 24;
     internal const int GuestProgress = 28;
-    private const int LayoutOffset = 32;
+    internal const int LayoutOffset = 32;
     internal const int AudioOffset = 80;
     internal const int PageSize = AudioOffset + LocalAudioQueue.Size;
     internal SplitLayout Layout => (SplitLayout)view.ReadInt32(LayoutOffset);
@@ -130,7 +159,7 @@ internal sealed partial class SharedWindow(MemoryMappedViewAccessor view)
         if (focused && _wasFocused && changes != 0)
         {
             var target = NextLayout(Layout, changes, _displays.Count >= 2);
-            if (((Layout ^ target) & SplitLayout.Monitors) != 0) SetDisplayMode(target);
+            if (((Layout | target) & SplitLayout.Monitors) != 0) SetDisplayMode(target);
             else view.Write(LayoutOffset, (int)target);
         }
         _held = down;
@@ -150,10 +179,10 @@ internal sealed partial class SharedWindow(MemoryMappedViewAccessor view)
         if (Owner == 0 && seat == 1)
         {
             view.Write(GuestWindowReady, 1);
-            var frame = (nint)view.ReadInt64(16);
-            if (frame == 0 || GetWindowThreadProcessId(frame, out var pid) == 0 ||
+            var owner = (nint)view.ReadInt64(16);
+            if (owner == 0 || GetWindowThreadProcessId(owner, out var pid) == 0 ||
                 pid != view.ReadInt32(0)) return false;
-            Owner = frame;
+            Owner = owner;
         }
         if (_sdl?.Window != window || !Attached)
         {
@@ -182,28 +211,39 @@ internal sealed partial class SharedWindow(MemoryMappedViewAccessor view)
             sdl.SetBordered(false);
             int oldStyle = GetWindowLongW(h, -16);
             const int popup = unchecked((int)0x80000000), child = 0x40000000, clipSiblings = 0x04000000;
-            SetWindowLongW(h, -16, (oldStyle & ~(popup | 0x00CF0000)) | child | clipSiblings);
-            SetParent(h, Owner);
-            if (GetParent(h) != Owner)
+            const int minimized = 0x20000000, maximized = 0x01000000;
+            SetWindowLongW(h, -16, (oldStyle & ~(popup | minimized | maximized | 0x00CF0000)) | child | clipSiblings);
+            _frame = seat == 1 && layout.HasFlag(SplitLayout.Monitors) ? GuestFrame : Owner;
+            if (_frame != 0) SetParent(h, _frame);
+            if (_frame == 0 || GetParent(h) != _frame)
             {
                 SetWindowLongW(h, -16, oldStyle);
                 throw new InvalidOperationException("Failed to attach game to local frame");
             }
             Log.Information("[LocalCoop] P{Seat} attached to shared window {Owner} using SDL{Major}", seat+1, Owner, sdl.Major);
         }
+        bool monitors = layout.HasFlag(SplitLayout.Monitors);
+        var frame = seat == 1 && monitors ? GuestFrame : Owner;
+        if (frame == 0 || IsIconic(Owner)) return false;
+        if (frame != _frame)
+        {
+            SetParent(_child, frame);
+            if (GetParent(_child) != frame) return false;
+            _frame = frame;
+        }
         bool changed = layout != _applied;
         _applied = layout;
-        using var pixels = layout.HasFlag(SplitLayout.Monitors) ? new DesktopPixels() : default;
-        if (IsIconic(Owner) || !GetClientRect(Owner, out var bounds) || bounds.R < 2 || bounds.B < 2) return false;
-        var r = layout.HasFlag(SplitLayout.Monitors)
-            ? DisplayArea(seat, layout)
+        // Desktop placement uses physical pixels. Child coordinates always
+        // use the actual client units of their own frame, starting at (0,0).
+        if (!GetClientRect(frame, out var bounds) || bounds.R < 2 || bounds.B < 2) return false;
+        var r = monitors ? (X: 0, Y: 0, W: bounds.R, H: bounds.B)
             : RenderArea(seat, bounds.R, bounds.B, layout);
         if (r.W <= 0 || r.H <= 0) return false;
         area = r;
         if (GetWindowRect(_child, out var current))
         {
             var point = new Point { X = current.L, Y = current.T };
-            ScreenToClient(Owner, ref point);
+            ScreenToClient(frame, ref point);
             if (point.X == r.X && point.Y == r.Y && current.R-current.L == r.W && current.B-current.T == r.H)
                 return true;
         }
@@ -240,6 +280,7 @@ internal sealed partial class SharedWindow(MemoryMappedViewAccessor view)
     [DllImport("user32")] private static extern int SetWindowLongW(nint window,int index,int value);
     [DllImport("user32")] private static extern bool GetClientRect(nint window,out Rect rect);
     [DllImport("user32")] private static extern bool GetWindowRect(nint window,out Rect rect);
+    [DllImport("user32")] private static extern bool ClientToScreen(nint window,ref Point point);
     [DllImport("user32")] private static extern bool ScreenToClient(nint window,ref Point point);
     [DllImport("user32")] private static extern bool SetWindowPos(nint window,nint after,int x,int y,int w,int h,int flags);
 }

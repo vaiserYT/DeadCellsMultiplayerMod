@@ -18,7 +18,7 @@ public sealed class LocalControlsTests
     }
 
     [Fact]
-    public void TwoDisplaysKeepSwapAcrossModesAndHandleNegativeOrigins()
+    public void TwoDisplaysKeepSwapAcrossModes()
     {
         var mode = SplitLayout.Monitors;
         mode = SharedWindow.NextLayout(mode, SplitLayout.Swapped, true);
@@ -29,9 +29,28 @@ public sealed class LocalControlsTests
         Assert.Equal(SplitLayout.Stacked | SplitLayout.Swapped, mode);
         Assert.Equal(SplitLayout.Monitors | SplitLayout.Swapped, SharedWindow.NextLayout(mode, SplitLayout.Stacked, true));
         Assert.Equal(SplitLayout.Swapped, SharedWindow.NextLayout(mode, SplitLayout.Stacked, false));
-        Assert.Equal((1280, 240, 1920, 1080), SharedWindow.RelativeDisplay((0,0,1920,1080),(-1280,-240)));
-        Assert.Equal((0, 0, 1280, 960), SharedWindow.RelativeDisplay((-1280,-240,0,720),(-1280,-240)));
-        Assert.Equal((0, 1200, 1920, 1080), SharedWindow.RelativeDisplay((0,0,1920,1080),(0,-1200)));
+        Assert.Equal(0, SharedWindow.DisplayIndex(0, SplitLayout.Monitors));
+        Assert.Equal(1, SharedWindow.DisplayIndex(1, SplitLayout.Monitors));
+        Assert.Equal(1, SharedWindow.DisplayIndex(0, SplitLayout.Monitors | SplitLayout.Swapped));
+        Assert.Equal(0, SharedWindow.DisplayIndex(1, SplitLayout.Monitors | SplitLayout.Swapped));
+    }
+
+    [Fact]
+    public void IndependentWindowsStayInsideEachDisplaysWorkArea()
+    {
+        Assert.Equal((192, 104, 1536, 832), SharedWindow.WindowedBounds(0, 0, 1920, 1040));
+        Assert.Equal((-2304, -366, 2048, 1232), SharedWindow.WindowedBounds(-2560, -520, 0, 1020));
+        Assert.Equal((2176, 214, 2048, 1232), SharedWindow.WindowedBounds(1920, 60, 4480, 1600));
+    }
+
+    [Fact]
+    public void DisplayEdgesAllowDpiRoundingButNotClippingOrWrongOrigins()
+    {
+        var right = (1920, 0, 4480, 1600);
+        Assert.True(SharedWindow.FitsDisplay((1920, 0, 4481, 1601), right));
+        Assert.False(SharedWindow.FitsDisplay((1920, 0, 3627, 1067), right));
+        Assert.False(SharedWindow.FitsDisplay((0, -360, 1920, 720), (0, 0, 1920, 1080)));
+        Assert.True(SharedWindow.FitsDisplay((-2561, -521, 0, 1080), (-2560, -520, 0, 1080)));
     }
 
     [Fact]
@@ -162,6 +181,7 @@ public sealed class LocalControlsTests
         finally { File.Delete(path); }
     }
 
+    [DllImport("user32")] private static extern nint GetParent(nint hwnd);
     private const uint Video = 0x20, Hidden = 8;
     [DllImport("SDL2.dll")] private static extern int SDL_InitSubSystem(uint flags);
     [DllImport("SDL2.dll")] private static extern void SDL_QuitSubSystem(uint flags);
@@ -193,7 +213,7 @@ public sealed class LocalControlsTests
         static bool IsBorderless(int api, nint handle) => api == 3
             ? SDL.GetWindowFlags(handle).HasFlag(SDL.WindowFlags.Borderless)
             : (SDL_GetWindowFlags(handle) & 16) != 0;
-        nint owner = 0, guest = 0;
+        nint owner = 0, guest = 0, secondary = 0;
         bool registered = false, video2 = false, video3 = false;
         try
         {
@@ -241,11 +261,26 @@ public sealed class LocalControlsTests
             Assert.True(frame.TryLayout(guest, 1, 1002, out var top));
             Assert.Equal((bottom.Item1, 0, bottom.Item3, bottom.Item2), top);
             Assert.True(frame.Attached);
+
+            // A second frame must get its entire client area, even after
+            // returning from a swapped split. F8 must restore the split.
+            secondary = Create(hostApi, "Secondary");
+            var other = SdlWindow.Resolve(secondary).Hwnd;
+            hostView.Write(SharedWindow.GuestFrameOffset, (long)other);
+            hostView.Write(SharedWindow.LayoutOffset, (int)(SplitLayout.Monitors | SplitLayout.Swapped));
+            Assert.True(frame.TryLayout(guest, 1, 1003, out var full));
+            Assert.Equal((0, 0, 640, 480), full);
+            Assert.Equal(other, GetParent(guestWindow.Hwnd));
+            hostView.Write(SharedWindow.LayoutOffset, (int)SplitLayout.SideBySide);
+            Assert.True(frame.TryLayout(guest, 1, 1004, out var restored));
+            Assert.Equal(right, restored);
+            Assert.Equal(hwnd, GetParent(guestWindow.Hwnd));
             frame.Restore(1);
         }
         finally
         {
             Destroy(guestApi, guest);
+            Destroy(hostApi, secondary);
             Destroy(hostApi, owner);
             if (video2) SDL_QuitSubSystem(Video);
             if (video3) SDL.QuitSubSystem(SDL.InitFlags.Video);
