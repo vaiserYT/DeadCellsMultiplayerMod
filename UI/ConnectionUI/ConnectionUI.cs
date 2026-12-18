@@ -793,6 +793,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.Connection
 
             bool promptWasOpen = this._promptOpen;
             TickTextPrompt();
+            if (_menuVisible && set_visible && LobbySession.TickBindingCapture()) return;
             TickNavigation(promptWasOpen);
             TickMenuEscape(promptWasOpen);
 

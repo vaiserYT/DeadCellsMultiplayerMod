@@ -343,3 +343,42 @@ msgstr ""
 
 msgid "Reviving requires a flask charge."
 msgstr "Reviving requires a flask charge."
+
+msgid "Choose a body"
+msgstr "Choose a body"
+
+msgid "Choose a new body at the pile of corpses. You will lose your gold."
+msgstr "Choose a new body at the pile of corpses. You will lose your gold."
+
+msgid "Return to your body for revival, or crawl to the exit."
+msgstr "Return to your body for revival, or crawl to the exit."
+
+msgid "Seeking body"
+msgstr "Seeking body"
+
+msgid "Revive"
+msgstr "Revive"
+
+msgid "Head away"
+msgstr "Head away"
+
+msgid "Stand by a plate or switch."
+msgstr "Stand by a plate or switch."
+
+msgid "Ready for 5 seconds. Waiting for your teammate."
+msgstr "Ready for 5 seconds. Waiting for your teammate."
+
+msgid "Activated together!"
+msgstr "Activated together!"
+
+msgid "{0} is ready at a switch."
+msgstr "{0} is ready at a switch."
+
+msgid "{0} marked a location."
+msgstr "{0} marked a location."
+
+msgid "No character save found. You have starter gear."
+msgstr "No character save found. You have starter gear."
+
+msgid "Character save unavailable. Starter gear only. Saving disabled."
+msgstr "Character save unavailable. Starter gear only. Saving disabled."

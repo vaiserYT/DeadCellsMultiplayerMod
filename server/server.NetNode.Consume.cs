@@ -118,9 +118,7 @@ public sealed partial class NetNode
     }
 
     /// <summary>
-    /// Where to draw a remote player this frame: its positions played back through the jitter
-    /// buffer (<see cref="DeadCellsMultiplayerMod.Network.RemoteMotionSmoother"/>) rather than the
-    /// newest packet, which arrives unevenly.
+    /// Latest accepted position, or interpolated playback when explicitly enabled.
     /// </summary>
     public bool TryGetSmoothedRemotePosition(int remoteId, out double x, out double y)
     {

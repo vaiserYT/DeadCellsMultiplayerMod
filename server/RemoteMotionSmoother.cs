@@ -3,28 +3,13 @@ using System;
 namespace DeadCellsMultiplayerMod.Network;
 
 /// <summary>
-/// Plays a remote player's positions back smoothly: a small adaptive jitter buffer with
-/// interpolation, sampled every rendered frame.
+/// Online sessions smooth movement using an adaptive playback buffer.
+/// Local co-op uses the latest position directly.
 /// </summary>
 /// <remarks>
-/// <para>
-/// Before this the teammate was placed on the newest packet the moment it arrived. Packets do not
-/// arrive evenly - Steam delivers in bursts, the receive loop polls on a timer, and the internet
-/// adds jitter and loss - so the teammate froze for a few frames and then jumped (measured on a
-/// 70 ms / +-30 ms / 3 % loss link: 18 pauses over 40 ms in 9 s, two snaps).
-/// </para>
-/// <para>
-/// Each position carries the sender's clock. The receiver learns the offset between the two
-/// clocks from the least-delayed recent packet, then shows the teammate where they were
-/// <c>delay</c> ms ago, interpolating between the two samples around that moment. The delay
-/// follows the measured jitter (95th percentile of packet lateness plus one send interval), so
-/// a clean connection costs only a couple of frames and a bad one is still smooth. If the buffer
-/// runs dry the last motion is extended for at most <see cref="MaxExtrapolationMs"/>.
-/// Positions from a peer that sends no clock fall back to the arrival time, which still removes
-/// the frame-to-frame freeze/jump pattern.
-/// </para>
-/// Pure logic with caller-supplied times, so it can be unit tested. Not thread safe; the owner
-/// locks.
+/// The optional buffer estimates clock offset from the least delayed packet
+/// and sizes the playback delay from packet jitter and the send interval.
+/// The owner synchronizes access.
 /// </remarks>
 public sealed class RemoteMotionSmoother
 {
@@ -60,9 +45,18 @@ public sealed class RemoteMotionSmoother
     private int _start;
     private int _count;
     private double _offsetMs;
-    private double _delayMs = 40;
+    internal bool Buffered { get; }
+    private double _delayMs;
     private bool _hasDelay;
     private int _addsSinceDelayUpdate;
+
+    public RemoteMotionSmoother() : this(buffered: true) { }
+
+    internal RemoteMotionSmoother(bool buffered)
+    {
+        Buffered = buffered;
+        Reset();
+    }
 
     public int Count => _count;
     public double DelayMs => _delayMs;
@@ -73,7 +67,8 @@ public sealed class RemoteMotionSmoother
         _start = 0;
         _count = 0;
         _hasDelay = false;
-        _delayMs = 40;
+        _delayMs = Buffered ? 40 : 0;
+        _offsetMs = 0;
         _addsSinceDelayUpdate = 0;
     }
 
@@ -106,6 +101,14 @@ public sealed class RemoteMotionSmoother
             }
         }
 
+        if (!Buffered)
+        {
+            // Keep the ordering guard above, but never queue or predict a frame.
+            _ring[0] = new Sample(senderMs, localMs, x, y, snap);
+            _count = 1;
+            _offsetMs = localMs - senderMs;
+            return;
+        }
         if (_count == Capacity)
         {
             _start = (_start + 1) % Capacity;
@@ -135,7 +138,7 @@ public sealed class RemoteMotionSmoother
         var play = localNowMs - _offsetMs - _delayMs; // in the sender's clock
 
         var newest = At(_count - 1);
-        if (play >= newest.SenderMs)
+        if (!Buffered || play >= newest.SenderMs)
         {
             x = newest.X;
             y = newest.Y;

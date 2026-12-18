@@ -21,10 +21,8 @@ namespace DeadCellsMultiplayerMod
     /// duration of the load, and the resulting player data is marked as foreign so that nothing
     /// can ever save it into one of the joining player's own slots.
     ///
-    /// One consequence is stated here because it is visible in play: the save holds a single
-    /// character, the host's. A joining player therefore resumes with a copy of the host's
-    /// character (items, cells, gold). The mod has never recorded the joining player's own
-    /// character anywhere; doing that is a separate piece of work.
+    /// The save holds just the host's character. ClientCharacterResume overlays the joining
+    /// player's local inventory and stats while activating the game, before the first tick.
     /// </remarks>
     internal static partial class LobbySession
     {

@@ -1,20 +1,26 @@
 using System.IO.MemoryMappedFiles;
-using System.Text;
 using System.Runtime.InteropServices;
 using Serilog;
 
 namespace DeadCellsMultiplayerMod.LocalCoop;
 
+[Flags]
+internal enum SplitLayout { SideBySide = 0, Stacked = 1, Swapped = 2, Monitors = 4 }
+
 // Both games keep their own SDL renderer. Only P1 creates and pumps the
 // outer frame, on the same thread as its SDL window.
-internal sealed class SharedWindow(MemoryMappedViewAccessor view)
+internal sealed partial class SharedWindow(MemoryMappedViewAccessor view)
 {
     internal nint Owner { get; private set; }
-    private nint _child, _sdl, _oldProc;
-    private int _style, _bordered;
+    private nint _child, _oldProc;
+    private SdlWindow? _sdl;
+    private int _style;
+    private bool _bordered;
     private uint _fullscreen;
     private Rect _saved;
     private long _next;
+    private SplitLayout _applied, _held;
+    private bool _wasFocused;
     private WindowProc? _proc;
     private delegate nint WindowProc(nint hwnd, uint msg, nint w, nint l);
     internal bool Attached => Owner != 0 && _child != 0 && GetParent(_child) == Owner;
@@ -22,6 +28,20 @@ internal sealed class SharedWindow(MemoryMappedViewAccessor view)
 
     private nint Dispatch(nint hwnd, uint msg, nint w, nint l)
     {
+        // STATIC uses the system theme color, even with SS_BLACKRECT. Paint only
+        // the exposed part of the frame (WS_CLIPCHILDREN) in solid black.
+        if (msg == 0x14) return 1; // WM_ERASEBKGND
+        if (msg == 0x0F) // WM_PAINT
+        {
+            var dc = BeginPaint(hwnd, out var paint);
+            if (dc != 0)
+            {
+                var r = paint.Bounds;
+                PatBlt(dc, r.L, r.T, r.R - r.L, r.B - r.T, 0x42); // BLACKNESS
+                EndPaint(hwnd, ref paint);
+            }
+            return 0;
+        }
         // A static frame can consume the non-client click before WM_CLOSE.
         // Use one close request for the caption button, system menu and Alt+F4.
         if (msg == 0x10 || (msg == 0x112 && ((long)w & 0xfff0) == 0xf060) ||
@@ -32,22 +52,6 @@ internal sealed class SharedWindow(MemoryMappedViewAccessor view)
             return 0;
         }
         return CallWindowProcW(_oldProc, hwnd, msg, w, l);
-    }
-
-    private static nint FindGameWindow()
-    {
-        nint result = 0;
-        EnumThreadWindows(GetCurrentThreadId(), (h, _) =>
-        {
-            var name = new StringBuilder(128);
-            GetClassNameW(h, name, name.Capacity);
-            if (!name.ToString().StartsWith("SDL", StringComparison.OrdinalIgnoreCase)) return true;
-            result = h;
-            return false;
-        }, 0);
-        if (result != 0) return result;
-        using var p = System.Diagnostics.Process.GetCurrentProcess();
-        return p.MainWindowHandle;
     }
 
     internal void HideGuest()
@@ -65,13 +69,17 @@ internal sealed class SharedWindow(MemoryMappedViewAccessor view)
             HideGuest();
             return;
         }
-        if (_child != 0 && _sdl != 0)
+        if (_child != 0 && _sdl != null)
         {
             SetParent(_child, 0);
             SetWindowLongW(_child, -16, _style);
-            SDL_SetWindowBordered(_sdl, _bordered);
-            SetWindowPos(_child, 0, _saved.L, _saved.T, _saved.R-_saved.L, _saved.B-_saved.T, 0x0064);
-            SDL_SetWindowFullscreen(_sdl, _fullscreen);
+            try
+            {
+                _sdl.SetBordered(_bordered);
+                SetWindowPos(_child, 0, _saved.L, _saved.T, _saved.R-_saved.L, _saved.B-_saved.T, 0x0064);
+                if (_fullscreen != 0) _sdl.SetFullscreen(_fullscreen);
+            }
+            catch (Exception ex) { Log.Warning(ex, "[LocalCoop] Could not restore the original window mode"); }
         }
         if (seat == 0 && Owner != 0)
         {
@@ -81,20 +89,62 @@ internal sealed class SharedWindow(MemoryMappedViewAccessor view)
             _proc = null;
         }
         _child = Owner = 0;
+        _sdl = null;
     }
 
-    internal static (int X,int Y,int W,int H) Area(int seat,int w,int h) =>
-        seat == 0 ? (0, 0, w/2, h) : (w/2, 0, w-w/2, h);
+    internal static (int X,int Y,int W,int H) Area(int seat, int w, int h,
+        SplitLayout layout = SplitLayout.SideBySide)
+    {
+        bool first = (seat == 0) != ((layout & SplitLayout.Swapped) != 0);
+        if ((layout & SplitLayout.Stacked) != 0)
+            return first ? (0, 0, w, h/2) : (0, h/2, w, h-h/2);
+        return first ? (0, 0, w/2, h) : (w/2, 0, w-w/2, h);
+    }
+
+    // On an ultrawide SDL surface the game can leave old frames in the side bars.
+    // Keep both stacked renderers the same width and let the parent paint the gutters.
+    internal static (int X,int Y,int W,int H) RenderArea(int seat, int w, int h, SplitLayout layout)
+    {
+        var area = Area(seat, w, h, layout);
+        if ((layout & SplitLayout.Stacked) == 0) return area;
+        int width = Math.Min(w, h / 2 * 16 / 10);
+        return ((w - width) / 2, area.Y, width, area.H);
+    }
 
     // Bytes 24..27 are set by the guest on its render thread, not when
     // the launcher starts. Leave the host window alone during file preparation.
     internal const int GuestWindowReady = 24;
     internal const int GuestProgress = 28;
+    private const int LayoutOffset = 32;
+    internal const int AudioOffset = 80;
+    internal const int PageSize = AudioOffset + LocalAudioQueue.Size;
+    internal SplitLayout Layout => (SplitLayout)view.ReadInt32(LayoutOffset);
+
+    // Only P1 writes the shared layout. Ignore held keys when the frame regains
+    // focus and accept a short tap even when both edges fell between two frames.
+    internal void HandleShortcuts(bool focused, short f8, short f9)
+    {
+        SplitLayout down = (f8 < 0 ? SplitLayout.Stacked : 0) | (f9 < 0 ? SplitLayout.Swapped : 0);
+        SplitLayout taps = ((f8 & 1) != 0 ? SplitLayout.Stacked : 0) | ((f9 & 1) != 0 ? SplitLayout.Swapped : 0);
+        var changes = (down | taps) & ~_held;
+        if (focused && _wasFocused && changes != 0)
+        {
+            var target = NextLayout(Layout, changes, _displays.Count >= 2);
+            if (((Layout ^ target) & SplitLayout.Monitors) != 0) SetDisplayMode(target);
+            else view.Write(LayoutOffset, (int)target);
+        }
+        _held = down;
+        _wasFocused = focused;
+    }
+
     internal bool TryLayout(nint window, int seat, long now, out (int,int,int,int) area)
     {
         area = default;
         if (seat == 1 && view.ReadInt32(12) != 0) { HideGuest(); return false; }
-        if (now < _next) return false;
+        if (seat == 0 && Owner != 0 && now >= _nextScan)
+            ScanDisplays(now);
+        var layout = Layout;
+        if (now < _next && layout == _applied) return false;
         _next = now + 125;
         if (Owner == 0 && seat == 0 && view.ReadInt32(GuestWindowReady) == 0) return false;
         if (Owner == 0 && seat == 1)
@@ -105,16 +155,18 @@ internal sealed class SharedWindow(MemoryMappedViewAccessor view)
                 pid != view.ReadInt32(0)) return false;
             Owner = frame;
         }
-        if (_sdl != window || !Attached)
+        if (_sdl?.Window != window || !Attached)
         {
-            var h = _sdl == window ? _child : FindGameWindow();
+            var sdl = SdlWindow.Resolve(window);
+            var h = sdl.Hwnd;
             if (h == 0 || h == Owner || GetWindowThreadProcessId(h, out var ownPid) == 0 ||
                 ownPid != Environment.ProcessId) return false;
-            var flags = SDL_GetWindowFlags(window);
-            _fullscreen = flags & 0x1001;
-            _bordered = (flags & 16) == 0 ? 1 : 0;
-            SDL_SetWindowFullscreen(window, 0);
+            (_fullscreen, _bordered) = sdl.ReadMode();
+            if (_fullscreen != 0) sdl.SetFullscreen(0);
             GetWindowRect(h, out _saved);
+            _style = GetWindowLongW(h, -16);
+            _sdl = sdl;
+            _child = h;
             if (seat == 0 && Owner == 0)
             {
                 Owner = CreateWindowExW(0, "STATIC", "Dead Cells | Local Co-op", 0x02CF0000,
@@ -123,10 +175,11 @@ internal sealed class SharedWindow(MemoryMappedViewAccessor view)
                 _proc = Dispatch;
                 _oldProc = SetWindowLongPtrW(Owner, -4, Marshal.GetFunctionPointerForDelegate(_proc));
                 ShowWindow(Owner, 3);
+                ScanDisplays(now);
+                layout = Layout;
                 view.Write(16, (long)Owner);
             }
-            _style = GetWindowLongW(h, -16);
-            SDL_SetWindowBordered(window, 0);
+            sdl.SetBordered(false);
             int oldStyle = GetWindowLongW(h, -16);
             const int popup = unchecked((int)0x80000000), child = 0x40000000, clipSiblings = 0x04000000;
             SetWindowLongW(h, -16, (oldStyle & ~(popup | 0x00CF0000)) | child | clipSiblings);
@@ -136,12 +189,14 @@ internal sealed class SharedWindow(MemoryMappedViewAccessor view)
                 SetWindowLongW(h, -16, oldStyle);
                 throw new InvalidOperationException("Failed to attach game to local frame");
             }
-            _sdl = window;
-            _child = h;
-            Log.Information("[LocalCoop] P{Seat} attached to shared window {Owner}", seat+1, Owner);
+            Log.Information("[LocalCoop] P{Seat} attached to shared window {Owner} using SDL{Major}", seat+1, Owner, sdl.Major);
         }
-        if (IsIconic(Owner) || !GetClientRect(Owner, out var bounds) || bounds.R < 2 || bounds.B < 1) return false;
-        var r = Area(seat, bounds.R, bounds.B);
+        _applied = layout;
+        if (IsIconic(Owner) || !GetClientRect(Owner, out var bounds) || bounds.R < 2 || bounds.B < 2) return false;
+        var r = layout.HasFlag(SplitLayout.Monitors)
+            ? DisplayArea(seat, layout)
+            : RenderArea(seat, bounds.R, bounds.B, layout);
+        if (r.W <= 0 || r.H <= 0) return false;
         area = r;
         if (GetWindowRect(_child, out var current))
         {
@@ -150,27 +205,25 @@ internal sealed class SharedWindow(MemoryMappedViewAccessor view)
             if (point.X == r.X && point.Y == r.Y && current.R-current.L == r.W && current.B-current.T == r.H)
                 return true;
         }
-        SetWindowPos(_child, 0, r.X, r.Y, r.W, r.H, 0x0074); // no activation or z-order change
+        SetWindowPos(_child, 0, r.X, r.Y, r.W, r.H, 0x0174); // discard old pixels, keep focus and z-order
         return true;
     }
 
-    private delegate bool EnumCallback(nint hwnd, nint data);
-    [DllImport("kernel32")] private static extern uint GetCurrentThreadId();
-    [DllImport("user32")] private static extern bool EnumThreadWindows(uint thread, EnumCallback cb, nint data);
-    [DllImport("user32", CharSet=CharSet.Unicode)] private static extern int GetClassNameW(nint h, StringBuilder name, int max);
     [DllImport("user32", CharSet=CharSet.Unicode)] private static extern nint CreateWindowExW(int ex,string cls,string name,int style,int x,int y,int w,int h,nint parent,nint menu,nint instance,nint param);
     [DllImport("user32")] private static extern bool ShowWindow(nint h,int cmd);
     [DllImport("user32")] private static extern bool DestroyWindow(nint h);
     [DllImport("user32")] private static extern nint SetWindowLongPtrW(nint h,int index,nint value);
     [DllImport("user32")] private static extern nint CallWindowProcW(nint proc,nint h,uint msg,nint w,nint l);
     [DllImport("user32")] private static extern bool PostMessageW(nint h,uint msg,nint w,nint l);
-    [DllImport("SDL2", CallingConvention=CallingConvention.Cdecl)] private static extern uint SDL_GetWindowFlags(nint w);
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect { public int L,T,R,B; }
+    [StructLayout(LayoutKind.Sequential, Size = 72)] // PAINTSTRUCT, including reserved bytes, Win64
+    private struct Paint { public nint DC; public int Erase; public Rect Bounds; }
+    [DllImport("user32")] private static extern nint BeginPaint(nint hwnd, out Paint paint);
+    [DllImport("user32")] private static extern bool EndPaint(nint hwnd, ref Paint paint);
+    [DllImport("gdi32")] private static extern bool PatBlt(nint dc, int x, int y, int w, int h, uint op);
     [StructLayout(LayoutKind.Sequential)]
     private struct Point { public int X,Y; }
-    [DllImport("SDL2", CallingConvention=CallingConvention.Cdecl)] private static extern int SDL_SetWindowFullscreen(nint w, uint flags);
-    [DllImport("SDL2", CallingConvention=CallingConvention.Cdecl)] private static extern void SDL_SetWindowBordered(nint w, int enabled);
     [DllImport("user32")] private static extern nint GetParent(nint window);
     [DllImport("user32")] private static extern nint SetParent(nint child, nint parent);
     [DllImport("user32")] private static extern nint GetAncestor(nint window, int flags);

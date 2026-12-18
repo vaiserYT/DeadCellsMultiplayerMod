@@ -423,7 +423,7 @@ namespace DeadCellsMultiplayerMod
 
                     // A hero in the middle of a cinematic is being moved by that cinematic; the
                     // pull waits for it to end (TickPulledBossTrigger) instead of fighting it.
-                    if (pulledTrigger == null || !GameHasAnyCinematic(dc.pr.Game.Class.ME))
+                    if (!_localFakeDead && (pulledTrigger == null || !GameHasAnyCinematic(dc.pr.Game.Class.ME)))
                         MoveHeroToBossPull(localHero, teleport.X, teleport.Y, teleport.Dir);
 
                     if (pulledTrigger != null)
@@ -660,7 +660,7 @@ namespace DeadCellsMultiplayerMod
 
         private void TrySnapHeroToBossCinePosition(Hero hero, double? snapX, double? snapY, int? snapDir)
         {
-            if (hero == null || !snapX.HasValue || !snapY.HasValue)
+            if (_localFakeDead || hero == null || !snapX.HasValue || !snapY.HasValue)
                 return;
 
             try { hero.cancelVelocities(); } catch { }

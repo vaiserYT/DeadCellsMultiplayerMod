@@ -50,7 +50,7 @@ public partial class InteractionSync
             var dir = openDir < 0 ? -1 : 1;
             _openedDoors.Add(self);
             _doorLastOpenDir[self] = dir;
-            TrySendDoorEvent(self, dir < 0 ? "open:-1" : "open:1");
+            TrySendDoorEvent(self, PermanentOpening(self) ?? (dir < 0 ? "open:-1" : "open:1"));
         }
         catch (Exception ex)
         {
@@ -100,6 +100,50 @@ public partial class InteractionSync
     }
 
     /// <summary>Splits "open:-1" / "state_open:1" into the action name and its swing direction.</summary>
+    // A key button kicks the door via set_closed(false), bypassing Door.open.
+    // The unlock flag alone cannot reproduce that change on the other machine.
+    private static string? PurchaseAction(Door door) => door switch
+    {
+        dc.en.inter.door.LockedDoor => "key_open",
+        dc.en.inter.door.MoneyDoor => "paid_open",
+        _ => null
+    };
+
+    private static DoorReceipt ReceiptFor(Door door) => new(GetFixtureLevelKey(), door._level.map.seed,
+        door.cx, door.cy, door.GetType().Name,
+        door is dc.en.inter.door.LockedDoor key ? key.keyKind?.ToString() ?? string.Empty : string.Empty);
+
+    private void OnDoorPaid(Door door, Hero hero)
+    {
+        try
+        {
+            if (_applyingRemoteDoorEvents || LobbySession.NetRef is not { IsHost: false } ||
+                door.destroyed || PermanentOpening(door) is not { } opened) return;
+            // The native button has finished both the kick and inventory removal.
+            LobbySession.RecordDoorPayment(hero, ReceiptFor(door));
+            TrySendDoorEvent(door, opened);
+            _lastDoorStateSentTickMs[door] = Environment.TickCount64;
+        }
+        catch (Exception ex) { _log.Warning(ex, "[InteractionSync] Cannot checkpoint door opening"); }
+    }
+
+    private void RestorePaidDoor(Door door)
+    {
+        if (door.destroyed || !door._closed || IsDoorBroken(door)) return;
+        // Older saves could have the plain key door unlocked with no way to
+        // activate its button again. Never infer payment from an unlocked MoneyDoor.
+        bool orphan = door.GetType() == typeof(dc.en.inter.door.LockedDoor) && !door.locked;
+        if (!orphan && !(LobbySession.HasDoorReceipts && LobbySession.PaidFor(ReceiptFor(door)))) return;
+        SetDoorLocked(door, false);
+        door.set_closed(false);
+        door.openFactor = 1;
+        _log.Information("[InteractionSync] Recovered paid door at {X},{Y}", door.cx, door.cy);
+    }
+
+    private string? PermanentOpening(Door door) =>
+        PurchaseAction(door) is { } action && !door._closed && !IsDoorBroken(door)
+            ? action + (ResolveDoorOpenDir(door, 0) < 0 ? ":-1" : ":1") : null;
+
     private static string SplitDoorAction(string action, out int dir)
     {
         dir = 0;
@@ -172,6 +216,18 @@ public partial class InteractionSync
             if (door == null)
                 continue;
 
+            if (PurchaseAction(door) != null)
+            {
+                RestorePaidDoor(door);
+                if (PermanentOpening(door) is { } opened &&
+                    (!_lastDoorStateSentTickMs.TryGetValue(door, out var sent) || now - sent >= DoorStateHeartbeatMs))
+                {
+                    TrySendDoorEvent(door, opened);
+                    _lastDoorStateSentTickMs[door] = now;
+                }
+                continue;
+            }
+
             var locked = SafeRead(() => door.locked, false);
             if (!_doorLockedState.TryGetValue(door, out var wasLocked))
             {
@@ -198,8 +254,13 @@ public partial class InteractionSync
 
     private void TrySendDoorEvent(Door self, string action)
     {
-        if (_applyingRemoteDoorEvents || IsPerPlayerGate(self))
-            return;
+        if (_applyingRemoteDoorEvents) return;
+        if (IsPerPlayerGate(self))
+        {
+            if (ModEntry.IsLocalPlayerDowned() || self is dc.en.inter.door.BossDoor ||
+                (action != "die" && !action.StartsWith("open:", StringComparison.Ordinal))) return;
+            action = "passage_open";
+        }
         var net = LobbySession.NetRef;
         if (!IsNetReadyForSend(net))
             return;
@@ -314,6 +375,25 @@ public partial class InteractionSync
         }
     }
 
+    // A living partner may break the Collector gate before a downed
+    // peer finishes loading. Repeat only positive passage events, from
+    // either role. Never share a mutation choice or a gate closing.
+    private long _nextPassageGateBroadcast;
+    private void BroadcastPassageGates(NetNode net)
+    {
+        var now = Environment.TickCount64;
+        if (now < _nextPassageGateBroadcast || ModEntry.IsLocalPlayerDowned()) return;
+        _nextPassageGateBroadcast = now + DoorStateHeartbeatMs;
+        if (ModEntry.me?._level is not { } level || !IsTransitionRoom(ModEntry.me)) return;
+        foreach (var door in GetInteractionCache(level).Doors)
+        {
+            if (door is not dc.en.inter.door.TriggeredDoor || door is dc.en.inter.door.BossDoor ||
+                door.destroyed || (door._closed && !IsDoorBroken(door))) continue;
+            var (x, y) = GetDoorStableAnchor(door);
+            net.SendInterDoor(net.id, x, y, "passage_open", false, GetCurrentInteractionLevelId());
+        }
+    }
+
     private void BroadcastAuthoritativeDoorStates(NetNode net)
     {
         var level = ModEntry.me?._level;
@@ -338,6 +418,7 @@ public partial class InteractionSync
             if (IsPerPlayerGate(door))
                 continue;
 
+            if (door is dc.en.inter.door.LockedDoor) RestorePaidDoor(door);
             var state = GetAuthoritativeDoorState(door);
             var changed = !_lastAuthoritativeDoorState.TryGetValue(door, out var previous) ||
                           !string.Equals(previous, state, StringComparison.Ordinal);
@@ -373,6 +454,7 @@ public partial class InteractionSync
         if (IsDoorBroken(door))
             return "state_broken";
 
+        if (PermanentOpening(door) is { } opened) return opened;
         var triggered = door is dc.en.inter.door.TriggeredDoor && door is not dc.en.inter.door.BossDoor;
         var locked = SafeRead(() => door.locked, false);
         var closed = SafeRead(() => door._closed, true);
@@ -479,8 +561,14 @@ public partial class InteractionSync
                     continue;
 
                 var door = FindDoorByPos(level, ev.X, ev.Y);
-                if (door == null || IsPerPlayerGate(door))
+                if (door == null) continue;
+                if (IsPerPlayerGate(door))
+                {
+                    if (ev.Action == "passage_open" && door is not dc.en.inter.door.BossDoor &&
+                        ModEntry.CanFollowThroughGate(door.cx, ev.UserId) && !IsDoorBroken(door) && door._closed)
+                        door.open(1, 180, null);
                     continue;
+                }
 
                 // "state_*" is the host describing its own door. A client mirrors it outright,
                 // lock included; anything else is a peer's one-off action and stays subject to the
@@ -491,6 +579,22 @@ public partial class InteractionSync
 
                 try
                 {
+                    // Never replay payment, consume another key or let a stale closed
+                    // snapshot seal an already paid passage. Script gates use their own rules.
+                    if (PurchaseAction(door) is { } purchase && action is not ("die" or "damage" or "state_broken"))
+                    {
+                        if (action == purchase && !broken && door._closed)
+                        {
+                            // Ordinary doors tolerate nearby matches. A spent key must never
+                            // open the next lock if the intended door has not spawned here.
+                            var anchor = GetDoorStableAnchor(door);
+                            if (!PortableCore.InteractionState.SameDoorAnchor(anchor.X, anchor.Y, ev.X, ev.Y, TileSizePx))
+                                continue;
+                            SetDoorLocked(door, false);
+                            door.open(ResolveDoorOpenDir(door, requestedDir), 180, null);
+                        }
+                        continue;
+                    }
                     switch (action)
                     {
                         case "open":
@@ -657,7 +761,7 @@ public partial class InteractionSync
                     _scratchDoorsToRemove.Add(door!);
                     continue;
                 }
-                if (!_doorHadAutoClose.TryGetValue(door, out var hadAutoClose) || !hadAutoClose)
+                if (PurchaseAction(door) != null || !_doorHadAutoClose.TryGetValue(door, out var hadAutoClose) || !hadAutoClose)
                     continue;
                 if (!ReferenceEquals(door._level, level))
                     continue;

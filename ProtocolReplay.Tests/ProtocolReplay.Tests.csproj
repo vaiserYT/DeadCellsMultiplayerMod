@@ -17,6 +17,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\DeadCellsMultiplayerMod.csproj" />
+    <Reference Include="SDL3-CS">
+      <HintPath>$(DCCM_MDK_ROOT)\..\host\SDL3-CS.dll</HintPath>
+    </Reference>
+    <None Include="$(DCCM_MDK_ROOT)\..\native\win-x64\SDL3.dll" Link="SDL3.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(DCCM_MDK_ROOT)\..\native\win-x64\SDL2.dll" Link="SDL2.dll" CopyToOutputDirectory="PreserveNewest" />
     <Reference Include="GameProxy">
       <HintPath>$(DCCM_MDK_ROOT)\..\..\cache\GameProxy.dll</HintPath>
     </Reference>

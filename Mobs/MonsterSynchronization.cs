@@ -85,6 +85,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             Hook_Mob.postUpdate += Hook_Mob_postUpdate;
             Hook_Mob.onDamage += session.Lifecycle.Hook_Mob_onDamage;
             Hook_Mob.onDie += session.Lifecycle.Hook_Mob_onDie;
+            Hook_Fx.outOfScreenDeath += session.Lifecycle.Hook_Fx_outOfScreenDeath;
             Hook_Mob.contactAttack += session.Ai.Hook_Mob_contactAttack;
             Hook_Mob.onTouch += session.Ai.Hook_Mob_onTouch;
             Hook_Mob.queueAttack += session.Ai.Hook_Mob_queueAttack;

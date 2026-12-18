@@ -29,14 +29,80 @@ public partial class LevelExitSync
 
     private static void InstallWalkInExitHooks()
     {
-        Hook_FallToLevelTrigger.trigger += (orig, self, by) => { if (MayTriggerWalkInExit(by)) orig(self, by); };
-        Hook_ExitToQueenTrigger.trigger += (orig, self, by) => { if (MayTriggerWalkInExit(by)) orig(self, by); };
-        Hook_ExitToDookuTrigger.trigger += (orig, self, by) => { if (MayTriggerWalkInExit(by)) orig(self, by); };
-        Hook_ExitToDeathTrigger.trigger += (orig, self, by) => { if (MayTriggerWalkInExit(by)) orig(self, by); };
+        Hook_FallToLevelTrigger.trigger += (orig, self, by) =>
+        {
+            if (MayTriggerWalkInExit(by)) orig(self, by);
+        };
+        Hook_ExitToQueenTrigger.trigger += (orig, self, by) =>
+        {
+            if (MayTriggerWalkInExit(by)) orig(self, by);
+        };
+        Hook_ExitToDookuTrigger.trigger += (orig, self, by) =>
+        {
+            if (MayTriggerWalkInExit(by)) orig(self, by);
+        };
+        Hook_ExitToDeathTrigger.trigger += (orig, self, by) =>
+        {
+            if (MayTriggerWalkInExit(by)) orig(self, by);
+        };
 
         // These two are real interactions.
         Hook_ExitToRichterCastle.canBeActivated += (orig, self, by) => MayLeaveBeforeHost() && orig(self, by);
         Hook_TopLighthouseGetAway.canBeActivatedByHomunculus += (orig, self, by) => MayLeaveBeforeHost() && orig(self, by);
+    }
+
+    // Native triggers iterate the hero team. The free head isn't always a
+    // member. Test the same trigger rectangles, once cached for this map.
+    private nint _walkLevel;
+    private readonly List<(Entity Trigger, double X, double Y, double W, double H)> _walkTargets = new();
+    private bool _issuingHeadExit;
+    private static void CheckHeadWalkIn(Hero hero, Level level)
+    {
+        if (s_instance is not { } sync || !ModEntry.IsLocalPlayerDowned() ||
+            ModEntry.FreeHeadAtExit is not { } head || TransitionInProgress) return;
+        if (sync._walkLevel != level.HashlinkPointer)
+        {
+            sync._walkTargets.Clear();
+            sync._walkLevel = level.HashlinkPointer;
+            foreach (var e in Tools.LevelEntityScan.OfType<Interactive>(level))
+            {
+                var r = e switch
+                {
+                    FallToLevelTrigger a => a.r,
+                    ExitToQueenTrigger b => b.r,
+                    ExitToDeathTrigger c => c.r,
+                    ExitToDookuTrigger d => d.r,
+                    _ => null
+                };
+                if (r != null) sync._walkTargets.Add((e, r.x, r.y, r.w, r.h));
+            }
+        }
+        double x = (head.cx + head.xr) * CellPx, y = (head.cy + head.yr) * CellPx - head.hei * .5;
+        foreach (var (trigger, left, top, w, h) in sync._walkTargets)
+        {
+            if (trigger.destroyed || x <= left || x >= left + w || y <= top || y >= top + h ||
+                trigger._level.HashlinkPointer != level.HashlinkPointer) continue;
+            if (level.game.hasCinematic() || !MayLeaveBeforeHost())
+            {
+                head.cancelVelocities();
+                head.dy = 0;
+                return;
+            }
+            sync._issuingHeadExit = true;
+            try
+            {
+                ModEntry.PrepareDownedExit(head, walkIn: true);
+                switch (trigger)
+                {
+                    case FallToLevelTrigger a: a.trigger(hero); break;
+                    case ExitToQueenTrigger b: b.trigger(hero); break;
+                    case ExitToDeathTrigger c: c.trigger(hero); break;
+                    case ExitToDookuTrigger d: d.trigger(hero); break;
+                }
+            }
+            finally { sync._issuingHeadExit = false; }
+            break;
+        }
     }
 
     private static bool MayTriggerWalkInExit(Entity? by)
@@ -47,6 +113,7 @@ public partial class LevelExitSync
             if (net == null || !net.IsAlive)
                 return true;
 
+            if (ModEntry.IsLocalPlayerDowned()) return s_instance?._issuingHeadExit == true;
             if (by is Ghost.GhostBase.GhostKing)
                 return false;
             if (MayLeaveBeforeHost())

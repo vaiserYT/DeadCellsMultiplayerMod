@@ -386,12 +386,19 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     {
                         TryWakeMobForForcedSimulation(mob);
                         var bdxBeforeReplay = ReadBdx(mob);
-                        TryReplayIncomingSpecialHitReaction(mob, update.DamageHint);
-                        if (isHost && !update.IsBoss)
-                            ApplyRemoteHitKnockback(mob, update.SourceUserId, bdxBeforeReplay, update.KnockbackX);
-                        appliedLife = GetMobLifeOrFallback(mob, targetLife);
-                        if (isHost && !update.IsBoss)
-                            appliedLife = EnsureRemoteHitLanded(mob, previousLife, appliedLife, update.DamageHint);
+                        var previousVictim = s_replayedVictim;
+                        try
+                        {
+                            // A partner's hit below the host's camera isn't a local fall either.
+                            if (isHost && !update.IsBoss) s_replayedVictim = mob.HashlinkPointer;
+                            TryReplayIncomingSpecialHitReaction(mob, update.DamageHint);
+                            if (isHost && !update.IsBoss)
+                                ApplyRemoteHitKnockback(mob, update.SourceUserId, bdxBeforeReplay, update.KnockbackX);
+                            appliedLife = GetMobLifeOrFallback(mob, targetLife);
+                            if (isHost && !update.IsBoss)
+                                appliedLife = EnsureRemoteHitLanded(mob, previousLife, appliedLife, update.DamageHint);
+                        }
+                        finally { s_replayedVictim = previousVictim; }
                         if (MobSyncTrace.Enabled)
                             Log.Information(
                                 "[MobSync] remote hit replay syncId={SyncId} life {Before}->{After} hint={Hint} host={IsHost}",

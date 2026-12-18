@@ -515,3 +515,42 @@ msgstr "Не удалось синхронизировать уровень с �
 
 msgid "Reviving requires a flask charge."
 msgstr "Для воскрешения нужен заряд фляги."
+
+msgid "Choose a body"
+msgstr "Выбрать тело"
+
+msgid "Choose a new body at the pile of corpses. You will lose your gold."
+msgstr "Выберите новое тело у горы трупов. Вы потеряете золото."
+
+msgid "Return to your body for revival, or crawl to the exit."
+msgstr "Вернитесь к своему телу для воскрешения или ползите к выходу."
+
+msgid "Seeking body"
+msgstr "Ищет тело"
+
+msgid "Revive"
+msgstr "Воскресить"
+
+msgid "Head away"
+msgstr "Голова далеко"
+
+msgid "Stand by a plate or switch."
+msgstr "Встаньте рядом с плитой или переключателем."
+
+msgid "Ready for 5 seconds. Waiting for your teammate."
+msgstr "Ждём напарника. У него 5 секунд."
+
+msgid "Activated together!"
+msgstr "Механизм запущен вместе!"
+
+msgid "{0} is ready at a switch."
+msgstr "{0} ждёт у механизма."
+
+msgid "{0} marked a location."
+msgstr "{0} поставил метку."
+
+msgid "No character save found. You have starter gear."
+msgstr "Сохранения персонажа нет. Выдано начальное снаряжение."
+
+msgid "Character save unavailable. Starter gear only. Saving disabled."
+msgstr "Не удалось прочитать персонажа. Выдано начальное снаряжение. Запись отключена."

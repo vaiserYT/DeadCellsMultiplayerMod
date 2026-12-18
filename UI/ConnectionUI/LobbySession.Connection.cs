@@ -311,6 +311,8 @@ namespace DeadCellsMultiplayerMod
 
         internal static void StopNetworkFromMenu([System.Runtime.CompilerServices.CallerMemberName] string reason = "")
         {
+            if (_role == NetRole.Client && _inActualRun)
+                SaveCharacter(ModEntry.me, force: true);
             // The receive loop may have already won the disconnect race. A duplicate
             // stop must not cancel the pending return to title or its save guard.
             if (NetRef == null && _hostDisconnectCountdownActive)
@@ -1437,6 +1439,7 @@ namespace DeadCellsMultiplayerMod
         /// <summary>Starts a ConnectionUI screen (clears the pending model, makes the hub visible).</summary>
         internal static void UiBegin()
         {
+            _bindingCapture = null;
             ConnectionUI.BeginMenu();
         }
 

@@ -76,7 +76,13 @@ public sealed partial class NetNode
     // packets between frames then retains the actual timing of the animation.
     internal sealed class ActionTrack
     {
-        private readonly DeadCellsMultiplayerMod.Network.RemoteMotionSmoother _motion = new();
+        private readonly DeadCellsMultiplayerMod.Network.RemoteMotionSmoother _motion;
+
+        internal ActionTrack(bool buffered = true)
+        {
+            _motion = new(buffered);
+        }
+
         private readonly KingAction[] _samples = new KingAction[16];
         private int _next, _count;
         private long _lastAt;
@@ -120,6 +126,7 @@ public sealed partial class NetNode
         {
             if (_count == 0 || _latest.Level != level || _latest.Branch != branch ||
                 now - _lastAt > KingAction.LifetimeMs) return default;
+            if (!_motion.Buffered) return new(_latest, _latest, 0, _latest.X, _latest.Y);
             // Increasing the buffer to absorb jitter must not rewind a pickup.
             double delay = _motion.OffsetMs + _motion.DelayMs;
             // Don't jump when an early packet lowers the estimated clock offset.

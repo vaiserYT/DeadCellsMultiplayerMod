@@ -63,7 +63,7 @@ internal static partial class LobbySession
         };
         UiButton(device, () => ShowLocalControls(screen), LocalText("Change controls", "Изменить управление"));
         UiButton(LocalText("Create lobby", "Создать лобби"), () => CreateLocalLobby(screen, _controls),
-            LocalText("Play in one window", "Играть в одном окне"), LocalControls.ValidSlots(_localHostSlot, _localGuestSlot), 0x59D5FF);
+            LocalText("Auto displays   F8 layout   F9 swap", "Автоэкраны   F8 вид   F9 поменять"), LocalControls.ValidSlots(_localHostSlot, _localGuestSlot), 0x59D5FF);
         UiButton(Localize("Back"), () => ShowMultiplayerMenu(screen), Localize("Back to multiplayer menu"));
         UiCommit(page: MenuPage.Seats);
     }
@@ -100,13 +100,27 @@ internal static partial class LobbySession
         void Select(string mode) { _controls = mode; ShowLocalSetup(screen); }
         UiBegin();
         UiInfo(LocalText("Controls", "Управление"), 0xF7FC65);
-        UiInfo(LocalText("Choose controls for two players in one window.", "Выберите управление для двух игроков в одном окне."), 0x9098A8);
+        UiInfo(LocalText("F8 changes layout. F9 swaps screens.", "F8 меняет разделение экрана. F9 меняет игроков местами."), 0x9098A8);
         UiButton(LocalText("Shared keyboard", "Одна клавиатура"), () => Select("keyboard"),
-            LocalText("P1   WASD + J/K      P2   Arrows + 1/2", "И1   WASD + J/K      И2   Стрелки + 1/2"), textColor: _controls == "keyboard" ? 0x59D5FF : null);
+            LocalText("P1   WASD + J/K      P2   Custom keys", "И1   WASD + J/K      И2   Свои клавиши"), textColor: _controls == "keyboard" ? 0x59D5FF : null);
         UiButton(LocalText("Keyboard and gamepad", "Клавиатура и геймпад"), () => Select("mixed"),
-            LocalText("P1 WASD + J/K    P2 XInput", "И1 WASD + J/K    И2 XInput"), textColor: _controls == "mixed" ? 0x59D5FF : null);
+            LocalText("P1 WASD + J/K    P2 Gamepad", "И1 WASD + J/K    И2 Геймпад"), textColor: _controls == "mixed" ? 0x59D5FF : null);
         UiButton(LocalText("Two gamepads", "Два геймпада"), () => Select("pads"),
-            LocalText("Connect both XInput controllers first.", "Подключите оба геймпада XInput."), textColor: _controls == "pads" ? 0x59D5FF : null);
+            LocalText("Connect both controllers first.", "Подключите оба геймпада."), textColor: _controls == "pads" ? 0x59D5FF : null);
+        UiButton(LocalText("Player 2 keys", "Клавиши игрока 2"), () => ShowBindings(screen, 0),
+            LocalText("Change keyboard bindings", "Настроить клавиши"));
+        var bindings = LocalBindings.Load();
+        UiButton(LocalText("USB adapter", "USB-адаптер") + (bindings.AdapterMode switch
+        {
+            1 => "   Square 4 / Triangle 1",
+            2 => "   Square 1 / Triangle 4",
+            _ => "   " + LocalText("Auto", "Авто")
+        }), () =>
+        {
+            bindings.AdapterMode = (bindings.AdapterMode + 1) % 3;
+            bindings.Save();
+            ShowLocalControls(screen);
+        }, LocalText("Switch PS2 button layout", "Сменить раскладку PS2"));
         UiButton(Localize("Back"), () => ShowLocalSetup(screen), Localize("Back to multiplayer menu"));
         UiCommit(page: MenuPage.Controls);
     }
@@ -179,11 +193,15 @@ internal static partial class LobbySession
 
     private static void LocalFailed(TitleScreen screen)
     {
+        bool windowFault = LocalSeat.Current?.Fault == true;
         if (_localStart == LocalStart.Preparing) EndLocalLobby();
         else StopNetworkFromMenu("local_failed");
         ShowConnectionErrorPopup(screen, LocalText("Local co-op", "Локальная игра"),
-            LocalText("Player 2 could not start. See [LocalCoop] in log_latest.log.",
-                "Игрок 2 не запущен. См. [LocalCoop] в log_latest.log."), () => ShowLocalSetup(screen));
+            windowFault
+                ? LocalText("Split-screen setup failed. See [LocalCoop] in log_latest.log.",
+                    "Ошибка разделения экрана. См. [LocalCoop] в log_latest.log.")
+                : LocalText("Player 2 could not start. See [LocalCoop] in log_latest.log.",
+                    "Игрок 2 не запущен. См. [LocalCoop] в log_latest.log."), () => ShowLocalSetup(screen));
     }
 
     private static void EndLocalLobby()

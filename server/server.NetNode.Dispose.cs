@@ -126,6 +126,7 @@ public sealed partial class NetNode
             _pendingPlayerDownStates.Clear();
             _pendingPlayerReviveRequests.Clear();
             _pendingInterDoorEvents.Clear();
+            _teamInbox.Clear();
             _pendingInterElevatorEvents.Clear();
             _pendingInterElevatorStateEvents.Clear();
             _pendingInterPressurePlateEvents.Clear();

@@ -340,3 +340,42 @@ msgstr "No se pudo sincronizar el nivel con el anfitrión. Vuelve al menú y ún
 
 msgid "Reviving requires a flask charge."
 msgstr "Necesitas una carga del frasco para revivir."
+
+msgid "Choose a body"
+msgstr "Elegir un cuerpo"
+
+msgid "Choose a new body at the pile of corpses. You will lose your gold."
+msgstr "Elige un cuerpo en la pila de cadáveres. Perderás tu oro."
+
+msgid "Return to your body for revival, or crawl to the exit."
+msgstr "Vuelve a tu cuerpo para que te revivan o arrástrate hasta la salida."
+
+msgid "Seeking body"
+msgstr "Busca cuerpo"
+
+msgid "Revive"
+msgstr "Revivir"
+
+msgid "Head away"
+msgstr "Cabeza lejos"
+
+msgid "Stand by a plate or switch."
+msgstr "Acércate a una placa o un interruptor."
+
+msgid "Ready for 5 seconds. Waiting for your teammate."
+msgstr "Tu compañero tiene 5 segundos para activar el mecanismo."
+
+msgid "Activated together!"
+msgstr "¡Activado en equipo!"
+
+msgid "{0} is ready at a switch."
+msgstr "{0} espera junto a un mecanismo."
+
+msgid "{0} marked a location."
+msgstr "{0} ha marcado un lugar."
+
+msgid "No character save found. You have starter gear."
+msgstr "No se encontró el personaje. Recibes equipo inicial."
+
+msgid "Character save unavailable. Starter gear only. Saving disabled."
+msgstr "No se pudo leer el personaje. Equipo inicial. Guardado desactivado."

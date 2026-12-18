@@ -99,9 +99,6 @@ public partial class LevelExitSync :
     private bool _suppressDoorActivateHook;
     private string _transitionDoorKey = string.Empty;
     private bool _timerPausedByExit;
-    private string _downedExitFollowDoorKey = string.Empty;
-    private long _downedExitFollowStartedTicks;
-    private const double DownedExitFollowDelaySeconds = 15.0;
 
     // Protocol 17 Boss Rush launch barrier (non-blocking, polled per frame by the door coordinator).
     private string _bossRushGateDoorKey = string.Empty;
@@ -184,7 +181,7 @@ public partial class LevelExitSync :
         s_instance?._doorVisuals.Values.FirstOrDefault(v => v.Counter?.parent != null)?.Counter);
 
     internal static bool TransitionInProgress =>
-        !string.IsNullOrEmpty(s_instance?._transitionDoorKey);
+        ModEntry.WalkInTransition || !string.IsNullOrEmpty(s_instance?._transitionDoorKey);
 
     /// <summary>Test harness: what the door counters of this level look like right now.</summary>
     internal static string DescribeDoorVisuals()
@@ -263,8 +260,6 @@ public partial class LevelExitSync :
     private bool _exitPointerDirty = true;
     private int _cachedExpectedPlayerCount = 1;
     private string _cachedWatchedDoorKey = string.Empty;
-    private int _cachedDownedSignature;
-    private bool _hasCachedDownedSignature;
 
     private const double NearestExitCacheReuseDistancePx = 18.0;
     private const double NearestExitCacheReuseDistanceSq = NearestExitCacheReuseDistancePx * NearestExitCacheReuseDistancePx;
@@ -429,6 +424,7 @@ public partial class LevelExitSync :
             return;
         }
 
+        if (ModEntry.IsLocalPlayerDowned()) return;
         if (!IsEntityInsideExitCircle(localHero, target))
         {
             origActivate();
@@ -510,11 +506,23 @@ public partial class LevelExitSync :
 
         PruneDoorVisuals(currentLevel);
 
-        if (RefreshDownedSignature(net.id))
-            MarkExitUiStateDirty();
-
-        var nearestTarget = FindNearestExitTarget(hero, currentLevel, out var insideCircle);
-        if (_localPressed && !IsPressedDoor(nearestTarget))
+        if (currentLevel != null) CheckHeadWalkIn(hero, currentLevel);
+        if (ModEntry.WalkInTransition) return;
+        var exitActor = ModEntry.IsLocalPlayerDowned() ? (Entity?)ModEntry.FreeHeadAtExit : hero;
+        var nearestTarget = FindNearestExitTarget(exitActor, currentLevel, out var insideCircle);
+        if (ModEntry.IsLocalPlayerDowned())
+        {
+            // A free head has no Hero.onActivate. Entering the circle is its vote.
+            // A stale press from the body must never stand in for a missing head.
+            var ready = insideCircle && nearestTarget != null &&
+                !(nearestTarget is Exit door && door.locked && net.IsHost);
+            if (ready != _localPressed)
+            {
+                _localPressed = ready;
+                MarkExitUiStateDirty();
+            }
+        }
+        if (exitActor == hero && _localPressed && !IsPressedDoor(nearestTarget))
         {
             // A register/unregister cycle can empty the nearest-door cache even while
             // the hero stands still. Resolve the original coordinates once (including
@@ -547,7 +555,6 @@ public partial class LevelExitSync :
         UpdateLocalPlayerState(net, forceSend: false);
         ApplyLocalTimerPause(_localPressed && _localInsideCircle);
         RefreshDoorVisuals(net);
-        TryDelayedDownedExitFollow(hero, currentLevel, net);
         if (TryCatchUpWithTeam(hero, currentLevel, net))
             return;
 
@@ -1006,80 +1013,6 @@ public partial class LevelExitSync :
     }
 
 
-    private void TryDelayedDownedExitFollow(Hero hero, Level? level, NetNode net)
-    {
-        if (hero == null || level == null || net == null || !net.IsAlive || !net.IsHost ||
-            !string.IsNullOrEmpty(_transitionDoorKey))
-            return;
-        if (!ModEntry.IsLocalPlayerDowned() || (_localPressed && _localInsideCircle))
-        {
-            _downedExitFollowDoorKey = string.Empty;
-            _downedExitFollowStartedTicks = 0;
-            return;
-        }
-
-        string candidateKey = string.Empty;
-        foreach (var state in _playerStates.Values)
-        {
-            if (state == null || state.UserId <= 0)
-                continue;
-            if (!state.Pressed || !state.InsideCircle || string.IsNullOrWhiteSpace(state.DoorKey))
-                continue;
-            if (IsPlayerDownedForExit(state.UserId, net.id))
-                continue;
-            if (!AreAllPlayersReadyForDoor(state.DoorKey, net))
-                continue;
-            candidateKey = state.DoorKey;
-            break;
-        }
-
-        if (string.IsNullOrWhiteSpace(candidateKey))
-        {
-            _downedExitFollowDoorKey = string.Empty;
-            _downedExitFollowStartedTicks = 0;
-            return;
-        }
-
-        var target = FindExitTargetByDoorKey(level, candidateKey);
-        if (target == null)
-            return;
-
-        if (!string.Equals(_downedExitFollowDoorKey, candidateKey, StringComparison.Ordinal))
-        {
-            _downedExitFollowDoorKey = candidateKey;
-            _downedExitFollowStartedTicks = Stopwatch.GetTimestamp();
-            MultiplayerUI.PushSystemMessage(
-                FormatLocalized("Teammate reached the exit. Following in {0} seconds...", (int)DownedExitFollowDelaySeconds),
-                6.0,
-                1.0);
-            return;
-        }
-
-        var elapsed = Stopwatch.GetElapsedTime(_downedExitFollowStartedTicks).TotalSeconds;
-        if (elapsed < DownedExitFollowDelaySeconds)
-            return;
-
-        try
-        {
-            // Downed follow still belongs to the same host-authored EXITCOMMIT transaction. The
-            // previous timer path invoked the native door directly on every peer and could send a
-            // downed client into an independently generated destination. Clients now wait; only
-            // the host can authorize and activate this transition.
-            if (TryBeginCoordinatedTransition(net, target, hero))
-            {
-                // Consume the timer before invoking native callbacks. A zero timestamp
-                // with the old door key otherwise fires again on every hero update.
-                _downedExitFollowDoorKey = string.Empty;
-                _downedExitFollowStartedTicks = 0;
-                TriggerExitTransition(target, hero, null);
-            }
-        }
-        catch (Exception ex)
-        {
-            _log.Warning("[ExitSync] Delayed downed-player exit follow failed: {Message}", ex.Message);
-        }
-    }
-
     private void TriggerExitTransition(Entity target, Hero hero, Action? origActivate)
     {
         if (target == null || hero == null || !string.IsNullOrEmpty(_transitionDoorKey))
@@ -1419,7 +1352,7 @@ public partial class LevelExitSync :
         if (string.IsNullOrWhiteSpace(doorKey))
             return false;
 
-        EnsureReadyStateCache(net);
+        EnsureReadyStateCache();
         var expected = _cachedExpectedPlayerCount;
         if (expected <= 1)
             return true;
@@ -1428,47 +1361,10 @@ public partial class LevelExitSync :
         return ready >= expected;
     }
 
-    private int ComputeExpectedPlayerCount(NetNode net)
+    private int ComputeExpectedPlayerCount()
     {
-        var localId = net.id;
-        var expected = 0;
-
-        foreach (var userId in _activePlayerIds)
-        {
-            if (userId <= 0)
-                continue;
-            if (IsPlayerDownedForExit(userId, localId))
-                continue;
-            expected++;
-        }
-
-        var aliveStates = 0;
-        foreach (var state in _playerStates.Values)
-        {
-            if (state.UserId <= 0)
-                continue;
-            if (IsPlayerDownedForExit(state.UserId, localId))
-                continue;
-            aliveStates++;
-        }
-        if (aliveStates > expected)
-            expected = aliveStates;
-
-        if (expected <= 0 && localId > 0 && !IsPlayerDownedForExit(localId, localId))
-            expected = 1;
-
-        return System.Math.Max(1, expected);
-    }
-
-    private static bool IsPlayerDownedForExit(int userId, int localId)
-    {
-        if (userId <= 0)
-            return false;
-
-        if (localId > 0 && userId == localId)
-            return ModEntry.IsLocalPlayerDowned();
-
-        return ModEntry.IsRemotePlayerDowned(userId);
+        // Every participant, including a detached head, must reach this exit.
+        return System.Math.Max(1, System.Math.Max(_activePlayerIds.Count, _playerStates.Count));
     }
 
     private void PushReachedExitMessage(int userId, Entity? target, NetNode net)
@@ -1779,7 +1675,7 @@ public partial class LevelExitSync :
 
             var net = LobbySession.NetRef;
             if (net != null && net.IsAlive)
-                EnsureReadyStateCache(net);
+                EnsureReadyStateCache();
 
             var expected = net != null && net.IsAlive ? _cachedExpectedPlayerCount : System.Math.Max(1, _activePlayerIds.Count);
             var initialLabel = BuildCounterLabel(0, expected);
@@ -1873,7 +1769,7 @@ public partial class LevelExitSync :
             return;
 
         if (net != null && net.IsAlive)
-            EnsureReadyStateCache(net);
+            EnsureReadyStateCache();
 
         var expected = net != null && net.IsAlive ? _cachedExpectedPlayerCount : System.Math.Max(1, _activePlayerIds.Count);
 
@@ -2052,7 +1948,7 @@ public partial class LevelExitSync :
         return true;
     }
 
-    private Entity? FindNearestExitTarget(Hero hero, Level? level, out bool insideCircle)
+    private Entity? FindNearestExitTarget(Entity? hero, Level? level, out bool insideCircle)
     {
         insideCircle = false;
         if (hero == null || level == null)
@@ -2193,7 +2089,7 @@ public partial class LevelExitSync :
             return _cachedWatchedDoorKey;
 
         if (net != null && net.IsAlive)
-            EnsureReadyStateCache(net);
+            EnsureReadyStateCache();
 
         var watchedDoor = string.Empty;
         if (_localPressed && _localInsideCircle && !string.IsNullOrWhiteSpace(_localDoorKey))
@@ -2202,15 +2098,12 @@ public partial class LevelExitSync :
         }
         else
         {
-            var localId = net?.id ?? 0;
             foreach (var pair in _playerStates)
             {
                 var state = pair.Value;
                 if (!state.Pressed || !state.InsideCircle)
                     continue;
                 if (string.IsNullOrWhiteSpace(state.DoorKey))
-                    continue;
-                if (state.UserId > 0 && IsPlayerDownedForExit(state.UserId, localId))
                     continue;
 
                 watchedDoor = state.DoorKey;
@@ -2285,6 +2178,8 @@ public partial class LevelExitSync :
 
     private void ResetLevelState(Level? newLevel)
     {
+        _walkLevel = 0;
+        _walkTargets.Clear();
         _unresolvedCommit = null;
         _lastLevel = newLevel;
         _exitCandidatesLevel = null;
@@ -2319,16 +2214,12 @@ public partial class LevelExitSync :
         // NOTE: _nextExitTransitionSequence / _lastAppliedExitTransitionSequence are deliberately
         // NOT reset here. They are session-monotonic: resetting them per level would let a stale
         // commit from the previous level pass the "newer than last applied" test.
-        _downedExitFollowDoorKey = string.Empty;
-        _downedExitFollowStartedTicks = 0;
         _readyStateCacheDirty = true;
         _watchedDoorCacheDirty = true;
         _doorVisualRefreshDirty = true;
         _exitPointerDirty = true;
         _cachedExpectedPlayerCount = 1;
         _cachedWatchedDoorKey = string.Empty;
-        _hasCachedDownedSignature = false;
-        _cachedDownedSignature = 0;
         _exitPointerDoorKey = string.Empty;
 
         _staleDoorVisualKeys.Clear();
@@ -2356,7 +2247,7 @@ public partial class LevelExitSync :
         _nearestExitCacheTarget = null;
     }
 
-    private bool TryGetCachedNearestExitTarget(Hero hero, Level level, out Entity? target, out bool insideCircle)
+    private bool TryGetCachedNearestExitTarget(Entity hero, Level level, out Entity? target, out bool insideCircle)
     {
         target = null;
         insideCircle = false;
@@ -2392,7 +2283,7 @@ public partial class LevelExitSync :
         return true;
     }
 
-    private void CacheNearestExitTarget(Level level, Hero hero, Entity? target, bool insideCircle)
+    private void CacheNearestExitTarget(Level level, Entity hero, Entity? target, bool insideCircle)
     {
         _nearestExitCacheLevel = level;
         _nearestExitCacheHasValue = true;
@@ -2453,29 +2344,7 @@ public partial class LevelExitSync :
         _exitPointerDirty = true;
     }
 
-    private bool RefreshDownedSignature(int localId)
-    {
-        unchecked
-        {
-            var signature = 17;
-            foreach (var userId in _activePlayerIds)
-            {
-                var downed = IsPlayerDownedForExit(userId, localId) ? 1 : 0;
-                var combined = (userId * 397) ^ downed;
-                signature += combined;
-                signature ^= combined;
-            }
-
-            if (_hasCachedDownedSignature && signature == _cachedDownedSignature)
-                return false;
-
-            _cachedDownedSignature = signature;
-            _hasCachedDownedSignature = true;
-            return true;
-        }
-    }
-
-    private void EnsureReadyStateCache(NetNode net)
+    private void EnsureReadyStateCache()
     {
         if (!_readyStateCacheDirty)
             return;
@@ -2484,8 +2353,6 @@ public partial class LevelExitSync :
         foreach (var state in _playerStates.Values)
         {
             if (state.UserId <= 0)
-                continue;
-            if (IsPlayerDownedForExit(state.UserId, net.id))
                 continue;
             if (!state.Pressed || !state.InsideCircle)
                 continue;
@@ -2498,7 +2365,7 @@ public partial class LevelExitSync :
                 _readyPlayerCounts[state.DoorKey] = 1;
         }
 
-        _cachedExpectedPlayerCount = ComputeExpectedPlayerCount(net);
+        _cachedExpectedPlayerCount = ComputeExpectedPlayerCount();
         _readyStateCacheDirty = false;
     }
 

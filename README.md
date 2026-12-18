@@ -10,11 +10,25 @@ English • [Русский](README_ru.md)
 The mod adds **co-op / multiplayer gameplay** via a **local or virtual network**:  
 one player hosts a server, another connects — and both players can **play through levels together in real time**.
 
-**Two players on one Windows PC** — open **Play multiplayer → Create local lobby**. Choose names, two different multiplayer slots and controls, then create the lobby. Player 2 joins automatically in the right half of the host window. [Local co-op controls (RU)](local-play/LOCAL-COOP.md)
+**Two players on one Windows PC** — open **Play multiplayer → Create local lobby**. Choose names, two different multiplayer slots and controls, then create the lobby. Player 2 joins automatically. The game uses separate displays on an extended desktop and splits the screen on a single monitor. Press **F8** to cycle layouts. Open **Settings → Player 2 controls** before or during a run to rebind keyboard keys or gamepad buttons. Changes apply immediately and are saved separately from Player 1. Choose the PS2 USB adapter layout in the lobby controls. **F9** swaps the two views without changing controls. [Local co-op controls (RU)](local-play/LOCAL-COOP.md)
 
-Both players need protocol 31. Each player's two weapon slots are restored when their character reappears. KingSkin follows the owner's animation frames during attacks and cutscenes.
+All players need protocol 33. Opening a key or gold door opens the passage for the whole team. Each player's two weapon slots are restored when their character reappears. KingSkin follows the owner's animation frames during attacks and cutscenes.
+
+You can see your teammates' grenade explosions, pets and deployed turrets. Each player controls their own pet, even with identical skills. Only the player who placed a turret can power it.
 
 Shrine guardians share health and death, and each player picks up their own rune. A teammate who enters the room later can still collect their drop.
+
+When you die, you control a free-moving homunculus. Return to your body so a teammate can hold Interact and spend one flask charge to revive you. Or crawl to the same exit as your team. In the passage, follow your teammate through the Collector's gate to the pile of corpses next to Guillain. Interact with the pile to choose an unlocked outfit. You keep your equipment and scrolls and lose your gold when you confirm. If everyone loses their body, the run ends.
+
+### Continue and teamwork
+
+Choose the same multiplayer slot when you rejoin. The host supplies the world. Your inventory, skills, mutations, health, flask charges, currency, blueprints and Legendary Forge progress are saved on your computer under `save/MSave/characters`. Keep this directory with your saves. If the main character file is missing or damaged, the mod tries its backup. With no usable copy you start with a basic sword. A downed player still needs a body after reconnecting.
+
+- Press **F2** to mark a nearby item, exit, switch or your position.
+- Press **F3** near a plate or switch. Your teammate has five seconds to do the same at a mechanism.
+- Dropping a backpack weapon or swapping equipment leaves the item on the ground for your teammates. Taking or recycling it removes it for everyone.
+
+On a shared keyboard, Player 2 uses **F6** for pings and **F7** for mechanisms.
 
 ---
 

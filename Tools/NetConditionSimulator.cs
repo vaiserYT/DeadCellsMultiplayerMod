@@ -11,7 +11,7 @@ namespace DeadCellsMultiplayerMod.Tools;
 /// out of order and no packet is too big. Almost every sync bug this mod has had needs one of
 /// those to show, which is why "works locally" has told so little about "works online".
 ///
-/// Off unless the environment variable DCCM_NET_SIM is set when the game starts, for example
+/// Restricted to beta test harness processes with an explicit DCCM_NET_SIM value, e.g.
 ///     DCCM_NET_SIM=delay=120,jitter=40,loss=3
 /// (one-way delay and jitter in milliseconds, loss in percent). It then treats every received
 /// line the way the Steam transport would have carried it:
@@ -40,6 +40,7 @@ internal static class NetConditionSimulator
     {
         try
         {
+            if (BuildInfo.Channel != "beta" || !TestHarness.Enabled) return;
             var raw = Environment.GetEnvironmentVariable(EnvVar);
             if (string.IsNullOrWhiteSpace(raw))
                 return;

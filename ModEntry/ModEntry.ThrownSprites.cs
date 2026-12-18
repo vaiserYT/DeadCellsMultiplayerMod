@@ -15,8 +15,16 @@ public partial class ModEntry
         public readonly HSprite Sprite = sprite;
         public NetNode.WeaponFx Sample = first;
         public long Received;
+        public double SampleFrame;
         public double X = first.X, Y = first.Y;
         public ProjectileMotion Motion;
+        public dc.ui.LifeBar? Bar;
+        public void Remove()
+        {
+            Bar?.destroy();
+            Bar = null;
+            if (!Sprite.destroyed) Sprite.remove();
+        }
     }
 
     private readonly Dictionary<(int Owner, int Track), RemoteThrow> _thrownSprites = new();
@@ -26,7 +34,7 @@ public partial class ModEntry
 
     internal void TrackThrow(dc.Entity entity, dc.Entity from)
     {
-        if (!OwnsVisual(from) || _net?.IsAlive != true) return;
+        if (_net?.IsAlive != true || (!OwnsVisual(from) && !IsOwnedSkillSource(from))) return;
         int index = Array.IndexOf(_throws, null);
         if (index >= 0)
         {
@@ -51,9 +59,10 @@ public partial class ModEntry
     private void ClearThrows()
     {
         Array.Clear(_throws);
+        ClearSkillActors();
         Array.Clear(_arrows);
         foreach (var item in _thrownSprites.Values)
-            try { item.Sprite.remove(); } catch { }
+            try { item.Remove(); } catch { }
         _thrownSprites.Clear();
         _throwLevel = 0;
         _lastLocalWeaponUse = 0;
@@ -66,6 +75,8 @@ public partial class ModEntry
         nint ptr = me?._level?.HashlinkPointer ?? 0;
         if (_throwLevel != 0 && _throwLevel != ptr) ClearThrows();
         _throwLevel = ptr;
+        try { TickSkillActors(net, level, branch, now); }
+        catch (Exception ex) { LogVisualSyncFailureOnce("skill actors", ex); }
         TickArrows(net, level, branch, now);
 
         for (int i = 0; i < _throws.Length; i++)
@@ -125,30 +136,39 @@ public partial class ModEntry
     private void DrawThrow(NetNode.WeaponFx fx, HSprite body, long received)
     {
         var key = (fx.Owner, fx.Speed);
-        if (fx.Kind == EffectKind.ProjectileEnd)
+        if (fx.Kind is EffectKind.ProjectileEnd or EffectKind.SkillEnd)
         {
-            if (_thrownSprites.Remove(key, out var old)) old.Sprite.remove();
+            if (_thrownSprites.Remove(key, out var old)) old.Remove();
             return;
         }
         // The fireball entity carries a placeholder sprite. Vanilla draws
         // its visible core with particles rather than with that texture.
-        if (fx.Hit && me?._level?.fx is { } world)
+        if (!fx.IsSkill && fx.Hit && me?._level?.fx is { } world)
         {
             world.fireEmber(fx.X, fx.Y, fx.OffsetX < 0 ? -1 : 1, 8, 8);
         }
-        var lib = ThrowLibrary(fx.Curve);
+        var lib = fx.IsSkill ? SkillLibrary(fx.Curve) : ThrowLibrary(fx.Curve);
         var name = fx.Id.AsHaxeString();
         int frame = fx.Inner ?? -1;
         if (lib?.groups?.get(name) is not LibGroup group || group.frames == null ||
             frame < 0 || frame >= group.frames.length || body.parent == null) return;
         _thrownSprites.TryGetValue(key, out var previous);
         var sprite = previous?.Sprite;
-        if (sprite == null || sprite.destroyed || sprite.parent != body || sprite.lib != lib || sprite.groupName?.ToString() != fx.Id)
+        if (sprite == null || sprite.destroyed || (!fx.IsSkill && sprite.parent != body) ||
+            sprite.lib != lib || (!fx.IsSkill && sprite.groupName?.ToString() != fx.Id) ||
+            previous?.Sample.Style?.Light != fx.Style?.Light || previous?.Sample.Style?.Glow != fx.Style?.Glow)
         {
-            sprite?.remove();
+            previous?.Remove();
             // An ordinary child of the level's LightedLayers defaults to the
             // background. Attach to the visible actor, inverting its transform.
-            sprite = new HSprite(lib, name, ref frame, body);
+            sprite = new HSprite(lib, name, ref frame, fx.IsSkill ? null : body);
+            // A stationary turret may be on screen while its owner is hidden.
+            if (fx.IsSkill)
+            {
+                me!._level.scroller.addChildAt(sprite, dc.Const.Class.DP_ROOM_MAIN);
+                LightSkill(sprite,fx);
+                ApplySkillGlow(sprite,fx.Style?.Glow);
+            }
             var pivot = sprite.pivot;
             pivot.centerFactorX = pivot.centerFactorY = 0.5;
             pivot.usingFactor = true;
@@ -165,10 +185,28 @@ public partial class ModEntry
             if (TestHarness.Enabled && fx.IsArrow) Logger.Information("[WeaponVisual] lodged={Id} track={Track} pos={X},{Y}", fx.Id, fx.Speed, fx.X, fx.Y);
             if (TestHarness.Enabled) Logger.Information("[WeaponVisual] draw throw={Id} pos={X},{Y} scale={SX},{SY}", fx.Id, fx.X,fx.Y,fx.OffsetX,fx.OffsetY);
         }
-        if (sprite.frame != frame) sprite.setFrame(frame);
+        if (fx.IsSkill && sprite.groupName?.ToString() != fx.Id)
+        {
+            bool stop = true;
+            sprite.set(lib,name,ref frame,ref stop);
+        }
+        else if (sprite.frame != frame) sprite.setFrame(frame);
+        if (fx.IsSkill && fx.Trail is { } packed)
+        {
+            sprite.pivot.centerFactorX = ((packed & 255) - 64) / 100.0;
+            sprite.pivot.centerFactorY = (((packed >> 8) & 255) - 64) / 100.0;
+            sprite.alpha = (packed >> 16) / 255.0;
+            if (fx.Style is { } style)
+            {
+                sprite.color.x = (style.Tint>>16)/255.0;
+                sprite.color.y = ((style.Tint>>8)&255)/255.0;
+                sprite.color.z = (style.Tint&255)/255.0;
+            }
+        }
         if (fx.IsArrow) sprite.alpha = (fx.Trail ?? 100) / 100.0;
         previous!.Motion = ProjectileMotion.From(previous.Sample, fx);
         previous.Sample = fx;
+        if (fx.Style?.SawPhase != null) previous.SampleFrame = me!._level.game.ftime;
         previous.Received = received;
     }
 
@@ -179,8 +217,8 @@ public partial class ModEntry
         {
             var fx = entry.Sample;
             var sprite = entry.Sprite;
-            if (now - entry.Received > (fx.IsArrow ? 1800 : 160) || sprite.destroyed ||
-                sprite.parent is not HSprite body || body.destroyed)
+            if (now - entry.Received > (fx.IsSkill ? 850 : fx.IsArrow ? 1800 : 160) || sprite.destroyed ||
+                sprite.parent == null || (!fx.IsSkill && (sprite.parent is not HSprite owner || owner.destroyed)))
             {
                 _expired.Add(key);
                 continue;
@@ -188,15 +226,30 @@ public partial class ModEntry
             // Only the two processes in a shared window have a common clock.
             long at = LocalCoop.LocalSeat.Current != null && fx.SampleAt > 0 ? fx.SampleAt : entry.Received;
             var (x, y) = entry.Motion.Position(fx.X, fx.Y, now - at);
+            if (fx.Style is { } style)
+            {
+                x += style.X;
+                y += style.Y(style.SawPhase == null ? 0 : me!._level.game.ftime - entry.SampleFrame);
+            }
             double dx = x - entry.X, dy = y - entry.Y;
-            if (!fx.IsArrow && fx.Trail is { } trail && dx*dx + dy*dy is > 1 and < 65536)
+            if (!fx.IsSkill && !fx.IsArrow && fx.Trail is { } trail && dx*dx + dy*dy is > 1 and < 65536)
                 me?._level?.fx?.tailLineFree(entry.X, entry.Y, x, y, trail, .95, 1.5, 1.0);
             entry.X = x;
             entry.Y = y;
-            PositionThrow(sprite, body, fx, x, y);
+            if (fx.IsSkill)
+            {
+                sprite.x = x;
+                sprite.y = y;
+                sprite.rotation = (fx.Outer ?? 0) / 1000.0;
+                sprite.scaleX = fx.OffsetX / 100.0;
+                sprite.scaleY = fx.OffsetY / 100.0;
+                sprite.posChanged = true;
+                UpdateSkillBar(entry,x,y);
+            }
+            else PositionThrow(sprite, (HSprite)sprite.parent, fx, x, y);
         }
         foreach (var key in _expired)
-            if (_thrownSprites.Remove(key, out var old) && !old.Sprite.destroyed) old.Sprite.remove();
+            if (_thrownSprites.Remove(key, out var old)) old.Remove();
     }
 
     private static void PositionThrow(HSprite sprite, HSprite body, NetNode.WeaponFx fx, double x, double y)

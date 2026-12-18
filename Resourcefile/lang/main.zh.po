@@ -519,3 +519,42 @@ msgstr "关卡未能与主机同步。请返回菜单并重新加入。"
 
 msgid "Reviving requires a flask charge."
 msgstr "复活队友需要一次血瓶使用次数。"
+
+msgid "Choose a body"
+msgstr "选择身体"
+
+msgid "Choose a new body at the pile of corpses. You will lose your gold."
+msgstr "在尸堆旁选择新的身体。你将失去所有金币。"
+
+msgid "Return to your body for revival, or crawl to the exit."
+msgstr "回到自己的身体旁等待复活，或爬到出口。"
+
+msgid "Seeking body"
+msgstr "寻找身体"
+
+msgid "Revive"
+msgstr "复活"
+
+msgid "Head away"
+msgstr "头部太远"
+
+msgid "Stand by a plate or switch."
+msgstr "请靠近踏板或开关。"
+
+msgid "Ready for 5 seconds. Waiting for your teammate."
+msgstr "已就绪，等待队友操作。有效期为 5 秒。"
+
+msgid "Activated together!"
+msgstr "已共同启动！"
+
+msgid "{0} is ready at a switch."
+msgstr "{0} 已在开关处就绪。"
+
+msgid "{0} marked a location."
+msgstr "{0} 标记了一个位置。"
+
+msgid "No character save found. You have starter gear."
+msgstr "未找到角色存档，已发放初始装备。"
+
+msgid "Character save unavailable. Starter gear only. Saving disabled."
+msgstr "无法读取角色存档，已发放初始装备并禁用保存。"

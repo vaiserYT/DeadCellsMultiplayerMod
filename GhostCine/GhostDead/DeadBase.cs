@@ -12,6 +12,8 @@ namespace DeadCellsMultiplayerMod
         private readonly Hero _hero;
         private HeroDeadCorpse? _corpse;
         private Homunculus? _homunculus;
+        private dc.ui.Pointer? _guide;
+        private bool _separated;
         private bool _lethalFallStarted;
         private bool _anchoredGroundedPoseApplied;
         private long _lethalFallStartedTicks;
@@ -32,6 +34,8 @@ namespace DeadCellsMultiplayerMod
         private const double AnchoredCorpseMaxHorizontalDriftPx = 48.0;
         private const double AnchoredCorpseMaxDownwardDriftPx = 96.0;
 
+        internal Homunculus? Head => _homunculus is { destroyed: false } h ? h : null;
+
         public DeadBase(Hero hero, GhostKing? king)
         {
             _DeadBase.EnterGhostDead(this, hero, king);
@@ -39,7 +43,7 @@ namespace DeadCellsMultiplayerMod
 
             CaptureHeroVisibility();
             HideHero();
-            CreateCorpse();
+            if (!ModEntry.WaitingForBody) CreateCorpse();
             SuppressCineEffects();
             EnsureViewportTracksHero(immediate: true);
         }
@@ -56,6 +60,14 @@ namespace DeadCellsMultiplayerMod
 
             SuppressCineEffects();
 
+            if (_hero._level?.game?.curCine is { destroyed: false } scene &&
+                scene.HashlinkPointer != HashlinkPointer && scene is not RemoteDownedCorpse)
+            {
+                // Let boss intros and phase changes own their camera and controller.
+                if (Head?.controller is { } controller) controller.manualLock = true;
+                return;
+            }
+
             var hasLiveHomunculus = HasLiveHomunculus();
 
             try { _hero.cancelVelocities(); } catch { }
@@ -66,10 +78,16 @@ namespace DeadCellsMultiplayerMod
             try { _hero.cancelSkillControlLock(); } catch { }
 
             HideHero();
-            EnsureCorpse();
+            if (!ModEntry.WaitingForBody) EnsureCorpse();
             EnsureHomunculus();
             MaintainLocalHomunculusControl();
-            EnsureCorpseFalling();
+            var goal = ModEntry.WaitingForBody ? ModEntry.PileTarget : _corpse;
+            if (Head != null && goal is { destroyed: false } && (_guide == null || _guide.destroyed))
+            {
+                _guide = new dc.ui.Pointer(goal, "".AsHaxeString(), 99999, ModEntry.WaitingForBody ? 0x61EFD1 : 0xFF9945)
+                    { killOnReach = false, closeDistCase = 3 };
+            }
+            if (!ModEntry.WaitingForBody) EnsureCorpseFalling();
             EnsureViewportTracksHero(immediate: false);
         }
 
@@ -77,6 +95,8 @@ namespace DeadCellsMultiplayerMod
         {
             base.onDispose();
             RestoreCineState();
+            try { _guide?.destroy(); } catch { }
+            _guide = null;
             DisposeCorpse();
             DisposeHomunculus();
             RestoreHeroVisibility();
@@ -92,8 +112,24 @@ namespace DeadCellsMultiplayerMod
 
         private void EnsureHomunculus()
         {
-            // Fake-death flow no longer uses Homunculus.
-            DisposeHomunculus();
+            if (Head != null || !ModEntry.IsLocalPlayerDowned() ||
+                MultiplayerModUI.LevelExit.LevelExitSync.TransitionInProgress) return;
+            var level = _hero._level;
+            if (level?.game?.hero?.HashlinkPointer != _hero.HashlinkPointer) return;
+            // A free, playable vanilla homunculus. No rune, leash, cooldown
+            // or skill owner. Its own ControllerAccess remains live.
+            var hom = new Homunculus(level, _hero.cx, _hero.cy, false, false, null);
+            _homunculus = hom;
+            hom.init();
+            hom.setPosCase(_hero.cx, _hero.cy, _hero.xr, _hero.yr);
+            hom.cancelVelocities();
+            if (!_separated && !ModEntry.WaitingForBody)
+            {
+                _separated = true;
+                ModEntry.PlayBodyFx(_hero, (hom.cx + hom.xr) * 24, (hom.cy + hom.yr) * 24, false);
+                hom.dy = -.21;
+            }
+            EnsureViewportTracksHero(true);
         }
 
         private void CreateCorpse()
@@ -627,38 +663,13 @@ namespace DeadCellsMultiplayerMod
             return false;
         }
 
-        private void CreateHomunculus(HeroDeadCorpse corpse)
-        {
-            _homunculus = null;
-        }
-
-        private bool HasLiveHomunculus()
-        {
-            return false;
-        }
+        private bool HasLiveHomunculus() => Head != null;
 
         private void MaintainLocalHomunculusControl()
         {
-            // No-op: local fake-death should not create/control Homunculus.
-        }
-
-        private static dc.tool.mainSkills.Homunculus? GetHomunculusSkill(Hero? hero)
-        {
-            if (hero == null)
-                return null;
-
-            try
-            {
-                var manager = hero.mainSkillsManager;
-                if (manager == null)
-                    return null;
-
-                return manager.getMainSkill(dc.tool.mainSkills.Homunculus.Class) as dc.tool.mainSkills.Homunculus;
-            }
-            catch
-            {
-                return null;
-            }
+            if (Head is not { } hom) return;
+            if (_hero.controller != null) _hero.controller.manualLock = true;
+            if (hom.controller != null) hom.controller.manualLock = ModEntry.ChoosingBody;
         }
 
         private static void KeepCorpseActive(HeroDeadCorpse corpse)
@@ -729,10 +740,12 @@ namespace DeadCellsMultiplayerMod
 
         public bool TryGetHomunculusPixelPosition(out double x, out double y)
         {
-            // Keep network/revive logic compatible by mirroring corpse position
-            // when fake-death head is disabled.
-            if (TryGetCorpsePixelPosition(out x, out y))
-                return true;
+            if (Head is { } hom)
+            {
+                x = (hom.cx + hom.xr) * 24;
+                y = (hom.cy + hom.yr) * 24;
+                return double.IsFinite(x) && double.IsFinite(y);
+            }
 
             x = 0;
             y = 0;
@@ -741,23 +754,8 @@ namespace DeadCellsMultiplayerMod
 
         public bool TryGetHomunculusAnim(out string? anim)
         {
-            anim = null;
-            return false;
-        }
-
-        public bool IsHomunculusNearCorpse(double maxDistancePx)
-        {
-            if (maxDistancePx <= 0)
-                return false;
-
-            if (!TryGetCorpsePixelPosition(out var corpseX, out var corpseY))
-                return false;
-            if (!TryGetHomunculusPixelPosition(out var headX, out var headY))
-                return false;
-
-            var dx = headX - corpseX;
-            var dy = headY - corpseY;
-            return dx * dx + dy * dy <= maxDistancePx * maxDistancePx;
+            anim = Head?.spr?.groupName?.ToString();
+            return !string.IsNullOrEmpty(anim);
         }
 
         public bool IsCorpseInLethalFall()
@@ -1027,8 +1025,9 @@ namespace DeadCellsMultiplayerMod
                 if (viewport == null)
                     return;
 
-                if (!ReferenceEquals(viewport.tracked, _hero))
-                    viewport.track(_hero, immediate);
+                dc.Entity target = (dc.Entity?)Head ?? _hero;
+                if (viewport.tracked?.HashlinkPointer != target.HashlinkPointer)
+                    viewport.track(target, immediate);
             }
             catch
             {
@@ -1129,7 +1128,9 @@ namespace DeadCellsMultiplayerMod
             {
             }
 
-            try { hom.dispose(); } catch { }
+            // destroy() queues the native disposal. A second dispose would
+            // release the same controller twice.
+            try { if (_hero.controller != null) _hero.controller.manualLock = false; } catch { }
         }
 
         private static void RemoveFromHomunculusSkillEntityList(Homunculus hom)

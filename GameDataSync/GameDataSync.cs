@@ -410,6 +410,7 @@ namespace DeadCellsMultiplayerMod
             _isCustom = isCustom;
             _mode = mode;
             _launch = gdata;
+            if (net != null) LobbySession.ApplySlotProgress(self);
             self.pickDeathItem();
             SendHeroSkin(self, net);
             SendHeroHeadSkin(self, net);

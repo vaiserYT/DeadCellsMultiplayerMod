@@ -8,6 +8,22 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 {
     internal sealed partial class MobLifecycle
     {
+        // Vanilla draws fxLethalFall for any death below the camera. A sleeping
+        // replica can wake minutes after the kill, under a completely different
+        // camera. Scope the filter to this exact victim, never to other deaths
+        // caused by its onDie, and keep vanilla loot and kill callbacks intact.
+        [ThreadStatic] private static nint s_replayedVictim;
+
+        internal void Hook_Fx_outOfScreenDeath(dc.Hook_Fx.orig_outOfScreenDeath orig,
+            dc.Fx fx, dc.Entity victim, int color)
+        {
+            bool replayed = s_replayedVictim != 0 && victim?.HashlinkPointer == s_replayedVictim;
+#if DCMM_BETA
+            TestDeaths.FallEffect(replayed);
+#endif
+            if (!replayed) orig(fx, victim, color);
+        }
+
         /// <summary>State carried from before the vanilla death call to after it.</summary>
         private struct MobDieContext
         {
@@ -87,7 +103,14 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return;
 
             MarkVanillaDeathRan(self);
+#if DCMM_BETA
+            var trace = TestDeaths.Before(self, context.ShouldSendDie ? context.DieSyncId : context.LifecycleNetId,
+                context.AuthoritativeClientDeath, suppressMobHitSendDepth > 0);
+#endif
             orig(self);
+#if DCMM_BETA
+            TestDeaths.After(trace);
+#endif
 
             try
             {

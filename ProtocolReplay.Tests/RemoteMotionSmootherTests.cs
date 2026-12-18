@@ -9,6 +9,43 @@ namespace DeadCellsMultiplayerMod.ProtocolReplay.Tests;
 /// </summary>
 public sealed class RemoteMotionSmootherTests
 {
+    [Fact]
+    public void StableBuildNeverSimulatesPacketDelay()
+    {
+        if (BuildInfo.Channel == "stable")
+            Assert.False(Tools.NetConditionSimulator.Enabled);
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1", 19374, false)]
+    [InlineData("127.0.0.1", null, true)]
+    [InlineData("127.0.0.1", 19375, true)]
+    [InlineData("0.0.0.0", null, true)]
+    [InlineData("192.168.1.2", 19374, true)]
+    public void OnlyTheLocalCoopSessionSkipsSmoothing(string address, int? seatPort, bool expected)
+    {
+        var endpoint = new System.Net.IPEndPoint(System.Net.IPAddress.Parse(address), 19374);
+        Assert.Equal(expected, NetNode.ShouldSmoothTcpMotion(endpoint, seatPort));
+    }
+
+    [Fact]
+    public void DirectPlaybackUsesTheLatestFrameWithoutPredictionEvenAfterChangingBiome()
+    {
+        var motion = new RemoteMotionSmoother(buffered: false);
+        for (int pass = 0; pass < 2; pass++)
+        {
+            motion.Add(100, 102, 12, 25);
+            motion.Add(116, 130, 24, 27);
+            motion.Add(111, 131, 17, 25);
+            Assert.Equal(0, motion.DelayMs);
+            Assert.Equal(1, motion.Count);
+            Assert.True(motion.TryGet(165, out var x, out var y));
+            Assert.Equal(24, x);
+            Assert.Equal(27, y);
+            motion.Reset();
+        }
+    }
+
     [Theory]
     [InlineData("Prison", "Prison", 1234.5)]
     [InlineData("Prison|A\r\n", "Prison/A", 1234.5)]

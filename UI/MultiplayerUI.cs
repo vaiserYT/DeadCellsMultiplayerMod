@@ -320,7 +320,7 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
                             slot.LastStatus = null; // force the label to switch to/from DOWNED
                         }
                     }
-                    UpdateLifeBar(slot, remote.Life, remote.MaxLife, remote.Lif, remote.BonusLife, remote.Recover);
+                    UpdateLifeBar(slot, remote.Life, remote.MaxLife, remote.Lif, remote.BonusLife, remote.Recover, ModEntry.PartnerStatus(remote.Id));
                     _slotActive[slotIndex] = true;
                 }
             }
@@ -727,13 +727,13 @@ namespace DeadCellsMultiplayerMod.MultiplayerModUI.lifeUI
             }
         }
 
-        private static void UpdateLifeBar(LifeSlot slot, int life, int maxLife, int lif, int bonusLife, int recover)
+        private static void UpdateLifeBar(LifeSlot slot, int life, int maxLife, int lif, int bonusLife, int recover, string? downStatus = null)
         {
             var safeMaxLife = System.Math.Max(1, maxLife);
             var safeLife = System.Math.Max(0, System.Math.Min(life, safeMaxLife));
             var safeLif = System.Math.Max(0, System.Math.Min(lif <= 0 ? safeLife : lif, safeMaxLife));
             var percent = safeMaxLife <= 0 ? 0 : (int)System.Math.Round((safeLife * 100.0) / safeMaxLife);
-            var status = !slot.UsesArt ? $"{percent}%" : slot.Downed ? "DOWNED" : $"{safeLife} / {safeMaxLife}";
+            var status = downStatus ?? (!slot.UsesArt ? $"{percent}%" : $"{safeLife} / {safeMaxLife}");
 
             if (slot.LastLife == safeLife &&
                 slot.LastMaxLife == safeMaxLife &&

@@ -153,6 +153,11 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             }
 
             var isBoss = BossSyncHelpers.IsBossMob(mob);
+            // MOBDIE and a zero-HP snapshot can also arrive on the wake frame,
+            // before the deferred queue runs. Both confirm the same remote kill.
+            // Neither packet identifies a real fall relative to this camera.
+            var previousVictim = s_replayedVictim;
+            if (!isBoss) s_replayedVictim = mob.HashlinkPointer;
             authoritativeClientMobDieDepth++;
             if (isBoss)
                 authoritativeClientBossDieDepth++;
@@ -165,6 +170,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 if (isBoss)
                     authoritativeClientBossDieDepth--;
                 authoritativeClientMobDieDepth--;
+                s_replayedVictim = previousVictim;
             }
         }
     }

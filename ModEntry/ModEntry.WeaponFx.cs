@@ -45,6 +45,7 @@ public partial class ModEntry
 
     private void HookWeaponVisuals()
     {
+        HookSkillEffects();
         HookArrows();
         dc.Hook_Fx.aoeFire += (orig, fx, x, y, oil) =>
         {
@@ -84,11 +85,13 @@ public partial class ModEntry
         dc.Hook_Fx.fireThrow += (orig, fx, x, y, dir, range, follow) =>
         {
             orig(fx, x, y, dir, range, follow);
+            if (IsOwnedSkillSource(follow)) SkillEffect(EffectKind.TurretFlame,x,y,dir,range);
             if (OwnsVisual(follow)) SendImpact(EffectKind.FireStream, x, y, dir, range);
         };
         dc.Hook_Fx.shoot += (orig, fx, x, y, angle, color) =>
         {
             orig(fx, x, y, angle, color);
+            if (NearSkill(x,y)) SkillEffect(EffectKind.TurretFlash,x,y,0,0,color,angle:angle);
             // Fx.shoot has no owner. Only relay flashes at the local player's hand.
             if (!_drawingEffect && me?.spr is { } body && Math.Abs(x - body.x) <= 48 && Math.Abs(y - body.y) <= 56)
                 SendImpact(EffectKind.Shot, x, y, color: color, curve: Math.IEEERemainder(angle, Math.Tau) * 80);
@@ -137,6 +140,7 @@ public partial class ModEntry
             {
                 var result = orig(fx, actor, info, speed, custom, inner, outer);
                 if (!nested && OwnsVisual(actor)) SendSwing(result, speed, inner, outer, null);
+                if (!nested) SendPetSwing(actor,result?.groupName,inner,outer,speed);
                 return result;
             }
             finally { _insideWeaponAnim = nested; }
@@ -146,6 +150,7 @@ public partial class ModEntry
         {
             var result = orig(fx, actor, id, speed, offset, inner, outer);
             if (!_insideWeaponAnim && OwnsVisual(actor)) SendSwing(result, 1, inner, outer, offset);
+            if (!_insideWeaponAnim) SendPetSwing(actor,id,inner,outer,1);
             return result;
         };
     }
@@ -156,11 +161,11 @@ public partial class ModEntry
     private void SendImpact(EffectKind kind, double x, double y, double dx = 0, double dy = 0,
         int? color = null, int? endColor = null, double curve = 0, bool hit = false)
     {
-        if (_lastLocalWeaponUse == 0 || _drawingEffect || KingWeaponSupport.IsInKingContext || _net is not { IsAlive: true } net ||
-            Environment.TickCount64 - _lastLocalWeaponUse > 3500) return;
+        if (_drawingEffect || KingWeaponSupport.IsInKingContext || _net is not { IsAlive: true } net ||
+            (kind < EffectKind.Blast && !_inSkillTrigger && (_lastLocalWeaponUse == 0 || Environment.TickCount64 - _lastLocalWeaponUse > 3500))) return;
         try
         {
-            if (me?.spr is not { } body || System.Math.Abs(x - body.x) > 400 || System.Math.Abs(y - body.y) > 160 ||
+            if (me?.spr is not { } body || (kind < EffectKind.Blast && !_inSkillTrigger && (System.Math.Abs(x - body.x) > 400 || System.Math.Abs(y - body.y) > 160)) ||
                 !TryGetLocalLevelContext(out var level, out var branch)) return;
             if (kind >= EffectKind.Fire)
             {
@@ -209,30 +214,35 @@ public partial class ModEntry
                 clientLastDownedOffsets[i] || clients[i] is not { destroyed: false } ghost) continue;
             if (fx.Kind != EffectKind.Swing)
             {
-                bool projectile = fx.Kind == EffectKind.Projectile;
-                if (ghost.spr == null || (fx.Kind != EffectKind.ProjectileEnd &&
+                bool projectile = fx.Kind == EffectKind.Projectile || fx.Kind >= EffectKind.Blast || fx.Kind == EffectKind.FireNova;
+                if (ghost.spr == null || (!fx.IsSkill && fx.Kind != EffectKind.ProjectileEnd &&
                     (System.Math.Abs(fx.X - ghost.spr.x) > (projectile ? 1200 : 512) ||
                      System.Math.Abs(fx.Y - ghost.spr.y) > (projectile ? 720 : 256)))) continue;
                 var world = ghost._level.fx;
                 _drawingEffect = true;
                 try
                 {
-                    if (TestHarness.Enabled && fx.Kind is (>= EffectKind.Fire and < EffectKind.Projectile) or >= EffectKind.Shot)
+                    if (TestHarness.Enabled && !fx.IsSkill && fx.Kind is (>= EffectKind.Fire and < EffectKind.Projectile) or >= EffectKind.Shot)
                         Logger.Information("[WeaponVisual] receive={Effect} oil={Oil}", fx.Kind, fx.Hit);
                     switch (fx.Kind)
                     {
                         case EffectKind.Projectile:
                         case EffectKind.ProjectileEnd:
+                        case EffectKind.SkillPart:
+                        case EffectKind.SkillEnd:
                             DrawThrow(fx, ghost.spr, receivedAt);
                             break;
+                        case >= EffectKind.Blast:
+                            DrawSkillBlast(world, fx);
+                            break;
                         case EffectKind.ItemCharge:
-                            world.majorItemCharge(fx.X, fx.Y, fx.Inner ?? 0xffffff, Math.Min(2, fx.Speed/1000.0));
+                            world.majorItemCharge(fx.X + ghost.Actions.SceneOffset, fx.Y, fx.Inner ?? 0xffffff, Math.Min(2, fx.Speed/1000.0));
                             break;
                         case EffectKind.ItemShine:
-                            world.majorItemShine(fx.X, fx.Y, fx.Inner ?? 0xffffff);
+                            world.majorItemShine(fx.X + ghost.Actions.SceneOffset, fx.Y, fx.Inner ?? 0xffffff);
                             break;
                         case EffectKind.ItemPick:
-                            world.majorItemPick(fx.X, fx.Y, fx.Inner ?? 0xffffff);
+                            world.majorItemPick(fx.X + ghost.Actions.SceneOffset, fx.Y, fx.Inner ?? 0xffffff);
                             break;
                         case EffectKind.Shot:
                             world.shoot(fx.X, fx.Y, fx.Curve / 80.0, fx.Inner ?? 0xffffff);
@@ -257,6 +267,7 @@ public partial class ModEntry
                             break;
                         case EffectKind.FireNova:
                             world.fireNova(fx.X, fx.Y, Math.Clamp(fx.OffsetX, 1, 240));
+                            if (TestHarness.Enabled) _skillEffects[fx.Kind] = _skillEffects.GetValueOrDefault(fx.Kind)+1;
                             break;
                         case EffectKind.Sparks:
                             world.minimothGroundSparks(ghost, fx.Inner ?? 0xffffff, Math.Clamp(fx.OffsetY, 1, 24), fx.OffsetX);

@@ -102,6 +102,7 @@ public partial class ModEntry
 
     internal static Homunculus? PlayerHomunculus(Hero hero, bool includeCinematic = false)
     {
+        if (Instance?._localDeadCine?.Head is { } freeHead) return freeHead;
         // The level's native Homunculus bucket also holds scripted detachments
         // without a source skill. Only consider those during an active cinematic.
         if (hero._level?.entitiesByClass?.get(17969) is not dc.hl.types.ArrayObj list) return null;
@@ -126,8 +127,8 @@ public partial class ModEntry
             _pickup = null;
             _cell = null;
         }
-        if (_localFakeDead || hero.destroyed) return clear;
-        dc.h2d.Object? prop = _cell is { destroyed: false } ? _cell.c?.root : PickupIcon();
+        if (hero.destroyed || (_localFakeDead && _localDeadCine?.Head == null)) return clear;
+        dc.h2d.Object? prop = _localFakeDead ? null : _cell is { destroyed: false } ? _cell.c?.root : PickupIcon();
         if (prop is { parent: not null, visible: true })
         {
             return new(now, level, branch, _cell != null ? ActionKind.BossCell : ActionKind.Pickup,
@@ -195,8 +196,11 @@ public partial class ModEntry
             if (ghost == null) continue;
             try
             {
-                var sample = ghost.destroyed || clientLastDownedOffsets[i] || !ghost.visible
+                bool down = _remoteDowned.ContainsKey(clientIds[i]);
+                var sample = ghost.destroyed || (!down && (clientLastDownedOffsets[i] || !ghost.visible))
                     ? default : net.GetKingAction(clientIds[i], level, branch, now);
+                if (down && (sample.To.Kind != ActionKind.Homunculus || (sample.To.D & 2) != 0))
+                    sample = default;
                 ghost.Actions.Update(ghost, sample);
             }
             catch (Exception ex)

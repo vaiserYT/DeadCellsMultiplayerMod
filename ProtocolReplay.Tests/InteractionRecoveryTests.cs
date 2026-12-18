@@ -5,6 +5,15 @@ namespace DeadCellsMultiplayerMod.ProtocolReplay.Tests;
 
 public sealed class InteractionRecoveryTests
 {
+    [Fact]
+    public void PaymentCannotJumpToAnAdjacentDoor()
+    {
+        Assert.True(InteractionState.SameDoorAnchor(100, 200, 100.01, 200, 24));
+        Assert.False(InteractionState.SameDoorAnchor(100, 200, 124, 200, 24));
+        Assert.False(InteractionState.SameDoorAnchor(100, 200, 100, 176, 24));
+        Assert.False(InteractionState.SameDoorAnchor(100, 200, double.NaN, 200, 24));
+    }
+
     [Theory]
     [InlineData(true, false, true, -1, "state_open_locked:-1")]
     [InlineData(true, false, false, 1, "state_closed_locked")]

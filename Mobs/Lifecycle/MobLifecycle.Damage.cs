@@ -150,6 +150,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         internal void Hook_Mob_onDamage(Hook_Mob.orig_onDamage orig, Mob self, AttackData i)
         {
+#if DCMM_BETA
+            TestDeaths.Hit(self, i, suppressMobHitSendDepth > 0);
+#endif
             // This hook wraps every hit on every enemy, from every weapon, skill, trap and DoT. The
             // bookkeeping around the vanilla call is contained: an attack shape the sync code does
             // not understand must cost one hit report, not the whole game.

@@ -160,6 +160,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         private bool IsLocalPlayerDamageSource(Entity? source, Entity? localHero, Entity? gameHero)
         {
+            if (ModEntry.IsOwnedSkillSource(source)) return true;
             if (source == null)
                 return false;
 

@@ -36,6 +36,17 @@ public sealed class KingActionTests
         Assert.False(ActionSample.TryRead(line, out _, out _));
 
     [Fact]
+    public void DirectPlaybackHasNoExtraActionDelay()
+    {
+        var track = new NetNode.ActionTrack(buffered: false);
+        track.Add(Scroll(1000), 2000);
+        track.Add(Scroll(1020, 60), 2040);
+        var frame = track.Read("PrisonStart", 0, 2040);
+        Assert.Equal(60, frame.X);
+        Assert.Equal(1020, frame.From.Sequence);
+    }
+
+    [Fact]
     public void MotionUsesSenderTimeEvenWhenPacketsArriveTogether()
     {
         var track = new NetNode.ActionTrack();

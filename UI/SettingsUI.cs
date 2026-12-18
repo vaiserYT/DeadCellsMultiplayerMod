@@ -54,6 +54,7 @@ public class SettingsUI :
 
         Hook_Options.showMain += Hook_Options_showMain;
         Hook_Options.showCredits += Hook_Options_showCredits;
+        PlayerTwoSettings.Install();
         Hook_Options.onDispose += Hook_Options_onDispose;
         _hooksAttached = true;
     }
@@ -87,6 +88,7 @@ public class SettingsUI :
                 onSelect,
                 Ref<int>.From(ref leftPadding),
                 null);
+            PlayerTwoSettings.AddEntry(self);
         }
         catch (Exception ex)
         {
@@ -109,6 +111,7 @@ public class SettingsUI :
 
     private void Hook_Options_onDispose(Hook_Options.orig_onDispose orig, Options self)
     {
+        PlayerTwoSettings.Close(self);
         bool wasMultiplayerSettings = IsMultiplayerSettingsContext(self);
         orig(self);
 

@@ -12,6 +12,9 @@ internal static class InteractionState
         return dir < 0 ? "state_open:-1" : "state_open:1";
     }
 
+    internal static bool SameDoorAnchor(double x, double y, double remoteX, double remoteY, double tileSize) =>
+        Math.Abs(x - remoteX) < tileSize / 2 && Math.Abs(y - remoteY) < tileSize / 2;
+
     public static string ContextKey(string? levelId, int branchToken) =>
         string.IsNullOrWhiteSpace(levelId) ? string.Empty :
         string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{levelId}#{branchToken}");

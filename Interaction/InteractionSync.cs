@@ -147,6 +147,19 @@ public partial class InteractionSync :
         entry.Logger.Information("\x1b[32m[[InteractionSync] Initializing InteractionSync...]\x1b[0m ");
 
         Hook_Door.init += Hook_Door_init;
+        dc.en.inter.door.Hook_LockedDoorButton.onActivate += (orig, button, by, longPress) =>
+        {
+            var door = button.door;
+            bool closed = door != null && door._closed;
+            orig(button, by, longPress);
+            if (closed) OnDoorPaid(door!, by);
+        };
+        dc.en.inter.door.Hook_MoneyDoor.onActivate += (orig, door, by, longPress) =>
+        {
+            bool closed = door._closed;
+            orig(door, by, longPress);
+            if (closed) OnDoorPaid(door, by);
+        };
         Hook_Door.open += Hook_Door_open;
         Hook_Door.close += Hook_Door_close;
         Hook_Door.onDamage += Hook_Door_onDamage;
@@ -260,6 +273,7 @@ public partial class InteractionSync :
         PollLocalFixtures(ModEntry.me?._level, net);
         PollTrapPhases(ModEntry.me?._level, net);
         PollTimedShooterPhases(ModEntry.me?._level, net);
+        BroadcastPassageGates(net);
 
         if (net.TryConsumeInterDoorEvents(out var doorEvents))
             ApplyAndRelease(doorEvents, ApplyRemoteDoorEvents);
