@@ -263,9 +263,14 @@ public partial class ConnectionUI
         if (n == 0 || !_menuVisible || !set_visible || _promptOpen || promptWasOpen ||
             Environment.TickCount64 < _allowKeysAt) return;
         var key = Key.Class;
-        if (key.isPressed(KeyEnter) && _focus >= 0) { Activate(_targets[_focus]); return; }
+        // LocalSeat translates both physical keyboards and pads to WASD
+        // and jump/confirm. Raw arrows and Enter belong to the guest.
+        bool local = LocalCoop.LocalSeat.Current != null;
+        if ((key.isPressed(KeyEnter) || (local && key.isPressed(32))) && _focus >= 0) { Activate(_targets[_focus]); return; }
         bool tab = key.isPressed(KeyTab);
-        int step = key.isPressed(KeyDown) || tab ? 1 : key.isPressed(KeyUp) ? -1 : 0;
+        bool down = key.isPressed(KeyDown) || (local && key.isPressed('S'));
+        bool up = key.isPressed(KeyUp) || (local && key.isPressed('W'));
+        int step = down || tab ? 1 : up ? -1 : 0;
         // Tab visits both players in order. Arrows follow the two columns
         // and return to the same player from the shared controls row.
         if (!tab && _page == MenuPage.Seats && _focus >= 0)

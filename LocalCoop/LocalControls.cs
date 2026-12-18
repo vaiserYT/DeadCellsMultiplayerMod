@@ -22,6 +22,23 @@ internal static class LocalControls
     internal static uint KeyboardFrame(uint down, uint taps, uint previous, bool wasFocused) =>
         down | (wasFocused ? taps & ~previous : 0u);
 
+    // Boot.update can run several times per combat tick. A down/up pair
+    // within one tick is otherwise invisible to the weapon controller.
+    // Only bridge the initial press. Never restart the interval on repeat.
+    internal struct WeaponTaps
+    {
+        private long _primaryUntil, _secondaryUntil;
+
+        internal uint Sample(uint raw, uint previous, long now)
+        {
+            const uint primary = 1u << 6, secondary = 1u << 7;
+            var pressed = raw & ~previous;
+            if ((pressed & primary) != 0) _primaryUntil = now + 20;
+            if ((pressed & secondary) != 0) _secondaryUntil = now + 20;
+            return raw | (now < _primaryUntil ? primary : 0) | (now < _secondaryUntil ? secondary : 0);
+        }
+    }
+
     internal static bool HasNumberAlias(ReadOnlySpan<int> keys, int i) =>
         keys[i] is >= 96 and <= 105 && keys[i] == Right[i] && !keys.Contains(keys[i] - 48);
 

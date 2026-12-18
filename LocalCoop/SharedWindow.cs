@@ -191,7 +191,9 @@ internal sealed partial class SharedWindow(MemoryMappedViewAccessor view)
             }
             Log.Information("[LocalCoop] P{Seat} attached to shared window {Owner} using SDL{Major}", seat+1, Owner, sdl.Major);
         }
+        bool changed = layout != _applied;
         _applied = layout;
+        using var pixels = layout.HasFlag(SplitLayout.Monitors) ? new DesktopPixels() : default;
         if (IsIconic(Owner) || !GetClientRect(Owner, out var bounds) || bounds.R < 2 || bounds.B < 2) return false;
         var r = layout.HasFlag(SplitLayout.Monitors)
             ? DisplayArea(seat, layout)
@@ -205,7 +207,11 @@ internal sealed partial class SharedWindow(MemoryMappedViewAccessor view)
             if (point.X == r.X && point.Y == r.Y && current.R-current.L == r.W && current.B-current.T == r.H)
                 return true;
         }
-        SetWindowPos(_child, 0, r.X, r.Y, r.W, r.H, 0x0174); // discard old pixels, keep focus and z-order
+        if (!SetWindowPos(_child, 0, r.X, r.Y, r.W, r.H, 0x0174)) // discard old pixels, keep focus and z-order
+            return false;
+        if (changed && GetClientRect(_child, out var client))
+            Log.Information("[LocalCoop] P{Seat} {Layout} target {X},{Y} {W}x{H}, client {CW}x{CH}",
+                seat+1, layout, r.X, r.Y, r.W, r.H, client.R, client.B);
         return true;
     }
 

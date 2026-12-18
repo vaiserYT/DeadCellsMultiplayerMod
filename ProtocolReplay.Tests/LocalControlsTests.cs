@@ -383,6 +383,24 @@ public sealed class LocalControlsTests
         Assert.False(MobSyncPrimitives.IsRoomSpawn("Archer|Archer"));
     }
 
+    [Fact]
+    public void QuickWeaponTapsReachCombatWithoutExtendingLongHoldsOrMovement()
+    {
+        const uint primary = 64, secondary = 128, walk = 2;
+        LocalControls.WeaponTaps taps = default;
+        Assert.Equal(primary | walk, taps.Sample(primary | walk, 0, 100));
+        Assert.Equal(primary, taps.Sample(0, primary | walk, 106));
+        Assert.Equal(primary | secondary, taps.Sample(secondary, primary, 112));
+        Assert.Equal(secondary, taps.Sample(0, primary | secondary, 120));
+        Assert.Equal(0u, taps.Sample(0, secondary, 132));
+        Assert.Equal(primary, taps.Sample(primary, 0, 145));
+        Assert.Equal(primary, taps.Sample(primary, primary, 800));
+        Assert.Equal(0u, taps.Sample(0, primary, 801));
+        taps.Sample(primary, 0, 900);
+        taps = default; // focus lost or key rebinding
+        Assert.Equal(0u, taps.Sample(0, primary, 901));
+    }
+
     [Theory]
     [InlineData(6)]
     [InlineData(7)]

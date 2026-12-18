@@ -43,7 +43,8 @@ internal sealed partial class LocalSeat
     private uint PadActions(uint mask) => Seat == 1 ? _bindings.MapPad(mask) : mask;
     private ReadOnlySpan<int> PhysicalKeys => Device == Device.KeyboardLeft ? LocalControls.Left : _bindings.Keys;
     private nint _window;
-    private uint _held, _taps;
+    private uint _held, _taps, _physical;
+    private LocalControls.WeaponTaps _weaponTaps;
     private int _pressCount;
     private bool _dispatch, _fault;
     private long _nextLayout;
@@ -52,7 +53,7 @@ internal sealed partial class LocalSeat
     private uint _testMask;
     private int _x, _y, _width, _height;
     private bool _focused;
-    private int? _originalMode;
+    private int? _originalMode, _displayMode;
 
     private static bool _installed;
     private readonly int _parentPid;
@@ -94,7 +95,18 @@ internal sealed partial class LocalSeat
     }
 
     internal static void StartMenuHost(Guid pair, Device device, int port)
-        => Activate(new LocalSeat(pair, 0, device, port, true));
+    {
+        var host = new LocalSeat(pair, 0, device, port, true);
+        Activate(host);
+        // Leave exclusive/borderless mode before another SDL process can take
+        // focus and minimize the host. Keep the saved game options intact.
+        if (Window.Class.getInstance.Invoke()?.window is { } window && window.displayMode != 0)
+        {
+            host._displayMode = window.displayMode;
+            window.set_displayMode(0);
+            Log.Information("[LocalCoop] Host display mode {Mode} -> {Current}", host._displayMode, window.displayMode);
+        }
+    }
 
     private static void Activate(LocalSeat seat)
     {
@@ -140,6 +152,7 @@ internal sealed partial class LocalSeat
     internal void Stop()
     {
         if (MenuHost) _view.Write(12, 1);
+        _weaponTaps = default;
         if (_held != 0)
         {
             _testMask = 0;
@@ -150,11 +163,16 @@ internal sealed partial class LocalSeat
             controller.mode = mode;
         _shared?.Restore(Seat);
         Current = null;
+        if (_displayMode is { } displayMode)
+        {
+            try { Window.Class.getInstance.Invoke()?.window?.set_displayMode(displayMode); }
+            catch (Exception ex) { Log.Warning(ex, "[LocalCoop] Cannot restore host display mode"); }
+        }
         _view.Dispose();
         _page.Dispose();
     }
 
-    internal bool WeaponHeld(int slot) => slot is 0 or 1 && (_held & (1u << (6 + slot))) != 0;
+    internal bool WeaponHeld(int slot) => slot is 0 or 1 && (_physical & (1u << (6 + slot))) != 0;
 
     internal void PublishHost() => _view.Write(8, Port);
     internal int GuestProgress => _view.ReadInt32(SharedWindow.GuestProgress);
@@ -200,6 +218,14 @@ internal sealed partial class LocalSeat
             _focused = MenuHost && !GuestWindowReady
                 ? pid == Environment.ProcessId
                 : _shared?.Focused ?? (pid != 0 && (pid == Environment.ProcessId || pid == _view.ReadInt32(4 * (1 - Seat))));
+            // The two child windows share activation. Restore Heaps input if
+            // SDL delivered a blur while the other renderer was being attached.
+            if (_focused && _shared?.Attached == true && window.wasBlurred)
+            {
+                double x = 0, y = 0;
+                window.wasBlurred = false;
+                window.@event(new Event(new EventKind.EFocus(), ref x, ref y));
+            }
             uint mask = 0;
             int revision = _view.ReadInt32(ProfileRevision);
             if (revision != _revision)
@@ -209,7 +235,8 @@ internal sealed partial class LocalSeat
                 _taps = 0;
             }
             int until = _view.ReadInt32(CaptureUntil);
-            if (until != 0 && unchecked(until - Environment.TickCount) is > 0 and <= 180) mask = 0;
+            bool capturing = until != 0 && unchecked(until - Environment.TickCount) is > 0 and <= 180;
+            if (capturing) mask = 0;
             else if (now < _testUntil) mask = _testMask;
             else if (_focused)
             {
@@ -234,6 +261,11 @@ internal sealed partial class LocalSeat
                     mask = PadActions(ReadPad(Device == Device.Pad1 ? 0 : 1, _bindings));
             }
             _taps = 0;
+            _physical = mask;
+            if (_focused && UsesKeyboard && !capturing)
+                mask = _weaponTaps.Sample(mask, _held, now);
+            else
+                _weaponTaps = default;
             var changes = mask ^ _held;
             if (changes == 0) return;
             _dispatch = true;
@@ -271,7 +303,7 @@ internal sealed partial class LocalSeat
     }
 
     internal object Probe() => new { Seat, shared = _shared?.Attached == true, owner = _shared?.Owner.ToInt64(), device = Device.ToString(), _pressCount, _focused, _fault, _held, _x, _y, _width, _height,
-        left = Key.Class.isDown(65), right = Key.Class.isDown(68), jump = Key.Class.isDown(32) };
+        blurred = Window.Class.getInstance.Invoke()?.wasBlurred, left = Key.Class.isDown(65), right = Key.Class.isDown(68), jump = Key.Class.isDown(32) };
 
 #if DCMM_BETA
     // Simulate two raw joyGetPosEx reports, including a gap in WinMM device IDs.
