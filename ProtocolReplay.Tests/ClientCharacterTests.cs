@@ -13,6 +13,38 @@ public sealed class ClientCharacterTests : IDisposable
         ClientCharacterStore.Save(_folder, state.Key, ClientCharacterStore.Encode(state));
 
     [Fact]
+    public void DeletingBeforeFirstClientCheckpointNeedsNoProfileDirectory()
+    {
+        var characters = Path.Combine(_folder, "characters");
+        LobbySession.DeleteProfile(characters, 2);
+        Assert.False(Directory.Exists(characters));
+    }
+
+    [Fact]
+    public void DeletingSlotResearchIsIdempotentAndPreservesOtherSlots()
+    {
+        var target = Path.Combine(_folder, "slot-2.progress");
+        var neighbor = Path.Combine(_folder, "slot-1.progress");
+        File.WriteAllText(target, "old");
+        File.WriteAllText(neighbor, "keep");
+
+        LobbySession.DeleteProfile(_folder, 2);
+        LobbySession.DeleteProfile(_folder, 2);
+
+        Assert.False(File.Exists(target));
+        Assert.Equal("keep", File.ReadAllText(neighbor));
+    }
+
+    [Fact]
+    public void InaccessibleResearchFileDoesNotCrashSavePicker()
+    {
+        // A directory in place of the file causes an access error on Windows.
+        var blocked = Directory.CreateDirectory(Path.Combine(_folder, "slot-2.progress"));
+        LobbySession.DeleteProfile(_folder, 2);
+        Assert.True(Directory.Exists(blocked.FullName));
+    }
+
+    [Fact]
     public void SpentKeysAndPurchasesRecoverWithOnlyTheirOwnInventoryAndMap()
     {
         Save(Sample);

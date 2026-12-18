@@ -49,6 +49,7 @@ namespace DeadCellsMultiplayerMod
                 return;
 
             Hook__Save.fileName += Hook__Save_fileName;
+            Hook__Save.delete += Hook__Save_delete;
             Hook_TitleScreen.onLeavingSaveMenu += Hook_TitleScreen_onLeavingSaveMenu;
             Hook__SaveChoice.__constructor__ += Hook__SaveChoice___constructor__;
             Hook_SaveChoice.onCopy += Hook_SaveChoice_onCopy;
@@ -264,22 +265,34 @@ namespace DeadCellsMultiplayerMod
 
             if (_pickingLocalHost.HasValue && (!TryGetSelectedSaveSlot(self, out var candidate) || !LocalSlotAllowed(candidate)))
                 return;
-            int? deletedMultiplayerSlot = null;
-            if (_multiplayerSaveMenuKind == MultiplayerSaveMenuKind.MultiplayerSlots &&
-                TryGetSelectedSaveSlot(self, out var selectedSlot))
-            {
-                deletedMultiplayerSlot = selectedSlot;
-            }
-
+            // onDelete only opens the confirmation dialog. Cancelling it must
+            // leave the co-op ID, unlocks and research untouched.
             orig(self);
+        }
 
-            if (deletedMultiplayerSlot.HasValue)
+        private static void Hook__Save_delete(Hook__Save.orig_delete orig, int? slot)
+        {
+            if (_multiplayerSaveMenuKind != MultiplayerSaveMenuKind.MultiplayerSlots)
             {
-                MUser.ClearCoopId(deletedMultiplayerSlot.Value);
-                DeadCellsMultiplayerMod.AdvancedCoop.CoopAdvancedHardening.DeleteUnlockRecord(deletedMultiplayerSlot.Value);
-                DeleteProfile(deletedMultiplayerSlot.Value);
-                NotifyMultiplayerSaveSlotChanged();
+                orig(slot);
+                return;
             }
+
+            int selected = ResolveSaveSlotNumber(slot);
+            if (_pickingLocalHost.HasValue && !LocalSlotAllowed(selected)) return;
+            orig(slot);
+            if (dc.tool.File.Class.exists.Invoke(MakeHLString(GetMultiplayerSaveRelativeFilePath(selected))))
+                return;
+
+            ClearMultiplayerSlotMetadata(selected);
+            NotifyMultiplayerSaveSlotChanged();
+        }
+
+        private static void ClearMultiplayerSlotMetadata(int slot)
+        {
+            MUser.ClearCoopId(slot);
+            DeadCellsMultiplayerMod.AdvancedCoop.CoopAdvancedHardening.DeleteUnlockRecord(slot);
+            DeleteProfile(CharacterFolder, slot);
         }
 
         internal static void Hook_SaveChoice_onDispose(Hook_SaveChoice.orig_onDispose orig, SaveChoice self)
@@ -1036,9 +1049,7 @@ namespace DeadCellsMultiplayerMod
                 EnsureMultiplayerSaveFolderExists();
                 var targetRelativePath = GetMultiplayerSaveRelativeFilePath(targetSlot);
                 dc.tool.File.Class.saveBytes.Invoke(MakeHLString(targetRelativePath), sourceBytes);
-                MUser.ClearCoopId(targetSlot);
-                DeadCellsMultiplayerMod.AdvancedCoop.CoopAdvancedHardening.DeleteUnlockRecord(targetSlot);
-                DeleteProfile(targetSlot);
+                ClearMultiplayerSlotMetadata(targetSlot);
                 return true;
             }
             catch (Exception ex)

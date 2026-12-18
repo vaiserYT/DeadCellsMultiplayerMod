@@ -12,7 +12,7 @@ internal static partial class LobbySession
     private static byte[]? _lastProfile;
     private sealed record Blueprint(string Id, int Cells, bool Unlocked);
     private sealed record SlotProgress(int Slot, int[] Forge, Blueprint[] Items);
-    private static string ProgressPath(int slot) => Path.Combine(CharacterFolder, $"slot-{slot}.progress");
+    private static string ProgressPath(string folder, int slot) => Path.Combine(folder, $"slot-{slot}.progress");
 
     // Read the selected native slot BEFORE redirecting Save to the host's scratch file.
     private static void CaptureContinueProfile()
@@ -73,7 +73,7 @@ internal static partial class LobbySession
             var bytes = JsonSerializer.SerializeToUtf8Bytes(new SlotProgress(_characterSlot, forge, items.ToArray()));
             if (bytes.AsSpan().SequenceEqual(_lastProfile)) return;
             Directory.CreateDirectory(CharacterFolder);
-            var path = ProgressPath(_characterSlot);
+            var path = ProgressPath(CharacterFolder, _characterSlot);
             File.WriteAllBytes(path + ".tmp", bytes);
             File.Move(path + ".tmp", path, true);
             _lastProfile = bytes;
@@ -86,7 +86,7 @@ internal static partial class LobbySession
         try
         {
             int slot = ResolveSaveSlotNumber(null);
-            var path = ProgressPath(slot);
+            var path = ProgressPath(CharacterFolder, slot);
             if (!File.Exists(path) || user.itemMeta is not { } meta) return;
             var saved = JsonSerializer.Deserialize<SlotProgress>(File.ReadAllBytes(path));
             if (saved == null || saved.Slot != slot || saved.Forge is not { Length: 3 } ||
@@ -115,5 +115,15 @@ internal static partial class LobbySession
         catch (Exception ex) { _log?.Warning(ex, "[Continue] Cannot restore research"); }
     }
 
-    private static void DeleteProfile(int slot) => File.Delete(ProgressPath(slot));
+    internal static void DeleteProfile(string folder, int slot)
+    {
+        // The characters directory is created only on the first client checkpoint.
+        // File.Delete tolerates missing files but can throw for a missing parent.
+        try { File.Delete(ProgressPath(folder, slot)); }
+        catch (DirectoryNotFoundException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _log?.Warning(ex, "[Continue] Could not clear research for slot {Slot}", slot);
+        }
+    }
 }
