@@ -16,12 +16,26 @@ internal static partial class LobbySession
     private static long _nextCharacterSave;
     private static string? _starterNotice;
     private static bool _characterBlocked = true;
+    private static readonly HashSet<DoorReceipt> _openedWithPayment = new();
+
+    internal static bool HasDoorReceipts => !_characterBlocked && _role == NetRole.Client &&
+        _characterSession == CoopSession.Generation && _openedWithPayment.Count != 0;
+
+    internal static bool PaidFor(DoorReceipt receipt) => HasDoorReceipts && _openedWithPayment.Contains(receipt);
+
+    internal static void RecordDoorPayment(Hero hero, DoorReceipt receipt)
+    {
+        if (_characterBlocked || _role != NetRole.Client || _characterSession != CoopSession.Generation ||
+            hero.HashlinkPointer != ModEntry.me?.HashlinkPointer || !_inActualRun || _openedWithPayment.Count >= 1024) return;
+        if (_openedWithPayment.Add(receipt)) SaveCharacter(hero, force: true);
+    }
     private static string CharacterFolder => GetAbsoluteSavePath(MultiplayerSaveFolderName + "/characters");
 
     internal static void BeginCharacterRun(bool loading)
     {
         _starterNotice = null;
         _characterKey = null;
+        _openedWithPayment.Clear();
         _characterSession = CoopSession.Generation;
         _characterSlot = ResolveSaveSlotNumber(null);
         _lastCharacter = null;
@@ -89,7 +103,8 @@ internal static partial class LobbySession
             Marshal.Copy(bytes.b, buffer, 0, buffer.Length);
             var state = new ClientCharacter(key, hero.life, hero.maxLife, Flask(hero).healings,
                 hero.cells, hero.brutalityTier, hero.tacticTier, hero.survivalTier, hero.curseCounter,
-                data.money, data.debt, data.perkResetCount, data.itemPermaId, buffer);
+                data.money, data.debt, data.perkResetCount, data.itemPermaId, buffer,
+                _openedWithPayment.Count == 0 ? null : _openedWithPayment.ToArray());
             var encoded = ClientCharacterStore.Encode(state);
             if (encoded.AsSpan().SequenceEqual(_lastCharacter)) return;
             ClientCharacterStore.Save(CharacterFolder, key, encoded);
@@ -177,6 +192,7 @@ internal static partial class LobbySession
             _log?.Warning("[NetMod][Continue] No usable client character for {Key}, starting with basic equipment", key);
         }
 
+        if (saved?.OpenedDoors is { } receipts) _openedWithPayment.UnionWith(receipts);
         if (fullGame == null) inventory!.onReload();
         data.inventory = inventory!;
         data.life = saved!.Life;

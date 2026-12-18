@@ -109,6 +109,37 @@ public partial class InteractionSync
         _ => null
     };
 
+    private static DoorReceipt ReceiptFor(Door door) => new(GetFixtureLevelKey(), door._level.map.seed,
+        door.cx, door.cy, door.GetType().Name,
+        door is dc.en.inter.door.LockedDoor key ? key.keyKind?.ToString() ?? string.Empty : string.Empty);
+
+    private void OnDoorPaid(Door door, Hero hero)
+    {
+        try
+        {
+            if (_applyingRemoteDoorEvents || LobbySession.NetRef is not { IsHost: false } ||
+                door.destroyed || PermanentOpening(door) is not { } opened) return;
+            // The native button has finished both the kick and inventory removal.
+            LobbySession.RecordDoorPayment(hero, ReceiptFor(door));
+            TrySendDoorEvent(door, opened);
+            _lastDoorStateSentTickMs[door] = Environment.TickCount64;
+        }
+        catch (Exception ex) { _log.Warning(ex, "[InteractionSync] Cannot checkpoint door opening"); }
+    }
+
+    private void RestorePaidDoor(Door door)
+    {
+        if (door.destroyed || !door._closed || IsDoorBroken(door)) return;
+        // Older saves could have the plain key door unlocked with no way to
+        // activate its button again. Never infer payment from an unlocked MoneyDoor.
+        bool orphan = door.GetType() == typeof(dc.en.inter.door.LockedDoor) && !door.locked;
+        if (!orphan && !(LobbySession.HasDoorReceipts && LobbySession.PaidFor(ReceiptFor(door)))) return;
+        SetDoorLocked(door, false);
+        door.set_closed(false);
+        door.openFactor = 1;
+        _log.Information("[InteractionSync] Recovered paid door at {X},{Y}", door.cx, door.cy);
+    }
+
     private string? PermanentOpening(Door door) =>
         PurchaseAction(door) is { } action && !door._closed && !IsDoorBroken(door)
             ? action + (ResolveDoorOpenDir(door, 0) < 0 ? ":-1" : ":1") : null;
@@ -187,6 +218,7 @@ public partial class InteractionSync
 
             if (PurchaseAction(door) != null)
             {
+                RestorePaidDoor(door);
                 if (PermanentOpening(door) is { } opened &&
                     (!_lastDoorStateSentTickMs.TryGetValue(door, out var sent) || now - sent >= DoorStateHeartbeatMs))
                 {
@@ -386,6 +418,7 @@ public partial class InteractionSync
             if (IsPerPlayerGate(door))
                 continue;
 
+            if (door is dc.en.inter.door.LockedDoor) RestorePaidDoor(door);
             var state = GetAuthoritativeDoorState(door);
             var changed = !_lastAuthoritativeDoorState.TryGetValue(door, out var previous) ||
                           !string.Equals(previous, state, StringComparison.Ordinal);
@@ -552,6 +585,11 @@ public partial class InteractionSync
                     {
                         if (action == purchase && !broken && door._closed)
                         {
+                            // Ordinary doors tolerate nearby matches. A spent key must never
+                            // open the next lock if the intended door has not spawned here.
+                            var anchor = GetDoorStableAnchor(door);
+                            if (!PortableCore.InteractionState.SameDoorAnchor(anchor.X, anchor.Y, ev.X, ev.Y, TileSizePx))
+                                continue;
                             SetDoorLocked(door, false);
                             door.open(ResolveDoorOpenDir(door, requestedDir), 180, null);
                         }

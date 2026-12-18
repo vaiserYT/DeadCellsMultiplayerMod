@@ -8,9 +8,13 @@ internal readonly record struct CharacterKey(Guid World, int Slot, int Seed)
     internal string FileName => $"{World:N}-{Slot}-{Seed}.character";
 }
 
+// A host save can predate the packet that announces a spent key. Keep the receipt
+// in the same atomic checkpoint as the inventory, scoped by CharacterKey.
+internal readonly record struct DoorReceipt(string Level, int MapSeed, int X, int Y, string Kind, string Key);
+
 internal sealed record ClientCharacter(
     CharacterKey Key, int Life, int MaxLife, int Healings, int Cells, int Brutality, int Tactics,
-    int Survival, int Curses, int Money, int Debt, int PerkResets, int ItemCounter, byte[] Inventory);
+    int Survival, int Curses, int Money, int Debt, int PerkResets, int ItemCounter, byte[] Inventory, DoorReceipt[]? OpenedDoors = null);
 
 // Separate from user_N.dat and the host-world scratch file. No game objects or save paths
 // are accepted over the network. Reject damaged or incompatible data before invoking hxbit.
@@ -99,6 +103,7 @@ internal static class ClientCharacterStore
     {
         if (key.World == Guid.Empty || key.Slot < 0 || state.Key != key ||
             state.Life <= 0 || state.MaxLife <= 0 || state.Healings < 0 ||
+            state.OpenedDoors is { Length: > 1024 } ||
             state.Inventory is not { Length: > 0 and < MaxSize })
             throw new InvalidDataException("Invalid character or wrong slot/run");
     }

@@ -54,7 +54,7 @@ internal sealed class LocalBindings
 internal static class LegacyPad
 {
     [StructLayout(LayoutKind.Sequential)]
-    private struct State
+    internal struct State
     {
         internal uint Size, Flags, X, Y, Z, R, U, V, Buttons, Button, Pov, Reserved1, Reserved2;
     }
@@ -62,13 +62,17 @@ internal static class LegacyPad
     [DllImport("winmm")] private static extern uint joyGetNumDevs();
     [DllImport("winmm")] private static extern uint joyGetPosEx(uint index, ref State state);
 
-    internal static uint Read(int seat, bool squareFirst)
+    internal delegate uint Poll(uint index, ref State state);
+
+    internal static uint Read(int seat, bool squareFirst) =>
+        Read(seat, squareFirst, Math.Min(16u, joyGetNumDevs()), joyGetPosEx);
+
+    internal static uint Read(int seat, bool squareFirst, uint count, Poll poll)
     {
-        uint count = Math.Min(16u, joyGetNumDevs());
         for (uint i = 0; i < count; i++)
         {
-            var state = new State { Size = (uint)Marshal.SizeOf<State>(), Flags = 0xff };
-            if (joyGetPosEx(i, ref state) != 0 || seat-- != 0) continue;
+            var state = new State { Size = (uint)Marshal.SizeOf<State>(), Flags = 0xff, X = 32768, Y = 32768, Pov = 65535 };
+            if (poll(i, ref state) != 0 || seat-- != 0) continue;
             return Translate(state.Buttons, state.X, state.Y, state.Pov, squareFirst);
         }
         return 0;

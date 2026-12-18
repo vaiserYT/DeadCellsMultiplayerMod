@@ -686,6 +686,16 @@ internal static class TestHarness
 
         switch (parts[0].ToLowerInvariant())
         {
+#if DCMM_BETA
+            case "localps2":
+                if (parts.Length != 5 || !uint.TryParse(parts[1], out var p1) ||
+                    !uint.TryParse(parts[2], out var p2) || !int.TryParse(parts[3], out var layout) ||
+                    !int.TryParse(parts[4], out var duration) ||
+                    LocalCoop.LocalSeat.Current?.TestPs2(p1, p2, layout, duration) != true)
+                    output.AppendLine("ERR localps2 rawButtons1 rawButtons2 adapterMode milliseconds");
+                else output.AppendLine("OK");
+                break;
+#endif
             case "localinput":
             case "localhold":
                 if (LocalCoop.LocalSeat.Current is not { } seat || parts.Length != 3 ||

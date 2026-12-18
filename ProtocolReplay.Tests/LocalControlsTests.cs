@@ -97,6 +97,22 @@ public sealed class LocalControlsTests
         }
     }
 
+    [Fact]
+    public void TwoPs2AdaptersSkipDisconnectedWindowsDeviceIds()
+    {
+        uint Poll(uint id, ref LegacyPad.State state)
+        {
+            if (id != 1 && id != 3) return 167;
+            state.Buttons = id == 1 ? 8u : 1u;
+            return 0;
+        }
+        Assert.Equal(64u, LegacyPad.Read(0, false, 4, Poll));
+        Assert.Equal(128u, LegacyPad.Read(1, false, 4, Poll));
+        Assert.Equal(128u, LegacyPad.Read(0, true, 4, Poll));
+        Assert.Equal(64u, LegacyPad.Read(1, true, 4, Poll));
+        Assert.Equal(0u, LegacyPad.Read(1, true, 3, Poll));
+    }
+
     private const uint Video = 0x20, Hidden = 8;
     [DllImport("SDL2.dll")] private static extern int SDL_InitSubSystem(uint flags);
     [DllImport("SDL2.dll")] private static extern void SDL_QuitSubSystem(uint flags);

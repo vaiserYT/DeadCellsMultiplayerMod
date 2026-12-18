@@ -13,6 +13,27 @@ public sealed class ClientCharacterTests : IDisposable
         ClientCharacterStore.Save(_folder, state.Key, ClientCharacterStore.Encode(state));
 
     [Fact]
+    public void SpentKeysAndPurchasesRecoverWithOnlyTheirOwnInventoryAndMap()
+    {
+        Save(Sample);
+        Assert.Null(ClientCharacterStore.Load(_folder, _key)!.OpenedDoors);
+        var key = new DoorReceipt("PrisonStart#0", 120, 61, 125, "LockedDoor", "GenericKey");
+        var gold = new DoorReceipt("PrisonStart#0", 120, 263, 134, "MoneyDoor", "");
+        Save(Sample with { OpenedDoors = [key, gold], Money = 99, Inventory = [7] });
+        File.Delete(Path.Combine(_folder, _key.FileName));
+        var saved = ClientCharacterStore.Recover(_folder, _key, out var backup)!;
+        Assert.True(backup);
+        Assert.Equal(99, saved.Money);
+        Assert.Equal(new byte[] { 7 }, saved.Inventory);
+        Assert.Contains(key, saved.OpenedDoors!);
+        Assert.Contains(gold, saved.OpenedDoors!);
+        Assert.DoesNotContain(key with { MapSeed = 121 }, saved.OpenedDoors!);
+        Assert.DoesNotContain(key with { Level = "PrisonStart#1" }, saved.OpenedDoors!);
+        Assert.DoesNotContain(key with { Key = "OtherKey" }, saved.OpenedDoors!);
+        Assert.DoesNotContain(key with { Kind = "BossDoor" }, saved.OpenedDoors!);
+    }
+
+    [Fact]
     public void LatestCompleteCharacterSurvivesAnInterruptedWrite()
     {
         Save(Sample);

@@ -242,6 +242,26 @@ internal sealed partial class LocalSeat
     internal object Probe() => new { Seat, shared = _shared?.Attached == true, owner = _shared?.Owner.ToInt64(), device = Device.ToString(), _pressCount, _focused, _fault, _held, _x, _y, _width, _height,
         left = Key.Class.isDown(65), right = Key.Class.isDown(68), jump = Key.Class.isDown(32) };
 
+#if DCMM_BETA
+    // Simulate two raw joyGetPosEx reports, including a gap in WinMM device IDs.
+    // Both instances receive the same reports and must select their own device.
+    internal bool TestPs2(uint first, uint second, int layout, int ms)
+    {
+        if (!Tools.TestHarness.Enabled || Device is not (Device.Pad1 or Device.Pad2) ||
+            layout is not (1 or 2) || first > 4095 || second > 4095) return false;
+        uint Poll(uint id, ref LegacyPad.State state)
+        {
+            if (id is not (1 or 3)) return 167; // JOYERR_UNPLUGGED
+            state.Buttons = id == 1 ? first : second;
+            state.Pov = 65535;
+            state.X = state.Y = 32768;
+            return 0;
+        }
+        TestHold(LegacyPad.Read(Device == Device.Pad1 ? 0 : 1, layout == 2, 4, Poll), ms);
+        return true;
+    }
+#endif
+
     internal void TestInput(int code, int ms)
     {
         // Synthetic device input passes through the same binding tables as hardware.
