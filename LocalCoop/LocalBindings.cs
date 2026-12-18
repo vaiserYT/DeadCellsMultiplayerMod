@@ -7,10 +7,42 @@ namespace DeadCellsMultiplayerMod.LocalCoop;
 internal sealed class LocalBindings
 {
     public int[] Keys { get; set; } = LocalControls.Right.ToArray();
+    // Indexed by logical action. Values select bits from the normalized pad
+    // report, so a binding works with both XInput and USB adapters.
+    public int[] Pad { get; set; } = DefaultPad();
+    internal static int[] DefaultPad() => Enumerable.Range(0, LocalControls.Output.Length).ToArray();
+    internal static bool PadAction(int index) => index is >= 4 and <= 14 or 20;
+
+    internal void AssignPad(int action, int button)
+    {
+        if (!PadAction(action) || !PadAction(button)) throw new ArgumentOutOfRangeException();
+        var other = Array.IndexOf(Pad, button);
+        (Pad[action], Pad[other]) = (Pad[other], Pad[action]);
+    }
+
+    internal uint MapPad(uint raw)
+    {
+        if (raw == 0) return 0;
+        uint result = 0;
+        for (int i = 0; i < Pad.Length; i++)
+            if ((raw & (1u << Pad[i])) != 0) result |= 1u << i;
+        return result;
+    }
+
     // 0 = XInput with legacy fallback, 1/2 = explicit PS2 adapter layouts.
     public int AdapterMode { get; set; }
     internal bool SquareFirst => AdapterMode == 2;
-    private static string FileName => Path.Combine(LocalProfile.DefaultRoot, "controls.json");
+    private static string FileName
+    {
+        get
+        {
+#if DCMM_BETA
+            if (Tools.TestHarness.Enabled && Environment.GetEnvironmentVariable("DCMM_TEST_PROFILE_ROOT") is { Length: > 0 } testRoot)
+                return Path.Combine(testRoot, "controls.json");
+#endif
+            return Path.Combine(LocalProfile.DefaultRoot, "controls.json");
+        }
+    }
 
     internal static bool Allowed(int key) =>
         (key is 8 or 13 or >= 33 and <= 40 or 45 or 46 or >= 48 and <= 57 or >= 65 and <= 90
@@ -25,28 +57,50 @@ internal sealed class LocalBindings
         Keys[index] = key;
     }
 
-    internal static LocalBindings Load()
+    internal static LocalBindings Load() => Load(FileName);
+
+    internal static LocalBindings Load(string path)
     {
         try
         {
-            if (File.Exists(FileName) && JsonSerializer.Deserialize<LocalBindings>(File.ReadAllText(FileName)) is { Keys: { } keys } value &&
-                keys.Length == LocalControls.Right.Length && keys.All(Allowed) && keys.Distinct().Count() == keys.Length)
-                return value;
+            if (!File.Exists(path)) return new();
+            var value = JsonSerializer.Deserialize<LocalBindings>(File.ReadAllText(path));
+            if (value == null) return new();
+            if (value.Keys is not { } keys || keys.Length != LocalControls.Right.Length ||
+                !keys.All(Allowed) || keys.Distinct().Count() != keys.Length)
+                value.Keys = LocalControls.Right.ToArray();
+            if (value.Pad is not { } pad || pad.Length != LocalControls.Output.Length ||
+                pad.Distinct().Count() != pad.Length ||
+                pad.Where((button, action) => button != action && (!PadAction(button) || !PadAction(action))).Any())
+                value.Pad = DefaultPad();
+            if (value.AdapterMode is < 0 or > 2) value.AdapterMode = 0;
+            return value;
         }
         catch (Exception ex) { Log.Warning(ex, "[LocalCoop] Cannot read bindings"); }
         return new();
     }
 
-    internal bool Save()
+    internal bool Save() => Save(FileName);
+
+    internal bool Save(string path)
     {
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            Directory.CreateDirectory(LocalProfile.DefaultRoot);
-            File.WriteAllText(FileName + ".tmp", JsonSerializer.Serialize(this));
-            File.Move(FileName + ".tmp", FileName, true);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(temp, JsonSerializer.Serialize(this));
+            File.Move(temp, path, true);
             return true;
         }
         catch (Exception ex) { Log.Warning(ex, "[LocalCoop] Cannot save bindings"); return false; }
+        finally
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Log.Warning(ex, "[LocalCoop] Cannot clean temporary bindings");
+            }
+        }
     }
 }
 

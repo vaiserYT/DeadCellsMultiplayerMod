@@ -17,7 +17,30 @@ internal sealed partial class LocalSeat
     internal readonly Device Device;
     internal readonly int Port;
     private readonly bool _dual;
-    private readonly LocalBindings _bindings = LocalBindings.Load();
+    // Reserved between the two monitor rectangles (ending at 68) and the audio queue.
+    private const int ProfileRevision = 68, CaptureUntil = 72, GuestDevice = 76;
+    private LocalBindings _bindings = LocalBindings.Load();
+    private int _revision;
+    internal bool HasFocus => _focused;
+    internal bool UsesKeyboard => Device is Device.KeyboardLeft or Device.KeyboardRight;
+    internal int GuestPadIndex => (Device)_view.ReadInt32(GuestDevice) == Device.Pad2 ? 1 : 0;
+
+    internal void SuspendForCapture() => _view.Write(CaptureUntil, unchecked(Environment.TickCount + 180));
+
+    internal void ReloadGuestProfile()
+    {
+        _view.Write(ProfileRevision, unchecked(_view.ReadInt32(ProfileRevision) + 1));
+        SuspendForCapture();
+    }
+
+    internal static uint ReadPad(int index, LocalBindings settings)
+    {
+        if (settings.AdapterMode == 0 && XInputGetState((uint)index, out var pad) == 0)
+            return LocalControls.Pad(pad.Buttons, pad.LT, pad.RT, pad.LX, pad.LY, pad.RX, pad.RY);
+        return LegacyPad.Read(index, settings.SquareFirst);
+    }
+
+    private uint PadActions(uint mask) => Seat == 1 ? _bindings.MapPad(mask) : mask;
     private ReadOnlySpan<int> PhysicalKeys => Device == Device.KeyboardLeft ? LocalControls.Left : _bindings.Keys;
     private nint _window;
     private uint _held, _taps;
@@ -51,6 +74,7 @@ internal sealed partial class LocalSeat
         _page = MemoryMappedFile.CreateOrOpen("Local\\DCMM-" + pair.ToString("N"), SharedWindow.PageSize);
         _view = _page.CreateViewAccessor();
         _view.Write(4 * seat, Environment.ProcessId);
+        if (seat == 1) _view.Write(GuestDevice, (int)device);
         if (menuHost || Environment.GetEnvironmentVariable("DCMM_LOCAL_LAYOUT") == "single")
             _shared = new SharedWindow(_view);
     }
@@ -177,7 +201,16 @@ internal sealed partial class LocalSeat
                 ? pid == Environment.ProcessId
                 : _shared?.Focused ?? (pid != 0 && (pid == Environment.ProcessId || pid == _view.ReadInt32(4 * (1 - Seat))));
             uint mask = 0;
-            if (now < _testUntil) mask = _testMask;
+            int revision = _view.ReadInt32(ProfileRevision);
+            if (revision != _revision)
+            {
+                _revision = revision;
+                _bindings = LocalBindings.Load();
+                _taps = 0;
+            }
+            int until = _view.ReadInt32(CaptureUntil);
+            if (until != 0 && unchecked(until - Environment.TickCount) is > 0 and <= 180) mask = 0;
+            else if (now < _testUntil) mask = _testMask;
             else if (_focused)
             {
                 if (Device is Device.KeyboardLeft or Device.KeyboardRight)
@@ -197,10 +230,8 @@ internal sealed partial class LocalSeat
                     }
                     mask = LocalControls.KeyboardFrame(down, _taps, _held, wasFocused);
                 }
-                else if (_bindings.AdapterMode == 0 && XInputGetState(Device == Device.Pad1 ? 0u : 1u, out var pad) == 0)
-                    mask = LocalControls.Pad(pad.Buttons, pad.LT, pad.RT, pad.LX, pad.LY, pad.RX, pad.RY);
                 else
-                    mask = LegacyPad.Read(Device == Device.Pad1 ? 0 : 1, _bindings.SquareFirst);
+                    mask = PadActions(ReadPad(Device == Device.Pad1 ? 0 : 1, _bindings));
             }
             _taps = 0;
             var changes = mask ^ _held;
@@ -257,7 +288,7 @@ internal sealed partial class LocalSeat
             state.X = state.Y = 32768;
             return 0;
         }
-        TestHold(LegacyPad.Read(Device == Device.Pad1 ? 0 : 1, layout == 2, 4, Poll), ms);
+        TestHold(PadActions(LegacyPad.Read(Device == Device.Pad1 ? 0 : 1, layout == 2, 4, Poll)), ms);
         return true;
     }
 #endif
@@ -267,7 +298,7 @@ internal sealed partial class LocalSeat
         // Synthetic device input passes through the same binding tables as hardware.
         uint mask = Device is Device.KeyboardLeft or Device.KeyboardRight
             ? LocalControls.Keyboard(Device, PhysicalKeys, key => key == code)
-            : LocalControls.Pad((ushort)code, 0, 0, 0, 0, 0, 0);
+            : PadActions(LocalControls.Pad((ushort)code, 0, 0, 0, 0, 0, 0));
         TestHold(mask, ms);
     }
 

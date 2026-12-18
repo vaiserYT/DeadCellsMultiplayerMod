@@ -170,6 +170,8 @@ internal static class TestHarness
     private static object ExecuteGameCommand(string command)
     {
 #if DCMM_BETA
+        if (command.StartsWith("p2settings ", StringComparison.Ordinal))
+            return UI.PlayerTwoSettings.Test(command.Split(' ', StringSplitOptions.RemoveEmptyEntries));
         if (command.StartsWith("exit ", StringComparison.Ordinal)) command = "bot " + command;
         if (command.StartsWith("bot ", StringComparison.Ordinal) || command.StartsWith("equipskill ", StringComparison.Ordinal)
             || command is "skillprobe" or "skilllist")

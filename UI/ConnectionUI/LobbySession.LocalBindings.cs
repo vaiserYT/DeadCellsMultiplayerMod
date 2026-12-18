@@ -25,7 +25,9 @@ internal static partial class LobbySession
     [DllImport("user32", EntryPoint = "GetWindowThreadProcessId")]
     private static extern uint BindingWindowThread(nint hwnd, out uint pid);
 
-    private static string BindingName(int key) => key switch
+    internal static string BindingLabel(int action) => LocalText(_actionNames[action], _actionNamesRu[action]);
+
+    internal static string BindingName(int key) => key switch
     {
         >= 48 and <= 57 or >= 65 and <= 90 => ((char)key).ToString(),
         >= 96 and <= 105 => "Num " + (key - 96),
@@ -49,7 +51,7 @@ internal static partial class LobbySession
         for (int i = page * 6; i < page * 6 + 6; i++)
         {
             int index = i;
-            string label = LocalText(_actionNames[i], _actionNamesRu[i]);
+            string label = BindingLabel(i);
             UiButton(label + "     " + BindingName(settings.Keys[i]), () =>
             {
                 UiBegin();

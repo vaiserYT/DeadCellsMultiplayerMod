@@ -113,6 +113,55 @@ public sealed class LocalControlsTests
         Assert.Equal(0u, LegacyPad.Read(1, true, 3, Poll));
     }
 
+    [Fact]
+    public void GuestKeyboardAndPadSurviveRestartAndResetIndependently()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            // Older lobby profiles had no gamepad section.
+            var keys = LocalControls.Right.ToArray();
+            keys[6] = 'U';
+            File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(new { Keys = keys, AdapterMode = 2 }));
+            var current = LocalBindings.Load(path);
+            Assert.Equal('U', current.Keys[6]);
+            Assert.Equal(64u, current.MapPad(64));
+            current.AssignPad(6, 7);
+            Assert.True(current.Save(path));
+            var after = LocalBindings.Load(path);
+            Assert.Equal(128u, after.MapPad(64));
+            Assert.Equal(64u, after.MapPad(128));
+            Assert.Equal(129u, after.MapPad(65));
+            Assert.Equal(2, after.AdapterMode);
+            Assert.Equal('U', after.Keys[6]);
+            Assert.Equal(64u, LocalControls.Keyboard(Device.KeyboardRight, after.Keys, k => k == 'U'));
+            Assert.Equal(64u, LocalControls.Pad(0x4000, 0, 0, 0, 0, 0, 0));
+            after.Keys = LocalControls.Right.ToArray();
+            Assert.True(after.Save(path));
+            Assert.Equal(128u, LocalBindings.Load(path).MapPad(64));
+            Assert.Equal(97, LocalBindings.Load(path).Keys[6]);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void MalformedPadDoesNotLoseGuestKeyboard()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            var input = new LocalBindings();
+            input.Assign(7, 'P');
+            input.Pad[7] = 6;
+            Assert.True(input.Save(path));
+            var restored = LocalBindings.Load(path);
+            Assert.Equal('P', restored.Keys[7]);
+            Assert.Equal(128u, restored.MapPad(128));
+            Assert.Throws<ArgumentOutOfRangeException>(() => restored.AssignPad(6, 1));
+        }
+        finally { File.Delete(path); }
+    }
+
     private const uint Video = 0x20, Hidden = 8;
     [DllImport("SDL2.dll")] private static extern int SDL_InitSubSystem(uint flags);
     [DllImport("SDL2.dll")] private static extern void SDL_QuitSubSystem(uint flags);
