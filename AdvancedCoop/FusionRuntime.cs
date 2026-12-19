@@ -33,6 +33,7 @@ public partial class ModEntry
 
     private void RegisterFusion()
     {
+        RegisterFusionHeads();
         Hook_Hero.canReceiveAttack += (orig, h, a) =>
             !(FusionBody(h) && _bond is { Driving: false }) && orig(h, a);
         Hook_Hero.updateMaxLife += (orig, h) =>
@@ -134,7 +135,7 @@ public partial class ModEntry
             int hp = b.Active && !b.Driving ? FusionPlan.SplitLife(hero.life, b.Combined, b.OwnMax) : hero.life;
             int max = b.Active && !b.Driving ? b.OwnMax : hero.maxLife;
             SendFusion(net, hero, "bond", new(Hp: Math.Min(hp, max), Max: max, Buttons: buttons,
-                Color: hero.homonculusMainColor & 0xffffff, Ready: b.Active && b.Driving));
+                Ready: b.Active && b.Driving));
         }
         if (!b.Active)
         {
@@ -152,7 +153,6 @@ public partial class ModEntry
                 room == GetCurrentLevelId() && double.IsFinite(x) && double.IsFinite(y))
                 hero.setPosPixel(x, y - 1);
         }
-        DrawFusionLights(hero, b);
     }
 
     private void EndFusion(string? reason, bool send = true)
@@ -160,6 +160,7 @@ public partial class ModEntry
         var b = _bond;
         if (b == null) return;
         _bond = null;
+        ClearFusionAppearance();
         _sourceKeys = _combatKeys = null;
         ReleasePanelControls();
         ClearFusionPanel();

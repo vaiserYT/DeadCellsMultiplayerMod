@@ -4,6 +4,36 @@ namespace DeadCellsMultiplayerMod.ProtocolReplay.Tests;
 
 public sealed class FusionTests
 {
+    [Theory]
+    [InlineData(1, 59, 12)]
+    [InlineData(58, 0, 47)]
+    public void AltarIsOnTheEntranceWalkwayInEitherDirection(int start, int exit, int expected)
+    {
+        var cells = new int[60 * 5];
+        Array.Fill(cells, 1, 60 * 4, 60);
+        var site = FusionAltar.Find(cells, 60, 5, start, 3, exit, [(30, 15)]);
+        Assert.Equal(new FusionAltar(expected, 3), site);
+    }
+
+    [Fact]
+    public void ShortSewerEntranceUsesTheLowerCorridor()
+    {
+        var cells = new int[60 * 12];
+        Array.Fill(cells, 1, 60 * 4, 8);
+        Array.Fill(cells, 1, 60 * 11, 60);
+        Assert.Equal(new FusionAltar(16, 10), FusionAltar.Find(cells, 60, 12, 4, 3, 58, [(4, 6), (37, 15)], 10));
+    }
+
+    [Fact]
+    public void AltarAvoidsCorpsePileAndOtherInteractionsEvenOnShortPlatforms()
+    {
+        var cells = new int[60 * 5];
+        Array.Fill(cells, 8, 60 * 4, 60);
+        Assert.Equal(new FusionAltar(36, 3), FusionAltar.Find(cells, 60, 5, 1, 3, 59, [(12, 15), (30, 6)]));
+        cells[60 * 4 + 25] = 0;
+        Assert.Null(FusionAltar.Find(cells, 60, 5, 1, 3, 59, [(12, 15)]));
+    }
+
     private static readonly DropItemData Sword = new("QuickSword", false, 4, 0, ["Bleed"], []);
     private static readonly DropItemData Skill = new("FastGrenade", true, 2, 1, [], []);
     private static readonly DropItemData?[] Pool = [Sword, null, Skill, null, Sword, null, Skill, null];

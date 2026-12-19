@@ -48,11 +48,11 @@ internal sealed record FusionPlan(bool Swap, int[] Slots)
 }
 
 internal sealed record FusionPacket(DropItemData?[]? Gear = null, FusionPlan? Plan = null,
-    int Hp = 0, int Max = 0, int Buttons = 0, bool Ready = false, int Color = 0)
+    int Hp = 0, int Max = 0, int Buttons = 0, bool Ready = false)
 {
     internal bool Valid(string op, int target)
     {
-        if (target <= 0 || Buttons is < 0 or > 15 || Color is < 0 or > 0xffffff ||
+        if (target <= 0 || Buttons is < 0 or > 15 ||
             Max is < 0 or > 10000000 || Hp < 0 || Hp > Max) return false;
         if (op is "offer" or "accept")
             return Gear is { Length: 4 } && Gear.Select((g, i) => g == null || g.Valid && g.Skill == (i >= 2)).All(v => v)

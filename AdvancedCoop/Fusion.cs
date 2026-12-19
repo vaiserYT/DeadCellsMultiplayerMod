@@ -17,7 +17,7 @@ public partial class ModEntry
         internal FusionPlan? Plan;
         internal bool Ready, PartnerReady, Armed, Active, Pooled;
         internal bool Driving => Proposer != Plan!.Swap;
-        internal int Row, Buttons, TxButtons, PartnerHp, PartnerMax, PartnerColor;
+        internal int Row, Buttons, TxButtons, PartnerHp, PartnerMax;
         internal long Received = Environment.TickCount64, Sent, InputTime;
         internal nint Level;
         internal Hero? Body;
@@ -27,7 +27,7 @@ public partial class ModEntry
     }
 
     private Bond? _bond;
-    private dc.Entity? _altar;
+    private FusionAltar? _altar;
     private nint _altarLevel;
     private bool _inPassage;
     private bool _wasNear;
@@ -44,11 +44,13 @@ public partial class ModEntry
             armed=b?.Armed, active=b?.Active, plan=b?.Plan, role=b?.Plan==null?"-":b.Driving?"move":"attack",
             input=b?.Buttons, sent=b?.TxButtons, bindings=Enumerable.Range(0,14).Select(i=>
                 LobbySession.GetBinding(me.controller.parent.get_bindings().primary,i)).ToArray(),
-            kit=FusionGear(me).Select(g=>g?.Id).ToArray() };
+            upper = _fusionTorso?.tile?.height, lower = _fusionLegs?.tile?.height,
+            head = _fusionHead?.forcedCustomHead?.item?.ToString(),
+            outfit = me.getSkinInfo()?.item?.ToString(), kit=FusionGear(me).Select(g=>g?.Id).ToArray() };
     }
 #endif
-    private bool NearAltar(Hero hero) => _altar is { destroyed: false } altar &&
-        Math.Abs(hero.cx - altar.cx) <= 4 && Math.Abs(hero.cy - altar.cy) <= 3;
+    private bool NearAltar(Hero hero) => _altar is { } altar &&
+        Math.Abs(hero.cx - altar.cx) <= 3 && Math.Abs(hero.cy - altar.cy) <= 2;
 
     private DropItemData?[] FusionGear(Hero hero)
     {
@@ -174,7 +176,6 @@ public partial class ModEntry
                 hero.life = data.Hp;
                 hero.updateLifeBar();
             }
-            b.PartnerColor = data.Color;
             b.Buttons = data.Buttons;
             b.InputTime = now;
         }
@@ -232,10 +233,8 @@ public partial class ModEntry
             else { b.Received = Environment.TickCount64; b.Sent = 0; }
         }
         if (!_inPassage) return;
-        _altar = LevelEntityScan.OfType<Examinable>(hero._level).Find(e => !e.destroyed &&
-            e.loreMan is dc.level.lore.PerkShop && e.customId?.ToString() == "pile");
-        _altar ??= LevelEntityScan.OfType<Exit>(hero._level).Where(e => !e.destroyed).MaxBy(e => e.cx);
-        if (_altar != null) DrawAltar();
+        _altar = FusionAltar.Locate(hero);
+        if (_altar != null) DrawAltar(hero);
     }
 
     private void TickFusion(Hero hero, NetNode net, long now, bool active)

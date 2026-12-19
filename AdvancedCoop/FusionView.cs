@@ -6,7 +6,7 @@ namespace DeadCellsMultiplayerMod;
 
 public partial class ModEntry
 {
-    private Graphics? _altarArt, _forgePanel, _fusionLights;
+    private Graphics? _altarArt, _forgePanel;
     private dc.tool.ControllerAccess? _panelControls;
 
     private void ReleasePanelControls()
@@ -38,11 +38,11 @@ public partial class ModEntry
         label.y = y;
     }
 
-    private void DrawAltar()
+    private void DrawAltar(Hero hero)
     {
-        if (_altar?._level?.scroller is not { } parent) return;
-        var g = _altarArt = new Graphics(null) { x = (_altar.cx + .5) * 24, y = (_altar.cy + 2) * 24 };
-        parent.addChildAt(g, dc.Const.Class.DP_FOREGROUND);
+        if (_altar == null || hero._level.scroller is not { } parent) return;
+        var g = _altarArt = new Graphics(null) { x = (_altar.cx + .5) * 24, y = (_altar.cy + 1) * 24 };
+        parent.addChildAt(g, dc.Const.Class.DP_ROOM_MAIN_BACK);
         g.posChanged = true;
         Rect(g, 0x11162f, -17, -7, 34, 7);
         Rect(g, 0x484267, -12, -19, 24, 13);
@@ -52,7 +52,7 @@ public partial class ModEntry
         Rect(g, 0xffdf87, -2, -16, 4, 5);
         Wisp(g, 0x42eedd, -7, -31);
         Wisp(g, 0xfe547d, 7, -31);
-        Label(g, "Fusion altar", -31, -58, 0xffdb83);
+        Label(g, "Fusion altar", -37, -110, 0xffdb83);
     }
 
     private void DrawFusionPanel(Hero hero)
@@ -107,33 +107,10 @@ public partial class ModEntry
         Label(g, b.Proposer ? "Arrows / WASD  ·  Interact to confirm" : "Interact to confirm  ·  Esc to cancel", 18, 215, 0x62efde);
     }
 
-    private void DrawFusionLights(Hero hero, Bond b)
-    {
-        var other = Array.IndexOf(clientIds, b.Peer);
-        var king = other < 0 ? null : clients[other];
-        if (b.Driving && king != null) king.visible = false;
-        var sprite = b.Driving ? hero.spr : king?.spr;
-        if (sprite == null || hero._level.scroller is not { } parent) return;
-        if (_fusionLights == null)
-        {
-            var g = _fusionLights = new Graphics(null);
-            parent.addChildAt(g, dc.Const.Class.DP_FOREGROUND);
-            int own = hero.homonculusMainColor & 0xffffff;
-            int first = b.Driving ? own : b.PartnerColor, second = b.Driving ? b.PartnerColor : own;
-            Wisp(g, first == 0 ? 0x44ffe0 : first, -15, 0);
-            Wisp(g, first == second || second == 0 ? 0xff568e : second, 15, 0);
-        }
-        _fusionLights.x = sprite.x;
-        _fusionLights.y = sprite.y - 61 + Math.Sin(Environment.TickCount64 / 200.0) * 2;
-        _fusionLights.posChanged = true;
-    }
-
     private void ClearFusionPanel()
     {
         _forgePanel?.remove();
         _forgePanel = null;
-        _fusionLights?.remove();
-        _fusionLights = null;
     }
 
     private void ClearAltar()

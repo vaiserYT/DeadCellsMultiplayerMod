@@ -133,6 +133,15 @@ public partial class ModEntry
                 catch (Exception ex) { LogVisualSyncFailureOnce("remote pose", ex); }
             }
             SyncKingActions(net, hero, sprite, level, branch, now);
+            if (_bond is { Active: true } fusion)
+            {
+                try { UpdateFusionAppearance(hero, fusion); }
+                catch (Exception ex)
+                {
+                    LogVisualSyncFailureOnce("fusion appearance", ex);
+                    EndFusion("Fusion unavailable.");
+                }
+            }
             if (visiblePeers != 0 && !_localFakeDead && !IsRemoteKingCreationBlocked &&
                 !IsRemoteKingTransitionGuardArmed && (cinematic || world?.curCine == null))
             {

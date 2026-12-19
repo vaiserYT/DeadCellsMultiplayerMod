@@ -16,6 +16,7 @@ namespace DeadCellsMultiplayerMod.KingHead
         private Hero? me;
         private GhostKing? king;
         private Hero? _visualHero;
+        internal string? FusionSkin { get; init; }
         private bool _particlesHidden;
         internal string? AnchorGroup { get; private set; }
         internal int AnchorFrame { get; private set; }
@@ -64,7 +65,7 @@ namespace DeadCellsMultiplayerMod.KingHead
                 me = ModEntry.me ?? ModCore.Modules.Game.Instance?.HeroInstance;
             TryBindHeroField(me);
 
-            var requested = king?.RemoteHeadSkinId;
+            var requested = FusionSkin ?? king?.RemoteHeadSkinId;
             customHead = false;
             forcedCustomHead = null!;
             _customHeadInfoCache = null!;
@@ -162,6 +163,7 @@ namespace DeadCellsMultiplayerMod.KingHead
 
         public override void updateHeadFx(double c1)
         {
+            if (FusionSkin != null) return; // Driven once by the common body's final pose.
             var sprite = king?.spr;
             if (sprite == null)
                 return;
@@ -188,7 +190,7 @@ namespace DeadCellsMultiplayerMod.KingHead
                     AnchorFrame = frame;
                 }
                 TrySetForcedPos(
-                    AnimationTrack_Impl_.Class.x(bone, frame) - frameData.realWid * pivot.centerFactorX,
+                    AnimationTrack_Impl_.Class.x(bone, frame) - frameData.realWid * pivot.centerFactorX + ModEntry.FusionHeadOffset(this),
                     AnimationTrack_Impl_.Class.y(bone, frame) - frameData.realHei * pivot.centerFactorY - 3);
             }
             else if (forcedPos == null)
@@ -201,13 +203,25 @@ namespace DeadCellsMultiplayerMod.KingHead
 
         private void UpdateHeadFxWithKingContext(double c1)
         {
-            var actor = _visualHero;
             var ghost = king;
-            if (actor == null || ghost?.spr == null) return;
-            actor.spr = ghost.spr;
-            actor.visible = ghost.visible;
-            actor.sprAlpha = ghost.spr.alpha;
-            actor.dir = ghost.dir;
+            if (ghost?.spr == null) return;
+            UpdateVisual(c1, ghost, ghost.visible);
+        }
+
+        internal void UpdateFusion(double dt, dc.Entity driver, double x, double y, bool visible)
+        {
+            TrySetForcedPos(x, y);
+            UpdateVisual(dt, driver, visible);
+        }
+
+        private void UpdateVisual(double c1, dc.Entity body, bool visible)
+        {
+            var actor = _visualHero;
+            if (actor == null || body.spr == null) return;
+            actor.spr = body.spr;
+            actor.visible = visible;
+            actor.sprAlpha = body.spr.alpha;
+            actor.dir = body.dir;
             actor.dx = MotionX;
             actor.dy = MotionY;
             base.updateHeadFx(c1);
