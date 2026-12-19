@@ -717,6 +717,11 @@ namespace DeadCellsMultiplayerMod
                 _netRole == NetRole.None || _localFakeDead || _localDeathConversionInProgress)
                 return;
 
+            if (_bond is { Active:true } bond)
+            {
+                if (bond.Driving) SendFusion(net,hero,"perish",new());
+                EndFusion(null,false);
+            }
             _localDeathConversionInProgress = true;
             // Set this before cancelling skills so any re-entrant kill/onDie/startDeathCine call is
             // stopped before it can enter vanilla death teardown.

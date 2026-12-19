@@ -660,6 +660,7 @@ namespace DeadCellsMultiplayerMod
             RegisterPickupCinematics();
             dc.libs.misc.Hook_Cinematic.update += UpdateQueenTimeline;
             RegisterSharedDrops();
+            RegisterFusion();
             Hook_Hero.onEquipedItemsChange += (orig, self, hud, init, transform) =>
             {
                 orig(self, hud, init, transform);
@@ -1171,6 +1172,7 @@ namespace DeadCellsMultiplayerMod
 
         private void Hook_Game_onDispose(Hook_Game.orig_onDispose orig, dc.pr.Game self)
         {
+            EndFusion(null,false);
             var user = self?.user;
             if (_netRole == NetRole.Client)
             {
@@ -1195,6 +1197,7 @@ namespace DeadCellsMultiplayerMod
 
         private void Hook__Save_save(Hook__Save.orig_save orig, User u, bool onlyGameData)
         {
+            if (FusionBody(u.game?.hero)) EndFusion("Fusion ended before saving.");
             if (_netRole == NetRole.Client)
                 LobbySession.SaveCharacter(u.game?.hero, force: true);
             // A connected client is rendering a host-authored world assembled from remote graph,
@@ -1295,7 +1298,8 @@ namespace DeadCellsMultiplayerMod
                 catch (Exception ex) { LogVisualSyncFailureOnce("scene spacing reset", ex); }
             }
             LocalCoop.LocalSeat.Current?.Tick();
-            orig(self, dt);
+            if (_bond?.Active == true || _virtualButtons != 0) FusionUpdate(orig,self,dt);
+            else orig(self, dt);
             System.Threading.Interlocked.Increment(ref FrameCount);
             SyncHeroPoses();
             PumpSteamCallbacksForOverlay();
@@ -1681,7 +1685,11 @@ namespace DeadCellsMultiplayerMod
             stepStart = RuntimeHitchWatch.Start();
             UpdateFakeDeathFlow(dt);
             try { TickTeam(localHero, _net); }
-            catch (Exception ex) { Tools.HookGuard.Report("Team actions", ex); }
+            catch (Exception ex)
+            {
+                Tools.HookGuard.Report("Team actions", ex);
+                if (_bond != null) EndFusion("Fusion unavailable.");
+            }
             LogHeroUpdateStepIfSlow("ModEntry.OnHeroUpdate.UpdateFakeDeathFlow", stepStart, null);
 
             stepStart = RuntimeHitchWatch.Start();

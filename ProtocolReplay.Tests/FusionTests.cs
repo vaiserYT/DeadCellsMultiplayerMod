@@ -1,0 +1,46 @@
+using Xunit;
+
+namespace DeadCellsMultiplayerMod.ProtocolReplay.Tests;
+
+public sealed class FusionTests
+{
+    private static readonly DropItemData Sword = new("QuickSword", false, 4, 0, ["Bleed"], []);
+    private static readonly DropItemData Skill = new("FastGrenade", true, 2, 1, [], []);
+    private static readonly DropItemData?[] Pool = [Sword, null, Skill, null, Sword, null, Skill, null];
+
+    [Fact]
+    public void SharedBuildUsesBothInventoriesWithoutDuplicatingItems()
+    {
+        var plan = FusionPlan.Default(Pool);
+        Assert.Equal(new[] { 0, 4, 2, 6 }, plan.Slots);
+        var swapped = plan.Cycle(0, 1, Pool);
+        Assert.Equal(new[] { 4, 0, 2, 6 }, swapped.Slots);
+        Assert.False(swapped.Same(plan));
+        Assert.True(swapped.Cycle(4, 1, Pool).Swap);
+        Assert.False(new FusionPlan(false, [0, 0, 2, 6]).Valid);
+        Assert.False(new FusionPlan(false, [2, 0, -1, -1]).Valid);
+        Assert.False(new FusionPlan(false, [0, 1, 2, 6]).Available(Pool));
+    }
+
+    [Fact]
+    public void OffersAreDirectedAndHaveTypedSlots()
+    {
+        var msg = new TeamMessage("offer", Guid.NewGuid(), 99, 2, "T_Greenhouse", 1, 1, 1,
+            Fusion: new(Gear: [Sword, null, Skill, null]));
+        Assert.Equal(1, TeamMessage.Decode(msg.Encode(), 1)!.From);
+        foreach (var bad in new[] {
+            msg with { To=0 }, msg with { Fusion=new([Skill,null,null,null]) },
+            msg with { Fusion=new([Sword]) }, msg with { Item=Sword },
+            msg with { Op="bond",Fusion=new(Hp:200, Max:100) },
+            msg with { Op="bond",Fusion=new(Hp:50, Max:100, Buttons:16) },
+            msg with { Op="build",Fusion=new(Plan:new(false,[0,0,2,3])) }
+        }) Assert.Null(TeamMessage.Decode(bad.Encode(), 1));
+    }
+
+    [Theory]
+    [InlineData(150, 300, 100, 50)]
+    [InlineData(150, 300, 200, 100)]
+    [InlineData(1, 300, 100, 1)]
+    public void BothPlayersKeepTheRemainingFraction(int hp, int total, int own, int result) =>
+        Assert.Equal(result, FusionPlan.SplitLife(hp, total, own));
+}

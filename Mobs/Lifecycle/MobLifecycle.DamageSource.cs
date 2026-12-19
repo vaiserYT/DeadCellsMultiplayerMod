@@ -18,7 +18,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 // baseDmg is Haxe Dynamic on the proxy; bind it statically before converting.
                 object? rawBaseDmg = attack.baseDmg;
                 if (TryConvertAttackDamageScalar(rawBaseDmg, out var baseDmg))
-                    return baseDmg;
+                    // The guest's attack intent precedes computeFinalDmg. Include
+                    // the same bonus when the host replays the base hit.
+                    return ModEntry.FusionDamage(attack,baseDmg);
             }
             catch
             {

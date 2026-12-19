@@ -183,6 +183,13 @@ internal static class TestHarness
 #endif
         switch (command)
         {
+#if DCMM_BETA
+            case "fusion": case "fusion open": case "fusion cancel": case "fusion confirm":
+            case "fusion next": case "fusion prev": case "fusion left": case "fusion right":
+                if (Enabled && int.TryParse(Environment.GetEnvironmentVariable("DCCM_SAVE_SLOT"), out _) &&
+                    ModEntry.Instance is { } mod) return mod.TestFusion(command);
+                return "ERR pinned test required";
+#endif
             case "probe":
                 return Probe();
             case "actiontrace":

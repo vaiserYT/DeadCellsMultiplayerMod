@@ -21,8 +21,15 @@ public partial class ModEntry
 
     private static void TeamHint(string text) => MultiplayerUI.PushSystemMessage(text, 3, 1);
 
-    private void ClearTeam()
+    private void ClearTeam(bool changingRoom = false)
     {
+        if (!changingRoom)
+        {
+            EndFusion(null,false);
+            ClearAltar();
+            _altarLevel = 0;
+            _invitation = null;
+        }
         foreach (var pointer in _pings.Values)
             try { if (!pointer.destroyed) pointer.destroy(); } catch { }
         _pings.Clear();
@@ -41,13 +48,14 @@ public partial class ModEntry
             !TryGetLocalLevelContext(out var level, out var branch)) return;
         if (_teamLevel != hero._level.HashlinkPointer || _teamNet != net || _teamSeed != map.seed)
         {
-            ClearTeam();
+            ClearTeam(changingRoom: _teamNet == net);
             _teamLevel = hero._level.HashlinkPointer;
             _teamNet = net;
             _teamRoom = PortableCore.InteractionState.ContextKey(level, branch);
             _teamSeed = map.seed;
         }
         var now = Environment.TickCount64;
+        EnterFusionLevel(hero,net);
         bool active = !ChoosingBody && !MultiplayerModUI.LevelExit.LevelExitSync.TransitionInProgress &&
             !GameHasAnyCinematic(hero._level.game);
         if (net.ReadTeam(out var frames))
@@ -58,7 +66,8 @@ public partial class ModEntry
                 {
                     if (m.Room != _teamRoom || m.Seed != _teamSeed || m.From == net.id ||
                         (m.To != 0 && m.To != net.id) || m.X >= map.wid || m.Y >= map.hei) continue;
-                    if (m.Op == "ping") ShowTeamPing(m);
+                    if (m.Fusion != null) ReceiveFusion(hero,net,m,now,active);
+                    else if (m.Op == "ping") ShowTeamPing(m);
                     else if (m.Op == "sync")
                     {
                         if (active && !_localFakeDead && !IsRemotePlayerDowned(m.From))
@@ -74,6 +83,7 @@ public partial class ModEntry
             finally { NetNode.ReleaseConsumedList(frames); }
         }
         TickDrops(hero, net, now);
+        TickFusion(hero,net,now,active);
         if (!active || !net.HasRemote) return;
 
         var key = dc.hxd.Key.Class;
@@ -88,7 +98,7 @@ public partial class ModEntry
             ShowTeamPing(msg, target);
         }
         if (_localFakeDead || hero.controller.manualLock) return;
-        if (now >= _syncAfter && key.isPressed(114))
+        if (!NearAltar(hero) && now >= _syncAfter && key.isPressed(114))
         {
             _syncAfter = now + 500;
             var nearby = InteractionSync.TeamMechanism(hero._level, hero.cx, hero.cy, 3);

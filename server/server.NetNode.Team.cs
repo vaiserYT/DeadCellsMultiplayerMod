@@ -40,7 +40,9 @@ namespace DeadCellsMultiplayerMod
     // Only bounded primitive data goes over the wire. Native item objects
     // are constructed locally from the recipient's own CDB.
     internal sealed record TeamMessage(string Op, Guid Token, int From, int To, string Room,
-        int Seed, int X, int Y, DropItemData? Item = null)
+        int Seed, int X, int Y, DropItemData? Item = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        FusionPacket? Fusion = null)
     {
         internal string Encode() => "TEAM|" + Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(this));
 
@@ -53,7 +55,7 @@ namespace DeadCellsMultiplayerMod
                 if (m == null || m.Token == Guid.Empty || m.Room is not { Length: > 0 and <= 160 } ||
                     m.X is < 0 or > 10000 || m.Y is < 0 or > 10000 ||
                     (sender ?? m.From) <= 0 || m.To < 0) return null;
-                bool ok = m.Op switch
+                bool ok = m.Fusion != null ? m.Item == null && m.Fusion.Valid(m.Op, m.To) : m.Op switch
                 {
                     "ping" or "sync" => m.To == 0 && m.Item == null,
                     "drop" => m.To == 0 && m.Item?.Valid == true,
