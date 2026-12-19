@@ -13,6 +13,39 @@ public sealed class ClientCharacterTests : IDisposable
         ClientCharacterStore.Save(_folder, state.Key, ClientCharacterStore.Encode(state));
 
     [Fact]
+    public void LegacyResearchProvesOneRunOnlyForItsOwnSlot()
+    {
+        var bytes = """{"Slot":3,"Forge":[17,0,0],"Items":[{"Id":"Flask1","Cells":0,"Unlocked":true}]}"""u8.ToArray();
+        var progress = Assert.IsType<LobbySession.SlotProgress>(LobbySession.SlotProgress.Read(bytes, 3));
+        Assert.Equal(1, progress.StartedRuns);
+        Assert.True(Assert.Single(progress.Items).Unlocked);
+        Assert.Equal(17, progress.Forge[0]);
+        Assert.Null(LobbySession.SlotProgress.Read(bytes, 2));
+    }
+
+    [Fact]
+    public void ResearchKeepsPersonalTutorialsAndRunCountsAcrossRestarts()
+    {
+        var progress = new LobbySession.SlotProgress(3, [17, 0, 0], [], 12, 2, ["jump"], 1);
+        var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(progress);
+        var saved = Assert.IsType<LobbySession.SlotProgress>(LobbySession.SlotProgress.Read(bytes, 3));
+        Assert.Equal(12, saved.StartedRuns);
+        Assert.Equal(2, saved.Completed);
+        Assert.Equal("jump", Assert.Single(saved.Tutorials!));
+        Assert.Equal(1, saved.CollectorFlags);
+    }
+
+    [Theory]
+    [InlineData(-1, 0)]
+    [InlineData(int.MaxValue, 0)]
+    [InlineData(1, 2)]
+    public void InvalidRunCountsCannotReplaceLocalProgress(int runs, int completed)
+    {
+        var progress = new LobbySession.SlotProgress(3, [0, 0, 0], [], runs, completed);
+        Assert.Null(LobbySession.SlotProgress.Read(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(progress), 3));
+    }
+
+    [Fact]
     public void DeletingBeforeFirstClientCheckpointNeedsNoProfileDirectory()
     {
         var characters = Path.Combine(_folder, "characters");

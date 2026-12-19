@@ -10,8 +10,22 @@ internal static partial class LobbySession
 {
     private static dc.User? _continueProfile;
     private static byte[]? _lastProfile;
-    private sealed record Blueprint(string Id, int Cells, bool Unlocked);
-    private sealed record SlotProgress(int Slot, int[] Forge, Blueprint[] Items);
+    internal sealed record Blueprint(string Id, int Cells, bool Unlocked);
+    internal sealed record SlotProgress(int Slot, int[] Forge, Blueprint[] Items,
+        int? Runs = null, int Completed = 0, string[]? Tutorials = null, int CollectorFlags = 0)
+    {
+        // The old format was only written from a running client character.
+        // It proves one run was started, even when the native slot is empty.
+        internal int StartedRuns => Runs ?? 1;
+        internal static SlotProgress? Read(byte[] bytes, int slot)
+        {
+            var saved = JsonSerializer.Deserialize<SlotProgress>(bytes);
+            return saved != null && saved.Slot == slot && saved.Forge is { Length: 3 } &&
+                saved.Items is { Length: <= 4096 } && saved.Runs is not (< 0 or int.MaxValue) &&
+                saved.Completed >= 0 && saved.Completed <= saved.StartedRuns &&
+                saved.Tutorials is not { Length: > 1024 } ? saved : null;
+        }
+    }
     private static string ProgressPath(string folder, int slot) => Path.Combine(folder, $"slot-{slot}.progress");
 
     // Read the selected native slot BEFORE redirecting Save to the host's scratch file.
@@ -41,6 +55,9 @@ internal static partial class LobbySession
     {
         var local = _continueProfile;
         _continueProfile = null;
+        // Never journal another player's tutorial/Collector flags on Continue.
+        user.tutorial = local?.tutorial ?? new Tutorial();
+        user.flags = local?.flags ?? new dc.hxbit.EnumFlagsData();
         if (local?.itemMeta is { } meta)
         {
             user.itemMeta = meta;
@@ -54,10 +71,22 @@ internal static partial class LobbySession
             user.itemMeta = new ItemMetaManager(user);
             user.itemMeta.revealAllBaseItems();
         }
-        ApplySlotProgress(user);
+        ApplySlotProgress(user, _characterSlot);
+        // A first-time join via Continue skips User.newGame entirely.
+        if (user.userStats.runs == 0) user.userStats.runs = 1;
     }
 
-    // Client User saves are blocked. Only persistent research belongs here.
+    internal static void ResearchUnlocked(ItemMetaManager meta)
+    {
+        if (_role != NetRole.Client || !_inActualRun || _characterBlocked ||
+            _characterSession != CoopSession.Generation) return;
+        // Do not wait for the next character checkpoint. The client may die
+        // or leave before that tick. Ignore previews and users being loaded.
+        if (dc.pr.Game.Class.ME?.user is { } user && user.itemMeta?.HashlinkPointer == meta.HashlinkPointer)
+            SaveProfile(user);
+    }
+
+    // Client User saves are blocked. Only personal progression belongs here.
     // Equipped mutations are in Inventory, borrowed runes must never enter this file.
     private static void SaveProfile(dc.User user)
     {
@@ -70,7 +99,15 @@ internal static partial class LobbySession
                 if (meta.itemProgress.getDyn(i) is ItemProgress entry && entry.itemId?.ToString() is string id)
                     items.Add(new(id, entry.investedCells, entry.unlocked));
             var forge = Enumerable.Range(1, 3).Select(i => (int)meta.f_getInvestedCells(i)).ToArray();
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(new SlotProgress(_characterSlot, forge, items.ToArray()));
+            var tutorials = new List<string>();
+            if (user.tutorial?.dones is { } dones)
+            {
+                var keys = dones.keys();
+                while (keys.hasNext.Invoke()) tutorials.Add(keys.next.Invoke().ToString());
+                tutorials.Sort(StringComparer.Ordinal);
+            }
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(new SlotProgress(_characterSlot, forge, items.ToArray(),
+                user.userStats?.runs, user.userStats?.runsCompleted ?? 0, tutorials.ToArray(), (user.flags?.value ?? 0) & 3));
             if (bytes.AsSpan().SequenceEqual(_lastProfile)) return;
             Directory.CreateDirectory(CharacterFolder);
             var path = ProgressPath(CharacterFolder, _characterSlot);
@@ -81,16 +118,30 @@ internal static partial class LobbySession
         catch (Exception ex) { _log?.Warning(ex, "[Continue] Cannot save research"); }
     }
 
-    internal static void ApplySlotProgress(dc.User user)
+    internal static void ApplySlotProgress(dc.User user, int? pinnedSlot = null)
     {
         try
         {
-            int slot = ResolveSaveSlotNumber(null);
+            int slot = pinnedSlot ?? ResolveSaveSlotNumber(null);
             var path = ProgressPath(CharacterFolder, slot);
-            if (!File.Exists(path) || user.itemMeta is not { } meta) return;
-            var saved = JsonSerializer.Deserialize<SlotProgress>(File.ReadAllBytes(path));
-            if (saved == null || saved.Slot != slot || saved.Forge is not { Length: 3 } ||
-                saved.Items is not { Length: <= 4096 }) return;
+            if (!File.Exists(path)) return;
+            var saved = SlotProgress.Read(File.ReadAllBytes(path), slot);
+            if (saved == null) return;
+            // Merge before native User.newGame checks for the first run and
+            // increments runs. Applying twice (including Continue) is idempotent.
+            var stats = user.userStats ??= new dc.UserStats();
+            stats.runs = Math.Max(stats.runs, saved.StartedRuns);
+            stats.runsCompleted = Math.Max(stats.runsCompleted, saved.Completed);
+            if (user.flags != null) user.flags.value |= saved.CollectorFlags & 3;
+            if (saved.Tutorials is { Length: > 0 })
+            {
+                var tutorial = user.tutorial ??= new Tutorial();
+                var dones = tutorial.dones ??= new dc.haxe.ds.StringMap();
+                foreach (var id in saved.Tutorials)
+                    if (!string.IsNullOrWhiteSpace(id) && id.Length <= 128)
+                        dones.set(id.AsHaxeString(), true);
+            }
+            if (user.itemMeta is not { } meta) return;
             for (int i = 1; i <= 3; i++)
                 if (saved.Forge[i-1] > meta.f_getInvestedCells(i))
                     meta.forgeInvestedCells.set(i, saved.Forge[i-1]);

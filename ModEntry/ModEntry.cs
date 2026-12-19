@@ -670,6 +670,12 @@ namespace DeadCellsMultiplayerMod
             Hook_Game.activateSubLevel += Hook_Game_activateSubLevel;
             Hook_Level.onActivation += Hook_Level_onActivation_SubLevelRenderGuard;
             Hook_User.newGame += GameDataSync.user_hook_new_game;
+            Hook_ItemMetaManager.unlockItem += (orig, meta, id) =>
+            {
+                var unlocked = orig(meta, id);
+                if (unlocked) LobbySession.ResearchUnlocked(meta);
+                return unlocked;
+            };
             Hook_User.unserialize += Hook_User_unserialize;
             Hook_User.activateMainGame += (orig, user) =>
             {
@@ -709,6 +715,23 @@ namespace DeadCellsMultiplayerMod
                 orig(audio);
             };
             Hook_Game.pause += Hook_Game_pause;
+            Hook_Game.modalPause += (orig, game, flag) =>
+            {
+                var previous = _modalPauseGame;
+                if (_netRole != NetRole.None && _net?.IsAlive == true)
+                    _modalPauseGame = game;
+                try { orig(game, flag); }
+                finally { _modalPauseGame = previous; }
+            };
+            Hook_Level.blur += (orig, level) =>
+            {
+                // A co-op menu leaves the level running. Avoid starting the level
+                // blur tween at all, even if the menu is dismissed before it ends.
+                // Other effects, including cinematic blurs, remain native.
+                if (_modalPauseGame != null && level.HashlinkPointer == _modalPauseGame.curLevel?.HashlinkPointer)
+                    return;
+                orig(level);
+            };
             RegisterBodyChoice();
             Hook_Hero.kill += Hook_Hero_kill;
             Hook_Hero.onDie += Hook_Hero_onDie;
@@ -1248,6 +1271,8 @@ namespace DeadCellsMultiplayerMod
         }
 
 
+
+        private dc.pr.Game? _modalPauseGame;
 
         private void Hook_Game_pause(Hook_Game.orig_pause orig, dc.pr.Game self)
         {

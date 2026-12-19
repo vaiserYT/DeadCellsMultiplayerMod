@@ -205,10 +205,10 @@ internal static class TestHarness
                         parts = hom.parts?.length, back = hom.backParts?.length }, remote };
             }
             case "actionkey hom": case "actionkey left": case "actionkey right": case "actionkey confirm":
-            case "actionkey jump": case "actionkey use":
+            case "actionkey jump": case "actionkey use": case "actionkey pause":
                 if (BuildInfo.Channel != "beta" || ModEntry.me?._level == null || _testKey != 0)
                     return "ERR need an idle test player";
-                _testKey = command[10..] switch { "hom" => 86, "left" => 65, "right" => 68, "confirm" => 13, "use" => 82, _ => 32 };
+                _testKey = command[10..] switch { "hom" => 86, "left" => 65, "right" => 68, "confirm" => 13, "use" => 82, "pause" => 27, _ => 32 };
                 _releaseKeyAt = Environment.TickCount64 + (_testKey is 65 or 68 ? 650 : 150);
                 DispatchGameKey(_testKey, true);
                 return "OK";
@@ -248,6 +248,8 @@ internal static class TestHarness
             case "testkey":
             case "testgold":
             case "testforge":
+            case "pauseprobe":
+            case "testresearch":
             case "testcharacter":
             case "testsave":
             {
@@ -256,6 +258,21 @@ internal static class TestHarness
                     ModEntry.me is not { } player || player._level?.game is not { } game)
                     return "ERR requires a pinned test run";
                 if (command == "testmotion") return LobbySession.NetRef?.DescribeRemoteMotion() ?? "offline";
+                if (command == "pauseprobe")
+                    return new { game.paused, game.wasModalPause, game._pauseAfterFrames,
+                        game.curLevel.isBlur, filter = game.curLevel.root?.filter?.GetType().Name,
+                        scroller = game.curLevel.scroller?.filter?.GetType().Name };
+                if (command == "testresearch")
+                {
+                    var user = game.user;
+                    user.itemMeta.forgeInvestedCells.set(1, 17);
+                    user.tutorial.dones.set("jump".AsHaxeString(), true);
+                    var unlocked = user.itemMeta.unlockItem("Flask1".AsHaxeString());
+                    var rapier = "Rapier".AsHaxeString();
+                    user.itemMeta.revealItem(rapier, false);
+                    var weapon = user.itemMeta.unlockItem(rapier);
+                    return new { unlocked, weapon, user.userStats.runs, flags = user.flags?.value };
+                }
                 if (command == "testdrop")
                 {
                     var gear = player.inventory.getEquippedWeaponOn(1) ?? player.inventory.getActiveOn(0);
@@ -583,8 +600,14 @@ internal static class TestHarness
             if (entry is not null && entry.unlocked && entry.itemId?.ToString() is string itemId)
                 unlocked.Add(itemId);
         }
+        var tutorials = new List<string>();
+        if (user.tutorial?.dones is { } dones)
+        {
+            var keys = dones.keys();
+            while (keys.hasNext.Invoke()) tutorials.Add(keys.next.Invoke().ToString());
+        }
         return new {
-            live = live != null, slot = LobbySession.ResolveSaveSlotNumber(null),
+            live = live != null, slot = LobbySession.ResolveSaveSlotNumber(null), tutorials, flags = user.flags?.value,
             foreign = LobbySession.IsForeignWorldUser(user),
             body = user.heroSkin?.ToString() ?? "PrisonerDefault",
             effectiveCells = user.br_numActivated(), ownedCells = user.br_numGot(),

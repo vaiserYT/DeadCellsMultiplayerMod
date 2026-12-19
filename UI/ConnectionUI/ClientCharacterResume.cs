@@ -87,13 +87,15 @@ internal static partial class LobbySession
         _nextCharacterSave = Environment.TickCount64 + 2000;
         try
         {
-            if (hero.destroyed || hero.life <= 0 || (!includeDowned && ModEntry.IsLocalPlayerDowned()) ||
-                hero.inventory?.items == null || hero._level?.game is not { } game ||
-                game.hero?.HashlinkPointer != hero.HashlinkPointer || game.data is not { } data ||
-                game.HashlinkPointer != dc.pr.Game.Class.ME?.HashlinkPointer ||
-                ResolveCharacterKey(data.gameSeed) is not { } key) return;
+            if (_characterSession != CoopSession.Generation || hero.destroyed ||
+                hero._level?.game is not { } game || game.hero?.HashlinkPointer != hero.HashlinkPointer ||
+                game.HashlinkPointer != dc.pr.Game.Class.ME?.HashlinkPointer) return;
 
+            // A missing host world ID must not prevent saving personal research.
             SaveProfile(game.user);
+            if (hero.life <= 0 || (!includeDowned && ModEntry.IsLocalPlayerDowned()) ||
+                hero.inventory?.items == null || game.data is not { } data ||
+                ResolveCharacterKey(data.gameSeed) is not { } key) return;
             // Only the inventory graph, never User, Game, Hero or any map/entity state.
             var writer = new dc.hxbit.Serializer();
             writer.beginSave();
