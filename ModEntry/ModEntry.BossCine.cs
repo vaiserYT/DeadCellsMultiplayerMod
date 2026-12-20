@@ -357,6 +357,16 @@ namespace DeadCellsMultiplayerMod
                     !string.Equals(pendingLevelId, currentLevelId, StringComparison.OrdinalIgnoreCase))
                     continue;
 
+                // A late fallback may describe the same introduction as the
+                // native trigger. Replaying a used trigger after victory locks
+                // the hero waiting for a boss that can no longer enter.
+                if (currentLevelId == "Bridge" && (IsBossCineCompleted(currentLevelId) ||
+                    dc.pr.Game.Class.ME?.curLevel?.boss is not Behemoth { destroyed: false, life: > 1 }))
+                {
+                    (remove ??= new List<string>()).Add(pendingPayload);
+                    continue;
+                }
+
                 var triggered =
                     !string.IsNullOrWhiteSpace(genericEventId) &&
                     snapX.HasValue &&
@@ -401,6 +411,8 @@ namespace DeadCellsMultiplayerMod
                     if (teleport.UserId > 0 && teleport.UserId == localId)
                         continue;
 
+                    if (currentLevelId == "Bridge" && (IsBossCineCompleted(currentLevelId) ||
+                        localHero._level?.boss is not Behemoth { destroyed: false, life: > 1 })) continue;
                     HiddenTrigger? pulledTrigger = null;
                     if (teleport.HasTrigger)
                     {
@@ -1042,6 +1054,8 @@ namespace DeadCellsMultiplayerMod
                 var game = dc.pr.Game.Class.ME;
                 var cine = game?.curCine;
                 if (!ReferenceEquals(_waitingQueenScene, cine)) _waitingQueenScene = null;
+                CheckBridgeFinale(game, cine);
+                CheckBridgeControls(game, cine);
                 var isIntro = cine != null && !cine.destroyed && IsBossOwnedCinematic(cine);
                 if (!isIntro)
                 {
@@ -1085,6 +1099,88 @@ namespace DeadCellsMultiplayerMod
             catch
             {
             }
+        }
+
+        private nint _bridgeArena, _bridgeFinale;
+        private long _bridgeFinaleSince;
+
+        // The client can finish the authoritative death (loot and both gates)
+        // before the generic death script receives its last animation signal.
+        // Controller.manualLock is already false in this state.
+        private void CheckBridgeFinale(Game? world, GameCinematic? scene)
+        {
+            if (_netRole != NetRole.Client || _net?.IsAlive != true ||
+                world?.curLevel is not { } level ||
+                MultiplayerModUI.LevelExit.LevelExitSync.TransitionInProgress)
+            {
+                _bridgeArena = _bridgeFinale = 0;
+                return;
+            }
+            if (level.boss is Behemoth { destroyed: false, life: > 1 })
+            {
+                if (_bridgeArena != level.HashlinkPointer && level.map?.id?.ToString() == "Bridge")
+                    _bridgeArena = level.HashlinkPointer;
+                _bridgeFinale = 0;
+                return;
+            }
+            if (_bridgeArena == 0) return;
+            if (_bridgeArena != level.HashlinkPointer || scene == null || scene.destroyed ||
+                scene.GetType() != typeof(GameCinematic) || _localFakeDead ||
+                (_bridgeFinale != 0 && _bridgeFinale != scene.HashlinkPointer))
+            {
+                // Once the outro ends, later pickup and reward scenes are unrelated.
+                _bridgeArena = _bridgeFinale = 0;
+                return;
+            }
+            if (_bridgeFinale == 0 || world.wasModalPause || world.paused)
+            {
+                _bridgeFinale = scene.HashlinkPointer;
+                _bridgeFinaleSince = Environment.TickCount64;
+                return;
+            }
+            if (Environment.TickCount64 - _bridgeFinaleSince < 6000) return;
+            _bridgeFinaleSince = Environment.TickCount64 - 5500;
+            var gates = Tools.LevelEntityScan.OfType<ForceField>(level);
+            if (gates.Count < 2 || gates.Any(g => !g.destroyed && g.closed) ||
+                Tools.LevelEntityScan.OfType<Behemoth>(level).Any(b => !b.destroyed)) return;
+
+            _bridgeArena = _bridgeFinale = 0;
+            Logger.Information("[BossCine] Finishing stalled Concierge outro after arena reopened");
+            scene.destroy();
+        }
+
+        private nint _bridgeController;
+        private long _bridgeReleaseTick;
+
+        // Watch only a client controller actually locked during the Concierge
+        // intro or death. Never interfere with a subsequent menu, skill or rune.
+        private void CheckBridgeControls(Game? world, GameCinematic? scene)
+        {
+            if (_netRole != NetRole.Client || _net?.IsAlive != true ||
+                world?.hero is not { destroyed: false, life: > 0, controller: { } access } hero ||
+                !access.manualLock || hero._level?.map?.id?.ToString() != "Bridge" || _localFakeDead || FusionBody(hero) ||
+                world.wasModalPause || world.paused || MultiplayerModUI.LevelExit.LevelExitSync.TransitionInProgress ||
+                access.parent?.exclusiveId != null)
+            {
+                _bridgeController = 0;
+                return;
+            }
+            if (scene is { destroyed: false })
+            {
+                _bridgeController = scene is EnterRoomBoss ||
+                    (scene.GetType() == typeof(GameCinematic) && hero._level.boss is Behemoth { life: <= 1 })
+                    ? access.HashlinkPointer : 0;
+                _bridgeReleaseTick = Environment.TickCount64 + 650;
+                return;
+            }
+            if (_bridgeController == 0 || _bridgeController != access.HashlinkPointer ||
+                Environment.TickCount64 < _bridgeReleaseTick) return;
+            _bridgeController = 0;
+            if (GameHasAnyCinematic(world) || access.parent?.isLocked != false ||
+                DeadCellsMultiplayerMod.Tools.LevelEntityScan.OfType<Homunculus>(hero._level)
+                    .Any(head => !head.destroyed)) return;
+            access.manualLock = false;
+            Logger.Information("[BossCine] Released client controller after the Bridge cinematic");
         }
 
         private string _lastTracedCineTypeName = string.Empty;

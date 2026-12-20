@@ -82,6 +82,22 @@ def resumed(a, b):
                 all(p[k] is None for k in ("session", "run", "runSeed")) for p in (a, b)))
 
 
+def downed_heads_match(players, inputs, actions):
+    for i, player in enumerate(players):
+        heads = [h for h in inputs[i]["heads"] if not (h["destroyed"] or h["skill"] or h["forCinematic"])]
+        if len(heads) != int(player["downed"]):
+            return False
+        if not player["downed"]:
+            continue
+        local = actions[i]["local"]
+        peer = next((g["action"] for g in actions[1-i]["remote"] if g["id"] == player["player"]), None)
+        # Local sprite anchor is the floor, the network sample uses the centre.
+        if not local or not peer or peer["kind"] != "Homunculus" or peer["parts"] != 18 or \
+                abs(local["x"] - peer["x"]) > 12 or abs(local["y"] - peer["y"]) > 16:
+            return False
+    return True
+
+
 def paired(a, b):
     keys = ("session", "run", "runSeed")
     fresh = (a["session"] and a["runSeed"] and a["run"] and
@@ -297,6 +313,9 @@ class Suite:
                 require(set(saved["permanent"]) <= set(live["permanent"]), "lost personal runes")
             self.wait(lambda x, y: x == y and all(e.get("indexed", True) for e in x),
                       "same exits after Continue", "exitmap")
+            if any(s["downed"] for s in before):
+                self.wait(lambda a, b: downed_heads_match(before, [a, b], self.both("actionprobe")),
+                          "one free head per downed player, visible to the partner", "inputprobe")
             self.wait(same_registry, "same mob registry after Continue", "mobhealth")
             return
         if case in ("smoke", "newgame"):

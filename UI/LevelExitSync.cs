@@ -296,11 +296,13 @@ public partial class LevelExitSync :
 
     private void Hook_Exit_onActivate(Hook_Exit.orig_onActivate orig, Exit self, Hero by, bool inf)
     {
+        ModEntry.SplitAtExit(by);
         HandleExitTargetActivate(self, by, () => orig(self, by, inf), null);
     }
 
     private void Hook_Portal_onActivate(Hook_Portal.orig_onActivate orig, Portal self, Hero by, bool lp)
     {
+        ModEntry.SplitAtExit(by);
         HandleExitTargetActivate(
             self,
             by,

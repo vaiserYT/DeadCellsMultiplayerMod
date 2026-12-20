@@ -69,7 +69,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 // motion, cleanup and dialogue often run for many later updates.  The client queue
                 // guard still prevents the replica from choosing unrelated attacks, while the
                 // presentation lease below lets the host-selected skill finish its vanilla lifecycle.
-                TryQueueClientMobAttack(mob, attack.SkillId, attack.RequiresTargetInArea, attack.Data, attack.TargetUserId, attack.Dir);
+                TryQueueClientMobAttack(mob, attack);
                 // Phase 3 fix: only now that the attack was dispatched to the client attack
                 // processor is the sequence considered applied. An attack that was buffered (mob
                 // unresolved) never reaches here, so a legitimate retry is not blocked.
@@ -138,13 +138,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             for (var i = _resolvedClientBossAttacksScratch.Count - 1; i >= 0; i--)
             {
                 var resolved = _resolvedClientBossAttacksScratch[i];
-                TryQueueClientMobAttack(
-                    resolved.Mob,
-                    resolved.Attack.SkillId,
-                    resolved.Attack.RequiresTargetInArea,
-                    resolved.Attack.Data,
-                    resolved.Attack.TargetUserId,
-                    resolved.Attack.Dir);
+                TryQueueClientMobAttack(resolved.Mob, resolved.Attack);
                 // Phase 3 fix: sequence is applied only after the buffered attack was dispatched.
                 lock (Sync)
                 {

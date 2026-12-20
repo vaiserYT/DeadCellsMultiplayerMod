@@ -17,12 +17,17 @@ public partial class ModEntry
             gear.getRawItemLevel(), gear.ammo, Ids(gear.affixes), Ids(gear.inactiveAffixes));
     }
 
-    private static bool Supported(DropItemData item)
+    private HashSet<string>? _weaponIds, _skillIds, _affixIds;
+
+    private bool Supported(DropItemData item)
     {
-        if (!item.Valid || !(item.Skill ? EquipmentCatalog.SkillList() : EquipmentCatalog.Catalog()).Contains(item.Id))
-            return false;
-        var ids = EquipmentCatalog.Affixes().ToHashSet(StringComparer.Ordinal);
-        return item.Affixes.All(ids.Contains) && item.Inactive.All(ids.Contains);
+        if (!item.Valid) return false;
+        // Repeated altar offers must not rescan the game's CDB on each heartbeat.
+        var items = item.Skill
+            ? _skillIds ??= EquipmentCatalog.SkillList().ToHashSet(StringComparer.Ordinal)
+            : _weaponIds ??= EquipmentCatalog.Catalog().ToHashSet(StringComparer.Ordinal);
+        _affixIds ??= EquipmentCatalog.Affixes().ToHashSet(StringComparer.Ordinal);
+        return items.Contains(item.Id) && item.Affixes.All(_affixIds.Contains) && item.Inactive.All(_affixIds.Contains);
     }
 
     private sealed class SharedDrop(ItemDrop entity, TeamMessage frame)
@@ -40,15 +45,18 @@ public partial class ModEntry
     private readonly Dictionary<nint, SharedDrop> _byEntity = new();
     private readonly Dictionary<nint, long> _releasedItems = new();
     private readonly HashSet<nint> _initializingDrops = new();
+    private readonly HashSet<nint> _borrowedDrops = new();
     private readonly List<SharedDrop> _expiredDrops = new();
     private SharedDrop? _activatingDrop;
 
     private void ClearDrops()
     {
+        _weaponIds = _skillIds = _affixIds = null;
         _drops.Clear();
         _byEntity.Clear();
         _releasedItems.Clear();
         _initializingDrops.Clear();
+        _borrowedDrops.Clear();
         _expiredDrops.Clear();
         _activatingDrop = null;
     }
@@ -63,19 +71,26 @@ public partial class ModEntry
             if (item != null && _teamNet is { IsAlive: true, HasRemote: true } &&
                 hero.HashlinkPointer == me?.HashlinkPointer && hero._level?.HashlinkPointer == _teamLevel &&
                 item.kind is InventItemKind.Weapon or InventItemKind.Active)
-                _releasedItems[item.HashlinkPointer] = Environment.TickCount64 + 2000;
+                _releasedItems[item.HashlinkPointer] = FusionBody(hero) ? -1 : Environment.TickCount64 + 2000;
             return item;
         };
         Hook_ItemDrop.initItem += (orig, drop, item) =>
         {
-            if (item != null && _releasedItems.Remove(item.HashlinkPointer, out long until) &&
-                Environment.TickCount64 < until)
-                _initializingDrops.Add(drop.HashlinkPointer);
+            if (item != null && _releasedItems.Remove(item.HashlinkPointer, out long until))
+            {
+                if (until == -1) _borrowedDrops.Add(drop.HashlinkPointer);
+                else if (Environment.TickCount64 < until) _initializingDrops.Add(drop.HashlinkPointer);
+            }
             return orig(drop, item);
         };
         Hook_ItemDrop.init += (orig, drop) =>
         {
             orig(drop);
+            if (_borrowedDrops.Remove(drop.HashlinkPointer))
+            {
+                if (!drop.destroyed) drop.destroy();
+                return;
+            }
             if (!_initializingDrops.Remove(drop.HashlinkPointer)) return;
             try
             {
@@ -91,6 +106,11 @@ public partial class ModEntry
         };
         Hook_ItemDrop.onActivate += (orig, drop, hero, lp) =>
         {
+            if (FusionBody(hero) && drop.item?.kind is InventItemKind.Active or InventItemKind.Weapon)
+            {
+                TeamHint("Split before swapping gear.");
+                return;
+            }
             if (!_byEntity.TryGetValue(drop.HashlinkPointer, out var d) || _teamNet is not { IsAlive: true } net)
             {
                 orig(drop, hero, lp);
@@ -167,23 +187,34 @@ public partial class ModEntry
         {
             if (_drops.Count >= 128 || _drops.ContainsKey(m.Token) || m.Item is not { } info ||
                 !NearPlayer(net, m.From, m.X, m.Y, 10) || !Supported(info)) return;
-            var id = info.Id.AsHaxeString();
-            var item = new InventItem(info.Skill ? new InventItemKind.Active(id) : new InventItemKind.Weapon(id));
-            item.setItemLevel(info.Level);
-            item.clearAffixes();
-            foreach (var affix in info.Affixes)
-            {
-                bool force = true;
-                item.addAffix(affix.AsHaxeString(), ref force);
-            }
-            foreach (var affix in info.Inactive) item.addInactiveAffix(affix.AsHaxeString());
-            item.ammo = info.Ammo;
+            var item = CreateSharedItem(info);
             bool armory = false;
             var drop = new ItemDrop(hero._level, m.X, m.Y, item, false, ref armory);
             drop.init();
             TrackDrop(drop, m);
             return;
         }
+        ReceiveDropSignal(hero, net, m, now, active);
+    }
+
+    private static InventItem CreateSharedItem(DropItemData info)
+    {
+        var id = info.Id.AsHaxeString();
+        var item = new InventItem(info.Skill ? new InventItemKind.Active(id) : new InventItemKind.Weapon(id));
+        item.setItemLevel(info.Level);
+        item.clearAffixes();
+        foreach (var affix in info.Affixes)
+        {
+            bool force = true;
+            item.addAffix(affix.AsHaxeString(), ref force);
+        }
+        foreach (var affix in info.Inactive) item.addInactiveAffix(affix.AsHaxeString());
+        item.ammo = info.Ammo;
+        return item;
+    }
+
+    private void ReceiveDropSignal(Hero hero, NetNode net, TeamMessage m, long now, bool active)
+    {
         if (!_drops.TryGetValue(m.Token, out var d) || d.Removed) return;
 
         // The process that saw the original drop grants exactly one player

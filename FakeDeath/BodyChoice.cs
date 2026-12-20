@@ -60,6 +60,26 @@ public partial class ModEntry
 
     private void RegisterBodyChoice()
     {
+        dc.pr.Hook_Level.onReload += (orig, level) =>
+        {
+            orig(level);
+            // Older multiplayer saves can include a cosmetic corpse with no
+            // cooldown manager. Entity.preUpdate would crash on its first tick.
+            if (LobbySession.CurrentRole == NetRole.None) return;
+            foreach (var corpse in LevelEntityScan.OfType<HeroDeadCorpse>(level))
+            {
+                if (corpse.cd != null || corpse.destroyed) continue;
+                // Native reload already attached its sprite to the scroller.
+                // Unregistering alone leaves a standing, headless copy behind.
+                corpse.visible = false;
+                corpse.spr?.remove();
+                level.unregisterEntity(corpse);
+                level.savedEntities?.remove(corpse);
+                level.entitiesGC?.remove(corpse);
+                corpse.destroyed = true;
+                Logger.Information("[Revival] Removed stale corpse during Continue");
+            }
+        };
         // The normal possession cinematic replaces the Hero and its inventory.
         // Only intercept the free head we own, never the vanilla rune.
         Hook_UsableBody.onActivateHomunculus += (orig, body, head) =>

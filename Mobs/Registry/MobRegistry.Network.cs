@@ -16,6 +16,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         private const double ClientRegistryBindMaxDistancePx = 24.0 * 8.0;
 
         private readonly List<NetNode.MobRegistryEntry> _mobRegistryScratch = new();
+        private readonly HashSet<Mob> _generatedClientMobs = new(ReferenceEqualityComparer.Instance);
+        private readonly HashSet<Mob> _unmatchedLastSnapshot = new(ReferenceEqualityComparer.Instance);
         private int _lastHostMobRegistryToken;
         private double _lastHostMobRegistrySendFrame = -99999.0;
         private int _hostMobRegistryResendsRemaining;
@@ -42,7 +44,11 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 trackedMobIndices[mob] = trackedMobs.Count - 1;
 
                 if (!IsHostAuthorityForNetIds())
+                {
+                    if (mob._level is { isSubLevel: false } && !mob.elite && !BossSyncHelpers.IsBossMob(mob))
+                        _generatedClientMobs.Add(mob);
                     continue;
+                }
 
                 if (nextRuntimeSyncId < 1)
                     nextRuntimeSyncId = 1;
@@ -183,10 +189,21 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         private void SeedHealthLocked(Mob mob, NetNode.MobRegistryEntry entry)
         {
-            if (!entry.HasHealth || !_seededHealth.Add(entry.NetId) ||
-                session.Replication.TryGetTargetLocked(mob, out _) || mob.destroyed ||
-                mob.life <= 0 || mob.life < mob.maxLife)
-                return;
+            if (!entry.HasHealth || mob.destroyed || mob.life <= 0) return;
+            // A sleeping enemy may never run the interpolation step. A target
+            // in the cache does not mean it has actually moved. Correct only
+            // offscreen generation offsets, never a live fight or a boss.
+            if (!mob.isOnScreen && mob.onScreenRecent <= 0 && !mob.elite &&
+                (Math.Abs(GetWorldX(mob) - entry.X) > PixelsPerCase ||
+                 Math.Abs(GetWorldY(mob) - entry.Y) > PixelsPerCase) &&
+                !IsRoomSpawn(entry.Type) && !IsBossRelatedEntity(entry.Type) &&
+                !BossSyncHelpers.IsBossMob(mob) && mob._level?.map is { } map &&
+                entry.X >= 0 && entry.X < map.wid * PixelsPerCase &&
+                entry.Y > 0 && entry.Y <= map.hei * PixelsPerCase)
+                mob.setPosPixel(entry.X, entry.Y);
+
+            if (!_seededHealth.Add(entry.NetId) || mob.life < mob.maxLife ||
+                session.Replication.TryGetTargetLocked(mob, out _)) return;
             session.Lifecycle.ApplyAuthoritativeLifeState(mob, entry.Life, entry.MaxLife);
         }
 
@@ -197,6 +214,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
             try
             {
+                var active = dc.pr.Game.Class.ME?.hero?._level;
+                if (active?.map == null) return;
+                var inRoom = active.isSubLevel;
                 var rejectedCount = 0;
                 var rejectedGeneration = 0;
                 lock (Sync)
@@ -211,6 +231,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     for (var i = 0; i < entries.Count; i++)
                     {
                         var entry = entries[i];
+                        if (IsRoomSpawn(entry.Type) != inRoom) continue;
                         if (entry.NetId <= 0 || !double.IsFinite(entry.X) || !double.IsFinite(entry.Y))
                             continue;
                         if (!ShouldAcceptPacketGenerationLocked(entry.Generation, ref rejectedCount, ref rejectedGeneration))
@@ -223,6 +244,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                             already != null &&
                             DoesMobMatchStateType(already, entry.Type))
                         {
+                            _registryBindReservedScratch.Add(already);
                             SeedHealthLocked(already, entry);
                             continue;
                         }
@@ -303,6 +325,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                             Tools.GameTrace.Event("mob", "client spawned replica netId={NetId} type={Type} x={X:F0} y={Y:F0}", entry.NetId, entry.Type, entry.X, entry.Y);
                         }
                     }
+                    if (!inRoom && rejectedCount == 0 && !session.Ai.HostAbsent &&
+                        active.HashlinkPointer == currentLevel?.HashlinkPointer)
+                        ReconcileGeneratedMobsLocked(entries);
                     _registryBindReservedScratch.Clear();
                 }
             }
@@ -310,6 +335,42 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             {
                 NetNode.ReleaseConsumedList(entries);
             }
+        }
+
+        // MOBREG is a full roster. A different unlock pool can leave extra
+        // native enemies alongside the host replicas. Require two successful
+        // snapshots of the same kind before retiring a generation-only extra.
+        // Do not touch summons, guardians, elites, bosses or side-room actors.
+        private void ReconcileGeneratedMobsLocked(List<NetNode.MobRegistryEntry> entries)
+        {
+            if (_generatedClientMobs.Count == 0) return;
+            var confirmed = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var e in entries)
+            {
+                if (!e.HasHealth || IsRoomSpawn(e.Type)) continue;
+                if (!IdToMob.TryGetValue(e.NetId, out var actor) || actor.destroyed ||
+                    !DoesMobMatchStateType(actor, e.Type)) return;
+                confirmed.Add(e.Type);
+            }
+            if (confirmed.Count == 0) return;
+            _generatedClientMobs.RemoveWhere(mob =>
+            {
+                if (mob.destroyed || mob.elite || mob.life <= 0 || MobToId.ContainsKey(mob) ||
+                    mob._level?.HashlinkPointer != currentLevel?.HashlinkPointer)
+                {
+                    _unmatchedLastSnapshot.Remove(mob);
+                    return true;
+                }
+                if (!confirmed.Contains(BuildMobStateTypeSignature(mob)))
+                {
+                    _unmatchedLastSnapshot.Remove(mob);
+                    return false;
+                }
+                if (_unmatchedLastSnapshot.Add(mob)) return false;
+                _unmatchedLastSnapshot.Remove(mob);
+                if (mob.life == mob.maxLife && !mob.hasImportantLoot()) mob.destroy();
+                return true;
+            });
         }
 
         private readonly HashSet<Mob> _registryBindReservedScratch = new(ReferenceEqualityComparer.Instance);

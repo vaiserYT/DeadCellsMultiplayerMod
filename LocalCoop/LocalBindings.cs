@@ -10,7 +10,8 @@ internal sealed class LocalBindings
     // Indexed by logical action. Values select bits from the normalized pad
     // report, so a binding works with both XInput and USB adapters.
     public int[] Pad { get; set; } = DefaultPad();
-    internal static int[] DefaultPad() => Enumerable.Range(0, LocalControls.Output.Length).ToArray();
+    internal static int[] DefaultPad() =>
+        Enumerable.Range(0, LocalControls.Output.Length).Select(i => i is >= 8 and <= 11 ? 19 - i : i).ToArray();
     internal static bool PadAction(int index) => index is >= 4 and <= 14 or 20;
 
     internal void AssignPad(int action, int button)

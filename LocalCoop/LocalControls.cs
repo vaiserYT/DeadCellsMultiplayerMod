@@ -2,7 +2,7 @@ namespace DeadCellsMultiplayerMod.LocalCoop;
 
 internal enum Device { KeyboardLeft, KeyboardRight, Pad1, Pad2 }
 
-// Translate both seats to the same in-game keyboard bindings, in separate processes.
+// Normalize both seats in separate processes.
 // Never forward physical events to both copies. Each bit represents one held action.
 internal static class LocalControls
 {
@@ -21,6 +21,18 @@ internal static class LocalControls
 
     internal static uint KeyboardFrame(uint down, uint taps, uint previous, bool wasFocused) =>
         down | (wasFocused ? taps & ~previous : 0u);
+
+    // Physical report bit -> Dead Cells pad code. Menu actions reuse face
+    // buttons (X/Y for swap/backpack), independently of weapon bindings.
+    internal static ReadOnlySpan<int> PadCodes =>
+        [17,18,21,20,0,1,2,3,8,9,7,6,11,4,5,0,23,24,27,26,10,3];
+    internal static bool PadButton(uint mask, int code)
+    {
+        var codes = PadCodes;
+        for (int i = 0; i < codes.Length; i++)
+            if ((mask & (1u << i)) != 0 && codes[i] == code) return true;
+        return false;
+    }
 
     // Boot.update can run several times per combat tick. A down/up pair
     // within one tick is otherwise invisible to the weapon controller.

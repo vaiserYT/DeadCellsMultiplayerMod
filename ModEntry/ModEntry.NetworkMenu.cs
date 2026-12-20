@@ -181,6 +181,7 @@ namespace DeadCellsMultiplayerMod
 
         internal void ReleaseNetworkSession(string reason, bool notify = true)
         {
+            EndFusion(null,false);
             var node = CoopSession.Detach(reason);
             if (node == null) return;
             try

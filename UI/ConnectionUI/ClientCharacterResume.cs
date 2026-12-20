@@ -31,8 +31,37 @@ internal static partial class LobbySession
     }
     private static string CharacterFolder => GetAbsoluteSavePath(MultiplayerSaveFolderName + "/characters");
 
+    private static nint _restoredHero;
+
+    // Native reload initializes the counters from the host before we install
+    // the client's equipment. Refresh only the restored hero, once the HUD exists.
+    internal static void RefreshRestoredHud(Hero hero)
+    {
+        if (_restoredHero == 0 || hero.HashlinkPointer != _restoredHero ||
+            hero._level?.game is not { hud: { cellsCount: not null, moneyCount: not null } hud } game ||
+            hero.mainSkillsManager == null) return;
+        _restoredHero = 0;
+        try
+        {
+            bool instant = true;
+            hud.cellsCount.setValue(hero.cells, ref instant);
+            hud.moneyCount.setValue(game.data.money, ref instant);
+            hud.setSurvivalTier(hero.survivalTier, ref instant);
+            hud.setBrutalityTier(hero.brutalityTier, ref instant);
+            hud.setTacticTier(hero.tacticTier, ref instant);
+            if (hero.mainSkillsManager.getMainSkill(dc.tool.mainSkills.Heal.Class) is dc.tool.mainSkills.Heal heal)
+            {
+                hud.setHealings(heal.get_healings(), heal.get_maxHealings());
+                heal.setFlaskGlow();
+            }
+            hero.updateLifeBar();
+        }
+        catch (Exception ex) { _log?.Warning(ex, "[NetMod][Continue] Cannot refresh restored HUD"); }
+    }
+
     internal static void BeginCharacterRun(bool loading)
     {
+        _restoredHero = 0;
         _starterNotice = null;
         _characterKey = null;
         _openedWithPayment.Clear();
@@ -82,7 +111,7 @@ internal static partial class LobbySession
             try { MultiplayerModUI.lifeUI.MultiplayerUI.PushSystemMessage(Localize(message), 8, 1); }
             catch (Exception ex) { _log?.Warning(ex, "[NetMod][Continue] Could not display character warning"); }
         }
-        if (_characterBlocked || ModEntry.TeamRestartInProgress || hero == null || _role != NetRole.Client || !_inActualRun ||
+        if (_characterBlocked || ModEntry.TeamRestartInProgress || hero == null || ModEntry.FusionBody(hero) || _role != NetRole.Client || !_inActualRun ||
             (!force && Environment.TickCount64 < _nextCharacterSave)) return;
         _nextCharacterSave = Environment.TickCount64 + 2000;
         try
@@ -217,6 +246,22 @@ internal static partial class LobbySession
             // Rebuild those after native reload, when the HUD and skill manager exist.
             if (fullGame?.hero is { } hero)
             {
+                // A world saved with a crawling host also contains their
+                // frozen body. Local death state is reapplied by ResumeDeath.
+                if (hero.life <= 1 && fullGame.curCine == null)
+                {
+                    hero.hasGravity = true;
+                    hero.visible = true;
+                    hero._targetable = true;
+                    if (hero.controller != null) hero.controller.manualLock = false;
+                    hero.unlockControls();
+                    if (hero.heroHead != null)
+                    {
+                        hero.heroHead.heroHasHead = true;
+                        hero.heroHead.headBlack = 0;
+                    }
+                    fullGame.curLevel?.viewport?.track(hero, true);
+                }
                 hero.inventory = inventory!;
                 bool hud = true, init = true, transform = false;
                 hero.onEquipedItemsChange(ref hud, ref init, ref transform);
@@ -228,13 +273,15 @@ internal static partial class LobbySession
                 hero.cells = saved.Cells;
                 hero.curseCounter = saved.Curses;
                 Flask(hero).healings = saved.Healings;
-                hero.updateLifeBar();
+                _restoredHero = hero.HashlinkPointer;
+                RefreshRestoredHud(hero);
             }
             else if (fullGame == null && user.game?.hero is { } spawned && spawned.maxLife == saved.MaxLife)
             {
                 // Recomputing tiers while constructing the hero can round down fractional
                 // health (e.g. 37/150 becomes 36/150). The level will initialize its HUD.
                 spawned.life = saved.Life;
+                _restoredHero = spawned.HashlinkPointer;
             }
             _characterBlocked = !readable;
             if (starter)

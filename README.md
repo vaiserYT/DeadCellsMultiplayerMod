@@ -30,6 +30,16 @@ Choose the same multiplayer slot when you rejoin. The host supplies the world. Y
 
 On a shared keyboard, Player 2 uses **F6** for pings and **F7** for mechanisms.
 
+### Fusion altar (preview)
+
+Both players need the preview build. Look for a separate altar with two flames along the walkway in a passage. Stand together at the altar and each press **F3** (**F7** for local Player 2) or **Up + Interact**.
+
+The first player uses the movement keys to choose two weapons, two skills and who moves. The choices come from both players’ equipped single-slot items. Linked weapons and backpack items stay personal. Both players press **Interact** to approve the same loadout. Changing it clears approval.
+
+Fusion starts in the next biome. Both heads appear side by side. The player who moves, jumps, rolls and heals supplies the lower half of the outfit. The player who fires both weapons and uses both skills supplies the upper half. You share your combined HP and direct hits deal **75% extra damage**. Split before swapping equipment.
+
+Either player can use the altar shortcut again to separate. Exiting, saving or losing the connection also ends fusion. You recover your own gear and keep the same percentage of HP. If the shared body dies, both players go down. The usual team wipe rules apply.
+
 ---
 
 ## 🎮 Features

@@ -717,6 +717,11 @@ namespace DeadCellsMultiplayerMod
                 _netRole == NetRole.None || _localFakeDead || _localDeathConversionInProgress)
                 return;
 
+            if (_bond is { Active:true } bond)
+            {
+                if (bond.Driving) SendFusion(net,hero,"perish",new());
+                EndFusion(null,false);
+            }
             _localDeathConversionInProgress = true;
             // Set this before cancelling skills so any re-entrant kill/onDie/startDeathCine call is
             // stopped before it can enter vanilla death teardown.
@@ -865,6 +870,8 @@ namespace DeadCellsMultiplayerMod
 
             SnapHeroToDownedPosition(me, _localHeldX, _localHeldY, clampToGround: true);
             if (_revival.NeedsBody && TickBodyChoice(net)) return;
+            if (TryDownedTraversal(me)) return;
+            SaveFreeHead();
             SendLocalDownedState(net, isDowned: true, force: false);
         }
 
@@ -1133,6 +1140,9 @@ namespace DeadCellsMultiplayerMod
                     continue;
                 }
 
+                if (_net != null && TryGetLocalLevelContext(out _, out var branch) &&
+                    _net.TryGetRemoteRoom(state.UserId, out _, out var otherBranch) && branch != otherBranch)
+                    continue;
                 var dx = state.X - x;
                 var dy = state.Y - y;
                 var distSq = dx * dx + dy * dy;
@@ -1277,6 +1287,11 @@ namespace DeadCellsMultiplayerMod
 
             net.SendPlayerDownState(isDowned, x, y, level, headX, headY, headAnim,
                 isDowned ? _revival.LocalDownId : downId, revivedBy);
+            // A peer that joins while we are down has never seen an upright
+            // player. Seed its room/position track so KingAction can interpolate
+            // our free head. The down packet remains the corpse authority.
+            if (isDowned && headX.HasValue && headY.HasValue && me != null)
+                net.TickSend(headX.Value, headY.Value, me.dir, level);
             _nextDownedStateSendTicks = now + resend;
         }
 

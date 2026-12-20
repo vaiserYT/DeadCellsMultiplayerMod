@@ -26,6 +26,9 @@ namespace DeadCellsMultiplayerMod
         internal void PrepareForContinueLaunch()
         {
             DisposeCoopGhostRuntime();
+            // A saved map reuses the seed, but may have fewer enemies after
+            // the last session. Its remaining roster is a new baseline.
+            Mobs.MobsSynchronization.MobsSynchronization.ResetForFullGameDispose("continue_launch");
             // Continue keeps the live net session; discard old-world remote combat work
             // before the next load so stale dive/attack packets cannot replay into it.
             DrainRemoteCombatQueuesAfterLevelChange();
@@ -59,8 +62,8 @@ namespace DeadCellsMultiplayerMod
             game = localGame;
 
             if (_ghost != null &&
-                (!ReferenceEquals(_ghostOwnerHero, me) ||
-                 !ReferenceEquals(_ghostOwnerGame, localGame)))
+                (_ghostOwnerHero?.HashlinkPointer != me.HashlinkPointer ||
+                 _ghostOwnerGame?.HashlinkPointer != localGame.HashlinkPointer))
             {
                 DisposeCoopGhostRuntime();
             }
@@ -134,14 +137,15 @@ namespace DeadCellsMultiplayerMod
                     return false;
 
                 var gameHero = localGame.hero;
-                if (gameHero != null && !ReferenceEquals(gameHero, hero))
+                // Reload can create multiple managed wrappers for one live HashLink object.
+                if (gameHero != null && gameHero.HashlinkPointer != hero.HashlinkPointer)
                     return false;
 
                 var level = hero._level;
                 if (level == null || level.map == null)
                     return false;
 
-                if (level.game != null && !ReferenceEquals(level.game, localGame))
+                if (level.game is { } owner && owner.HashlinkPointer != localGame.HashlinkPointer)
                     return false;
 
                 var currentLevel = localGame.curLevel;
