@@ -135,7 +135,8 @@ public sealed partial class NetNode
     private readonly PendingQueue<MobDie> _pendingMobDies = new(PendingMobDieLimit);
     private readonly PendingQueue<MobAttack> _pendingMobAttacks = new(PendingMobAttackLimit);
     private readonly PendingQueue<MobDraw> _pendingMobDraws = new(PendingMobDrawLimit);
-    private readonly PendingQueue<MobRegistryEntry> _pendingMobRegistry = new(PendingMobStateLimit);
+    // Evict an entire old snapshot under pressure, never part of a roster.
+    private readonly Queue<(List<MobRegistryEntry> Entries, int Generation, DeadCellsMultiplayerMod.WorldStamp? Stamp)> _pendingMobRegistry = new();
     private readonly PendingQueue<ExitReadyState> _pendingExitReadyStates = new(PendingControlStateLimit);
     private readonly PendingQueue<ExitTransitionCommit> _pendingExitTransitionCommits = new(PendingControlStateLimit);
     private HostSpawnAnchor? _latestHostSpawnAnchor;

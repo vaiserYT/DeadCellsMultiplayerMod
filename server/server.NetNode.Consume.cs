@@ -289,7 +289,24 @@ public sealed partial class NetNode
         => TryConsumePending(_pendingMobDraws, out draws);
 
     public bool TryConsumeMobRegistry(out List<MobRegistryEntry> entries)
-        => TryConsumePending(_pendingMobRegistry, out entries);
+        => TryConsumeMobRegistry(out entries, out _, out _);
+
+    internal bool TryConsumeMobRegistry(out List<MobRegistryEntry> entries, out int generation,
+        out DeadCellsMultiplayerMod.WorldStamp? stamp)
+    {
+        lock (_sync)
+        {
+            if (_pendingMobRegistry.TryDequeue(out var batch))
+            {
+                (entries, generation, stamp) = batch;
+                return true;
+            }
+            entries = EmptyListCache<MobRegistryEntry>.Instance;
+            generation = 0;
+            stamp = null;
+            return false;
+        }
+    }
 
     private static bool TryConsumePendingListLocked<T>(ref List<T> pending, out List<T> snapshot)
     {

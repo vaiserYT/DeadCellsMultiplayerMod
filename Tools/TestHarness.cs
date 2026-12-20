@@ -218,6 +218,8 @@ internal static class TestHarness
 #endif
             case "probe":
                 return Probe();
+            case "worldprobe":
+                return MobSync.WorldProbe();
             case "actiontrace":
                 return ModEntry.clients.Where(g => g != null).Select(g => g.Actions.TakeTrace()).ToArray();
             case "actionprobe":

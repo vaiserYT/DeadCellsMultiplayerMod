@@ -214,7 +214,13 @@ public sealed partial class NetNode
     /// MOBREG payload: generation|netId,escapedType,x,y[,life,maxLife];...
     /// </summary>
     internal static bool TryParseMobRegistryPayload(string payload, out List<MobRegistryEntry> entries)
+        => TryParseMobRegistryPayload(payload, out entries, out _, out _);
+
+    internal static bool TryParseMobRegistryPayload(string payload, out List<MobRegistryEntry> entries,
+        out int generation, out DeadCellsMultiplayerMod.WorldStamp? stamp)
     {
+        generation = 0;
+        stamp = null;
         entries = new List<MobRegistryEntry>();
         if (string.IsNullOrWhiteSpace(payload))
             return false;
@@ -223,7 +229,7 @@ public sealed partial class NetNode
         if (genSep <= 0)
             return false;
 
-        if (!int.TryParse(payload.AsSpan(0, genSep), NumberStyles.Integer, CultureInfo.InvariantCulture, out var generation))
+        if (!int.TryParse(payload.AsSpan(0, genSep), NumberStyles.Integer, CultureInfo.InvariantCulture, out generation))
             return false;
 
         var table = payload[(genSep + 1)..];
@@ -231,7 +237,14 @@ public sealed partial class NetNode
             return true;
 
         var chunks = table.Split(';', StringSplitOptions.RemoveEmptyEntries);
-        for (var i = 0; i < chunks.Length; i++)
+        var count = chunks.Length;
+        if (count > 0 && DeadCellsMultiplayerMod.WorldStamp.TryRead(chunks[^1], out var metadata))
+        {
+            count--;
+            if (metadata.Count == count) stamp = metadata;
+        }
+        if (count > PendingMobStateLimit) return false;
+        for (var i = 0; i < count; i++)
         {
             var parts = chunks[i].Split(',');
             if (parts.Length < 4)

@@ -17,8 +17,12 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         private readonly List<NetNode.MobRegistryEntry> _mobRegistryScratch = new();
         private readonly HashSet<Mob> _generatedClientMobs = new(ReferenceEqualityComparer.Instance);
-        private readonly HashSet<Mob> _unmatchedLastSnapshot = new(ReferenceEqualityComparer.Instance);
+        private WorldStamp? _confirmedRoster;
         private int _lastHostMobRegistryToken;
+        private WorldBaseline? _world, _hostWorld;
+        private string[]? _initialRows;
+        private string? _firstDifference;
+        private int _sequence, _lastSequence, _retiredExtras, _missing;
         private double _lastHostMobRegistrySendFrame = -99999.0;
         private int _hostMobRegistryResendsRemaining;
 
@@ -125,6 +129,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return;
 
             var frame = GetCurrentFrame(null);
+            WorldStamp? stamp = null;
             lock (Sync)
             {
                 if (_lastHostMobRegistryToken != identityToken)
@@ -143,24 +148,25 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 _lastHostMobRegistrySendFrame = frame;
                 if (_hostMobRegistryResendsRemaining > 0)
                     _hostMobRegistryResendsRemaining--;
-                BuildHostMobRegistryEntriesLocked(identityToken, _mobRegistryScratch);
+                var complete = BuildHostMobRegistryEntriesLocked(identityToken, _mobRegistryScratch);
+                if (complete && _world is { } baseline && currentLevel?.isSubLevel == false &&
+                    _levelIdentityToken == identityToken)
+                    stamp = new(++_sequence, _mobRegistryScratch.Count, baseline);
             }
 
-            if (_mobRegistryScratch.Count == 0)
-                return;
-
-            net.SendMobRegistry(identityToken, _mobRegistryScratch);
+            if (_mobRegistryScratch.Count == 0 && !stamp.HasValue) return;
+            net.SendMobRegistry(identityToken, _mobRegistryScratch, stamp);
             _mobRegistryScratch.Clear();
         }
 
-        private void BuildHostMobRegistryEntriesLocked(int generation, List<NetNode.MobRegistryEntry> dst)
+        private bool BuildHostMobRegistryEntriesLocked(int generation, List<NetNode.MobRegistryEntry> dst)
         {
+            var complete = true;
             dst.Clear();
             for (var i = 0; i < trackedMobs.Count; i++)
             {
                 var mob = trackedMobs[i];
-                if (mob == null || !MobToId.TryGetValue(mob, out var netId) || netId < 0)
-                    continue;
+                if (mob == null) continue;
 
                 double x;
                 double y;
@@ -175,12 +181,18 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 }
                 catch
                 {
+                    complete = false;
                     continue;
                 }
-
+                if (!MobToId.TryGetValue(mob, out var netId) || netId <= 0)
+                {
+                    complete = false;
+                    continue;
+                }
                 var type = BuildMobStateTypeSignature(mob);
                 dst.Add(new NetNode.MobRegistryEntry(netId, generation, type, x, y, life, maxLife));
             }
+            return complete;
         }
 
         // Sleeping mobs may not receive a full state until a player approaches.
@@ -209,168 +221,215 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 
         internal void ConsumeIncomingMobRegistry(NetNode net)
         {
-            if (!net.TryConsumeMobRegistry(out var entries) || entries == null || entries.Count == 0)
+            if (!net.TryConsumeMobRegistry(out var entries, out var generation, out var stamp))
                 return;
 
-            try
+            var active = dc.pr.Game.Class.ME?.hero?._level;
+            if (active?.map == null) return;
+            var inRoom = active.isSubLevel;
+            var rejectedCount = 0;
+            var rejectedGeneration = 0;
+            lock (Sync)
             {
-                var active = dc.pr.Game.Class.ME?.hero?._level;
-                if (active?.map == null) return;
-                var inRoom = active.isSubLevel;
-                var rejectedCount = 0;
-                var rejectedGeneration = 0;
-                lock (Sync)
+                if (stamp.HasValue && !inRoom && IsPacketGenerationCurrentLocked(generation) &&
+                    stamp.Value.Sequence <= _lastSequence) return;
+                // Reserved set: group-spawned mobs (Flies, Bats) sit at identical coordinates.
+                // Binding must consume each local candidate at most once per batch, otherwise
+                // two registry entries grab the same mob and its twin stays unbound forever
+                // ("mob exists only for one player"). With consumption in place the ambiguity
+                // gap check is also relaxed inside TryBind (see reservedMobs handling there):
+                // identical-position same-type candidates are interchangeable.
+                _registryBindReservedScratch.Clear();
+                for (var i = 0; i < entries.Count; i++)
                 {
-                    // Reserved set: group-spawned mobs (Flies, Bats) sit at identical coordinates.
-                    // Binding must consume each local candidate at most once per batch, otherwise
-                    // two registry entries grab the same mob and its twin stays unbound forever
-                    // ("mob exists only for one player"). With consumption in place the ambiguity
-                    // gap check is also relaxed inside TryBind (see reservedMobs handling there):
-                    // identical-position same-type candidates are interchangeable.
-                    _registryBindReservedScratch.Clear();
-                    for (var i = 0; i < entries.Count; i++)
+                    var entry = entries[i];
+                    if (IsRoomSpawn(entry.Type) != inRoom) continue;
+                    if (entry.NetId <= 0 || !double.IsFinite(entry.X) || !double.IsFinite(entry.Y))
+                        continue;
+                    if (!ShouldAcceptPacketGenerationLocked(entry.Generation, ref rejectedCount, ref rejectedGeneration))
+                        continue;
+                    // A delayed registry must never resurrect an already completed host death.
+                    if (session.Lifecycle.IsDeadLocked(entry.Generation, entry.NetId))
+                        continue;
+
+                    if (TryGetTrackedMobBySyncIdLocked(entry.NetId, out var already) &&
+                        already != null &&
+                        DoesMobMatchStateType(already, entry.Type))
                     {
-                        var entry = entries[i];
-                        if (IsRoomSpawn(entry.Type) != inRoom) continue;
-                        if (entry.NetId <= 0 || !double.IsFinite(entry.X) || !double.IsFinite(entry.Y))
-                            continue;
-                        if (!ShouldAcceptPacketGenerationLocked(entry.Generation, ref rejectedCount, ref rejectedGeneration))
-                            continue;
-                        // A delayed registry must never resurrect an already completed host death.
-                        if (session.Lifecycle.IsDeadLocked(entry.Generation, entry.NetId))
-                            continue;
-
-                        if (TryGetTrackedMobBySyncIdLocked(entry.NetId, out var already) &&
-                            already != null &&
-                            DoesMobMatchStateType(already, entry.Type))
-                        {
-                            _registryBindReservedScratch.Add(already);
-                            SeedHealthLocked(already, entry);
-                            continue;
-                        }
-
-                        if (TryBindUnboundMobByTypeAndSpawnLocked(
-                                entry.NetId,
-                                entry.Type,
-                                entry.X,
-                                entry.Y,
-                                reservedMobs: _registryBindReservedScratch,
-                                out var bound,
-                                out var duplicateTwin) &&
-                            bound != null)
-                        {
-                            _registryBindReservedScratch.Add(bound);
-                            SeedHealthLocked(bound, entry);
-                            MobSyncTrace.LogBindSyncId(
-                                "mobreg_bind",
-                                entry.NetId,
-                                entry.Type ?? string.Empty,
-                                entry.X,
-                                entry.Y);
-                            continue;
-                        }
-
-                        if (duplicateTwin)
-                        {
-                            // A same-cell same-type mob already holds a different NetId for this
-                            // enemy (host wrapper/proxy duplication). Never build a duplicate
-                            // replica — the enemy is already present locally under the other id.
-                            MobSyncTrace.LogIncomingMappingMismatch(
-                                "registry_duplicate_twin",
-                                entry.NetId,
-                                entry.Type ?? string.Empty,
-                                string.Empty,
-                                "same_enemy_already_bound");
-                            continue;
-                        }
-
-                        // No local mob to bind. For level-bootstrap mobs this means the packet was
-                        // early and a later resync repairs it, but for a host runtime spawn (malaise
-                        // wave, summon, elite replacement) the mob simply does not exist here and
-                        // never will. Build the replica so the second player can see and fight it.
-                        //
-                        // Duplicate guard: if an UNBOUND same-type candidate still sits near this
-                        // entry, a later MOBREG burst can bind it — spawning a replica now would
-                        // double the enemy on this client. Defer instead.
-                        if (HasUnboundSameTypeCandidateNearLocked(entry.Type, entry.X, entry.Y))
-                        {
-                            MobSyncTrace.LogBindSyncId(
-                                "mobreg_defer_unbound_candidate",
-                                entry.NetId,
-                                entry.Type ?? string.Empty,
-                                entry.X,
-                                entry.Y);
-                            continue;
-                        }
-
-                        var spawned = TryCreateClientMobReplica(entry.Type, entry.X, entry.Y);
-                        if (spawned != null)
-                        {
-                            MobToId[spawned] = entry.NetId;
-                            IdToMob[entry.NetId] = spawned;
-                            if (FindTrackedMobIndexLocked(spawned) < 0)
-                            {
-                                trackedMobs.Add(spawned);
-                                trackedMobIndices[spawned] = trackedMobs.Count - 1;
-                            }
-                            _registryBindReservedScratch.Add(spawned);
-                            SeedHealthLocked(spawned, entry);
-
-                            MobSyncTrace.LogBindSyncId(
-                                "mobreg_spawn",
-                                entry.NetId,
-                                entry.Type ?? string.Empty,
-                                entry.X,
-                                entry.Y);
-                            Tools.GameTrace.Event("mob", "client spawned replica netId={NetId} type={Type} x={X:F0} y={Y:F0}", entry.NetId, entry.Type, entry.X, entry.Y);
-                        }
+                        _registryBindReservedScratch.Add(already);
+                        SeedHealthLocked(already, entry);
+                        continue;
                     }
-                    if (!inRoom && rejectedCount == 0 && !session.Ai.HostAbsent &&
-                        active.HashlinkPointer == currentLevel?.HashlinkPointer)
-                        ReconcileGeneratedMobsLocked(entries);
-                    _registryBindReservedScratch.Clear();
+
+                    if (TryBindUnboundMobByTypeAndSpawnLocked(
+                            entry.NetId,
+                            entry.Type,
+                            entry.X,
+                            entry.Y,
+                            reservedMobs: _registryBindReservedScratch,
+                            out var bound,
+                            out var duplicateTwin) &&
+                        bound != null)
+                    {
+                        _registryBindReservedScratch.Add(bound);
+                        SeedHealthLocked(bound, entry);
+                        MobSyncTrace.LogBindSyncId(
+                            "mobreg_bind",
+                            entry.NetId,
+                            entry.Type ?? string.Empty,
+                            entry.X,
+                            entry.Y);
+                        continue;
+                    }
+
+                    if (duplicateTwin)
+                    {
+                        // A same-cell same-type mob already holds a different NetId for this
+                        // enemy (host wrapper/proxy duplication). Never build a duplicate
+                        // replica — the enemy is already present locally under the other id.
+                        MobSyncTrace.LogIncomingMappingMismatch(
+                            "registry_duplicate_twin",
+                            entry.NetId,
+                            entry.Type ?? string.Empty,
+                            string.Empty,
+                            "same_enemy_already_bound");
+                        continue;
+                    }
+
+                    // No local mob to bind. For level-bootstrap mobs this means the packet was
+                    // early and a later resync repairs it, but for a host runtime spawn (malaise
+                    // wave, summon, elite replacement) the mob simply does not exist here and
+                    // never will. Build the replica so the second player can see and fight it.
+                    //
+                    // Duplicate guard: if an UNBOUND same-type candidate still sits near this
+                    // entry, a later MOBREG burst can bind it — spawning a replica now would
+                    // double the enemy on this client. Defer instead.
+                    if (HasUnboundSameTypeCandidateNearLocked(entry.Type, entry.X, entry.Y))
+                    {
+                        MobSyncTrace.LogBindSyncId(
+                            "mobreg_defer_unbound_candidate",
+                            entry.NetId,
+                            entry.Type ?? string.Empty,
+                            entry.X,
+                            entry.Y);
+                        continue;
+                    }
+
+                    var spawned = TryCreateClientMobReplica(entry.Type, entry.X, entry.Y);
+                    if (spawned != null)
+                    {
+                        MobToId[spawned] = entry.NetId;
+                        IdToMob[entry.NetId] = spawned;
+                        if (FindTrackedMobIndexLocked(spawned) < 0)
+                        {
+                            trackedMobs.Add(spawned);
+                            trackedMobIndices[spawned] = trackedMobs.Count - 1;
+                        }
+                        _registryBindReservedScratch.Add(spawned);
+                        SeedHealthLocked(spawned, entry);
+
+                        MobSyncTrace.LogBindSyncId(
+                            "mobreg_spawn",
+                            entry.NetId,
+                            entry.Type ?? string.Empty,
+                            entry.X,
+                            entry.Y);
+                        Tools.GameTrace.Event("mob", "client spawned replica netId={NetId} type={Type} x={X:F0} y={Y:F0}", entry.NetId, entry.Type, entry.X, entry.Y);
+                    }
                 }
-            }
-            finally
-            {
-                NetNode.ReleaseConsumedList(entries);
+                if (!inRoom && rejectedCount == 0 && !session.Ai.HostAbsent && !session.Ai.HostInOtherLevel &&
+                    active.HashlinkPointer == currentLevel?.HashlinkPointer &&
+                    IsPacketGenerationCurrentLocked(generation) && stamp is { } received &&
+                    received.Complete(entries, generation))
+                    CompareWorldLocked(received, entries);
+                else
+                    _confirmedRoster = null;
+                _registryBindReservedScratch.Clear();
             }
         }
 
-        // MOBREG is a full roster. A different unlock pool can leave extra
-        // native enemies alongside the host replicas. Require two successful
-        // snapshots of the same kind before retiring a generation-only extra.
-        // Do not touch summons, guardians, elites, bosses or side-room actors.
-        private void ReconcileGeneratedMobsLocked(List<NetNode.MobRegistryEntry> entries)
+        internal object WorldProbeLocked()
         {
-            if (_generatedClientMobs.Count == 0) return;
-            var confirmed = new HashSet<string>(StringComparer.Ordinal);
+            var live = new List<string>();
+            var actors = new List<object>();
+            foreach (var mob in trackedMobs)
+            {
+                if (mob.destroyed || mob.life <= 0) continue;
+                int id = MobToId.GetValueOrDefault(mob, -1);
+                live.Add(FormattableString.Invariant($"{id} {BuildMobStateTypeSignature(mob)}"));
+                if (id > 0)
+                    actors.Add(new { id, x = mob.cx, y = mob.cy, hp = mob.life, maxHp = mob.maxLife });
+            }
+            live.Sort(StringComparer.Ordinal);
+            return new
+            {
+                generation = _levelIdentityToken, local = _world, host = _hostWorld,
+                first = _firstDifference, sequence = _lastSequence, missing = _missing,
+                retired = _retiredExtras, initial = _initialRows, live, actors, inRoom = dc.pr.Game.Class.ME?.hero?._level?.isSubLevel
+            };
+        }
+
+        private void CompareWorldLocked(WorldStamp stamp, List<NetNode.MobRegistryEntry> entries)
+        {
+            _lastSequence = stamp.Sequence;
+            _hostWorld = stamp.Baseline;
+            if (_world is not { } local) return;
+
+            var first = local.FirstDifference(stamp.Baseline);
+            if (_firstDifference != first)
+            {
+                _firstDifference = first;
+                if (first == "objects")
+                    Serilog.Log.Debug("[WorldConsistency] generation={Gen} interactive objects differ", _levelIdentityToken);
+                else if (first != "match")
+                    Serilog.Log.Warning("[WorldConsistency] generation={Gen} first={First} host={Host} local={Local}",
+                        _levelIdentityToken, first, stamp.Baseline, local);
+            }
+
+            int missing = 0;
             foreach (var e in entries)
             {
-                if (!e.HasHealth || IsRoomSpawn(e.Type)) continue;
+                if (IsRoomSpawn(e.Type) || session.Lifecycle.IsDeadLocked(e.Generation, e.NetId)) continue;
                 if (!IdToMob.TryGetValue(e.NetId, out var actor) || actor.destroyed ||
-                    !DoesMobMatchStateType(actor, e.Type)) return;
-                confirmed.Add(e.Type);
+                    !DoesMobMatchStateType(actor, e.Type)) missing++;
             }
-            if (confirmed.Count == 0) return;
+            if (missing != _missing)
+                Tools.GameTrace.Event("world", $"generation={_levelIdentityToken} missing={missing} sequence={stamp.Sequence}");
+            _missing = missing;
+            if (missing != 0 || !local.OnlyEnemiesAndObjectsDiffer(stamp.Baseline))
+            {
+                _confirmedRoster = null;
+                return;
+            }
+
+            // An extra species may never occur on the host. Its absence is
+            // meaningful only after two complete, consecutive, resolved rosters.
+            // Only consider actors recorded at generation, never runtime spawns.
+            // This set can only shrink until the next rebuild resets both fields.
+            bool confirmed = stamp.Confirms(_confirmedRoster);
+            _confirmedRoster = stamp;
+            List<Mob>? extras = null;
             _generatedClientMobs.RemoveWhere(mob =>
             {
                 if (mob.destroyed || mob.elite || mob.life <= 0 || MobToId.ContainsKey(mob) ||
-                    mob._level?.HashlinkPointer != currentLevel?.HashlinkPointer)
-                {
-                    _unmatchedLastSnapshot.Remove(mob);
+                    mob._level?.HashlinkPointer != currentLevel?.HashlinkPointer ||
+                    mob.parent != null || IsBossRelatedEntity(BuildMobStateTypeSignature(mob)) ||
+                    !IsMobHostileToPlayers(mob) || mob.hasImportantLoot() ||
+                    mob.life < mob.maxLife || mob.aTarget != null)
                     return true;
-                }
-                if (!confirmed.Contains(BuildMobStateTypeSignature(mob)))
-                {
-                    _unmatchedLastSnapshot.Remove(mob);
-                    return false;
-                }
-                if (_unmatchedLastSnapshot.Add(mob)) return false;
-                _unmatchedLastSnapshot.Remove(mob);
-                if (mob.life == mob.maxLife && !mob.hasImportantLoot()) mob.destroy();
+                if (!confirmed) return false;
+                (extras ??= new()).Add(mob);
                 return true;
             });
+            if (extras == null) return;
+            // Native destroy callbacks may modify the registry.
+            foreach (var mob in extras)
+            {
+                if (mob.destroyed || MobToId.ContainsKey(mob)) continue;
+                Tools.GameTrace.Event("world", $"retire unbound {BuildMobStateTypeSignature(mob)} at {mob.cx},{mob.cy}");
+                mob.destroy();
+                _retiredExtras++;
+            }
         }
 
         private readonly HashSet<Mob> _registryBindReservedScratch = new(ReferenceEqualityComparer.Instance);
