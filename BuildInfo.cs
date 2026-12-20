@@ -6,7 +6,7 @@ namespace DeadCellsMultiplayerMod;
 /// </summary>
 internal static class BuildInfo
 {
-    public const string Version = "0.9.2";
+    public const string Version = "0.9.3";
 #if DCMM_BETA
     public const string Channel = "beta";
 #else
@@ -88,5 +88,6 @@ internal static class BuildInfo
     //   * Protocol 31: cosmetic thrown sprites and elemental ground effects.
     // Protocol 32: owner-scoped active skill sprites and grenade effects.
     // Protocol 33: INTERDOOR key_open/paid_open mirror the consumed key or payment.
-    public const int NetworkProtocolVersion = 33;
+    // Protocol 34: LSEED includes the host's cursed biome selection.
+    public const int NetworkProtocolVersion = 34;
 }

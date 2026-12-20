@@ -1100,7 +1100,31 @@ namespace DeadCellsMultiplayerMod.Ghost.GhostBase
         {
             PrepareForNetworkTransition();
             DisposeScarf();
-            base.dispose();
+            try
+            {
+                base.dispose();
+                // Only after native unregister/dispose. DCCM tracks custom entities
+                // past disposal. Their native back-references must not pin the map.
+                if (destroyed)
+                {
+                    _level = null!;
+                    _team = null!;
+                    _pfCache = lastPf = null!;
+                    lastAtkData = null!;
+                    lastHitHero = null!;
+                }
+            }
+            finally { ReleaseWorldReferences(); }
+        }
+
+        internal void ReleaseWorldReferences()
+        {
+            head = null;
+            inventory = null;
+            animationTracks = _headTracks = null;
+            _headGroup = null;
+            _headBone = null;
+            RetiredProxy<GhostKing>.Clear(this);
         }
 
         /// <summary>

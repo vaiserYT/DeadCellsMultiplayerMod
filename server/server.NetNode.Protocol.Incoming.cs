@@ -719,6 +719,8 @@ public sealed partial class NetNode
                     }
 
                     ReadySync.ReceiveRemoteReady(effectiveId.Value, ready);
+                    if (ready && _role == NetRole.Host && senderId.HasValue)
+                        QueueLiveJoin(senderId.Value);
 
                     if (_role == NetRole.Host && senderId.HasValue)
                         forwardLine = BuildReadyLine(effectiveId.Value, ready);

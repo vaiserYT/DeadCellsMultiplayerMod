@@ -26,6 +26,12 @@ namespace DeadCellsMultiplayerMod
         private readonly HashSet<int> _scratchRemoteActiveIds = new();
         private readonly List<int> _scratchStaleRemoteIds = new();
 
+        // A reload can wrap the same live HashLink hero twice. Using only managed
+        // identity here lets a local death fall through to the single-player restart.
+        private static bool IsLocalDeathHero(Hero? hero) =>
+            hero != null && me != null && (ReferenceEquals(hero, me) ||
+            (hero.HashlinkPointer != 0 && hero.HashlinkPointer == me.HashlinkPointer));
+
         private void Hook_Hero_onHeroDie(Hook_Hero.orig_onHeroDie orig, Hero self)
         {
             if (IsDebugImmortalLocalHero(self))
@@ -47,8 +53,7 @@ namespace DeadCellsMultiplayerMod
                 return;
             }
 
-            if (me != null &&
-                ReferenceEquals(self, me) &&
+            if (IsLocalDeathHero(self) &&
                 (_localFakeDead || _localDeathConversionInProgress))
             {
                 // Prevent second onHeroDie pass from falling into vanilla death while local player is already downed.
@@ -59,8 +64,7 @@ namespace DeadCellsMultiplayerMod
             {
                 if (_netRole != NetRole.None &&
                     net != null &&
-                    me != null &&
-                    ReferenceEquals(self, me) &&
+                    IsLocalDeathHero(self) &&
                     !_localFakeDead)
                 {
                     EnterLocalFakeDeath(self, net);
@@ -70,8 +74,7 @@ namespace DeadCellsMultiplayerMod
 
             if (_netRole != NetRole.None &&
                 net != null &&
-                me != null &&
-                ReferenceEquals(self, me) &&
+                IsLocalDeathHero(self) &&
                 !_localFakeDead)
             {
                 EnterLocalFakeDeath(self, net);
@@ -135,7 +138,7 @@ namespace DeadCellsMultiplayerMod
                 return;
             }
 
-            if (_netRole != NetRole.None && me != null && ReferenceEquals(self, me))
+            if (_netRole != NetRole.None && IsLocalDeathHero(self))
                 RecordLocalDamageContext(disengageRatio);
 
             orig(self, disengageRatio);
@@ -152,8 +155,7 @@ namespace DeadCellsMultiplayerMod
             var net = _net;
             if (_netRole != NetRole.None &&
                 net != null &&
-                me != null &&
-                ReferenceEquals(self, me))
+                IsLocalDeathHero(self))
             {
                 RecordLocalDamageContext(a);
                 if (_localFakeDead)
@@ -213,7 +215,7 @@ namespace DeadCellsMultiplayerMod
         {
             if (_netRole == NetRole.None || net == null || !net.IsAlive || !net.HasRemote)
                 return false;
-            if (self == null || me == null || !ReferenceEquals(self, me))
+            if (self == null || !IsLocalDeathHero(self))
                 return false;
 
             try
@@ -237,7 +239,7 @@ namespace DeadCellsMultiplayerMod
                 return false;
             if (_localFakeDead)
                 return false;
-            if (me == null || !ReferenceEquals(self, me))
+            if (!IsLocalDeathHero(self))
                 return false;
 
             // Guard against spawn/initialization lifecycle where kill/onDie may fire transiently.
@@ -277,7 +279,7 @@ namespace DeadCellsMultiplayerMod
                 return;
             }
 
-            if (me != null && ReferenceEquals(self, me) && _localFakeDead)
+            if (IsLocalDeathHero(self) && _localFakeDead)
                 return;
 
             orig(self);

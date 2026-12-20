@@ -415,10 +415,11 @@ namespace DeadCellsMultiplayerMod
             for (int i = 0; i < clients.Length; i++)
             {
                 clients[i]?.Actions.Clear();
+                clients[i]?.ReleaseWorldReferences();
                 var head = clientHeads[i];
                 if (head != null)
                 {
-                    head.dispose();
+                    head.DisposeRemote();
                     clientHeads[i] = null;
                 }
                 clients[i] = null!;
@@ -1190,6 +1191,9 @@ namespace DeadCellsMultiplayerMod
                 LobbySession.ReleaseForeignWorldUser(user);
                 if (ReferenceEquals(game, self))
                 {
+                    GhostHero.ClearLabels();
+                    _levelStructForGraphSync = null;
+                    ResetLocalHeroPositionSendCache();
                     me = null!;
                     game = null;
                     kingInitialized = false;

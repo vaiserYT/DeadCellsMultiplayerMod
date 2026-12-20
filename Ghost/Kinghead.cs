@@ -161,6 +161,17 @@ namespace DeadCellsMultiplayerMod.KingHead
             }
         }
 
+        internal void DisposeRemote()
+        {
+            try { base.dispose(); }
+            finally
+            {
+                me = _visualHero = null;
+                king = null;
+                RetiredProxy<Kinghead>.Clear(this);
+            }
+        }
+
         public override void updateHeadFx(double c1)
         {
             if (FusionSkin != null) return; // Driven once by the common body's final pose.

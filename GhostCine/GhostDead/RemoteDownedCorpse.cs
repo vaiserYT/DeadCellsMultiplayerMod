@@ -9,9 +9,9 @@ namespace DeadCellsMultiplayerMod
 {
     public sealed class RemoteDownedCorpse : dc.GameCinematic
     {
-        private readonly Hero _templateHero;
-        private readonly GhostKing _ghost;
-        private readonly dc.GameCinematic? _previousCine;
+        private Hero _templateHero;
+        private GhostKing _ghost;
+        private dc.GameCinematic? _previousCine;
         private HeroDeadCorpse? _corpse;
         private Homunculus? _homunculus;
         private bool _hadGhostVisibleState;
@@ -160,6 +160,10 @@ namespace DeadCellsMultiplayerMod
             RestoreGhostVisibility();
             RestoreTemplateHeroVisibility();
             EnsureViewportTracksTemplateHero(immediate: true);
+            _templateHero = null!;
+            _ghost = null!;
+            _previousCine = null;
+            RetiredProxy<RemoteDownedCorpse>.Clear(this);
         }
 
         private void EnsureCorpse()

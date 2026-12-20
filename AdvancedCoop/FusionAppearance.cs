@@ -87,7 +87,7 @@ public partial class ModEntry
         _faceMask = _backMask = null;
         _fusionLegs = _fusionTorso = null;
         _fusionGroup = 0;
-        try { front?.dispose(); head?.dispose(); }
+        try { front?.DisposeRemote(); head?.DisposeRemote(); }
         catch (Exception ex) { LogVisualSyncFailureOnce("fusion head cleanup", ex); }
     }
 

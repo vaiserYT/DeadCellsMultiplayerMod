@@ -79,8 +79,10 @@ namespace DeadCellsMultiplayerMod
         {
             if (t_levelGenSeeds is not { Count: > 0 } seeds)
                 return null;
-            try { return new(seeds.Peek(), dc.pr.Game.Class.ME.data.gameSeed); }
-            catch { return null; }
+            var game = dc.pr.Game.Class.ME;
+            if (game?.data == null)
+                return null;
+            return new(seeds.Peek(), game.data.gameSeed, CursedBiomes.Capture(game));
         }
 
         private string _secretLevelParentId = string.Empty;
@@ -135,8 +137,17 @@ namespace DeadCellsMultiplayerMod
             }
 
             _levelWithoutSeed = string.Empty;
-            try { dc.pr.Game.Class.ME.data.gameSeed = host.Game; }
-            catch (Exception ex) { Logger.Warning("[NetMod][LevelGen] could not store the host's run seed: {Message}", ex.Message); }
+            try
+            {
+                var game = dc.pr.Game.Class.ME;
+                game.data.gameSeed = host.Game;
+                host.Curses.Apply(game);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(ex, "[NetMod][LevelGen] Could not apply the host's biome state for {Level}", levelId);
+                LobbySession.AbortClientWorldSync($"invalid biome state: {levelId}");
+            }
             if (host.Level == ownSeed)
                 return ownSeed;
 

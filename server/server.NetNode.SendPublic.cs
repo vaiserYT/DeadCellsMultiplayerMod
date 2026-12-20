@@ -434,7 +434,7 @@ public sealed partial class NetNode
             ? $"{safeId}|{sequence.ToString(CultureInfo.InvariantCulture)}|{safeSeed}"
             : $"{safeId}|{safeSeed}";
         if (sequence > 0 && generation is { } seeds)
-            payload += string.Create(CultureInfo.InvariantCulture, $"|{seeds.Level}|{seeds.Game}");
+            payload += string.Create(CultureInfo.InvariantCulture, $"|{seeds.Level}|{seeds.Game}|{seeds.Curses.Encode()}");
 
         if (_role == NetRole.Host)
         {
