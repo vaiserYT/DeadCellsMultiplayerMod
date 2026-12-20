@@ -37,6 +37,16 @@ internal sealed partial class MobReplication
         }
     }
 
+    // Keep sleeping replicas at the last accepted host position without waking AI.
+    // Ground actors stay on their own floor. Leave jumps, warps and large errors
+    // to the existing collision-aware landing and multi-sample recovery paths.
+    internal static bool CanFollowSleepingSample(bool gravity, double dx, double dy, double velocityY)
+    {
+        var distance = dx * dx + dy * dy;
+        return distance is >= 1 and < 96 * 96 &&
+               (!gravity || (Math.Abs(dy) <= 1 && Math.Abs(velocityY) <= .05));
+    }
+
     // A culled entity may miss fixedUpdate altogether. Check once after consuming
     // both streams and only for fresh, generation-checked host samples.
     internal void RecoverDivergedReplicas()
@@ -66,6 +76,15 @@ internal sealed partial class MobReplication
                 if (dx*dx + dy*dy < 96*96)
                 {
                     _drift.Remove(mob);
+                    if (mob.isOutOfGame && !mob.isOnScreen && target.Time > 0 &&
+                        !target.ForcePositionSnap && !target.ForceVerticalPositionSnap &&
+                        CanFollowSleepingSample(mob.hasGravity, dx, dy, target.Dy) &&
+                        ModEntry.me?._level?.HashlinkPointer == mob._level?.HashlinkPointer &&
+                        !session.Ai.IsClientNetworkAttackActive(mob))
+                    {
+                        if (mob.hasGravity) SetWorldXKeepingY(mob, target.X);
+                        else mob.setPosPixel(target.X, target.Y);
+                    }
                     continue;
                 }
                 if (ModEntry.me is not { } hero || hero._level != mob._level ||

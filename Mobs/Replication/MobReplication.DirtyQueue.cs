@@ -504,16 +504,6 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     continue;
                 }
 
-                // Move-only update: apply per-tier rate limiting (skip if animation changed)
-                if (string.IsNullOrEmpty(moveSnapshot.AnimPayload) && !IsHostMobMoveDue(mob, syncId))
-                {
-                    lock (Sync)
-                    {
-                        EnqueueHostMobDirtyLocked(syncId, flags);
-                    }
-                    continue;
-                }
-
                 var moveEntryBytes = EstimateMobMoveWireBytes(moveSnapshot, _moveSnapshotsScratch.Count);
                 if (_moveSnapshotsScratch.Count > 0 && moveBytes + moveEntryBytes > MobMoveWirePacketByteBudget)
                 {
@@ -567,6 +557,17 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             {
                 Log.Warning(ex, "[MobSync] host move batch send failed");
             }
+        }
+
+        // Vanilla can put the client copy to sleep just outside its camera,
+        // even though the host is still simulating it near the remote player.
+        internal void QueueRemotePatrolMoveLocked(Mob mob, int id)
+        {
+            if (hostLastSendFrameBySyncId.TryGetValue(id, out var last) &&
+                session.Registry.GetCurrentFrame(mob) - last < 3) return;
+            if (hostLastSentMobStatesBySyncId.TryGetValue(id, out var sent) &&
+                System.Math.Abs(sent.X - GetWorldX(mob)) < 1 && System.Math.Abs(sent.Y - GetWorldY(mob)) < 1) return;
+            EnqueueHostMobDirtyLocked(id, HostMobDirtyFlags.Move);
         }
 
         private bool IsHostMobMoveDue(Mob mob, int syncId)

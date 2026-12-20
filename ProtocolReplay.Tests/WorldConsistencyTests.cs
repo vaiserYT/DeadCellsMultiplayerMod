@@ -75,6 +75,20 @@ public sealed class WorldConsistencyTests
             Assert.False(guest.OnlyEnemiesAndObjectsDiffer(other));
     }
 
+    [Theory]
+    [InlineData(446030)]
+    [InlineData(0)]
+    [InlineData(int.MinValue)]
+    [InlineData(int.MaxValue)]
+    public void PlacementPassesAreIndependentOfPersonalRolls(int seed)
+    {
+        var passes = Enum.GetValues<PlacementPass>();
+        var before = passes.Select(p => WorldPlacement.Seed(seed, p)).ToArray();
+        Assert.All(before, n => Assert.InRange(n, 1, int.MaxValue - 1));
+        Assert.Equal(passes.Length, before.Distinct().Count());
+        Assert.Equal(before.Reverse(), passes.Reverse().Select(p => WorldPlacement.Seed(seed, p)));
+    }
+
     [Fact]
     public void DigestIgnoresOrderButPreservesMultiplicityAndTerrain()
     {

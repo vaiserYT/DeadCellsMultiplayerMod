@@ -695,6 +695,7 @@ namespace DeadCellsMultiplayerMod
             Hook__LevelStruct.get += Hook__LevelStruct_get;
             Hook_LevelGen.generateGraph += Hook_LevelGen_generateGraph;
             Hook_LevelGen.generate += Hook_LevelGen_generate;
+            RegisterWorldPlacement();
             Hook_Game.genSecretLevel += Hook_Game_genSecretLevel;
             LocalCoop.LocalSeat.Initialize();
             Hook_Boot.update += hook_boot_update;

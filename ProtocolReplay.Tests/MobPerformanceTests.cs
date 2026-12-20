@@ -26,6 +26,20 @@ public sealed class MobPerformanceTests
     }
 
     [Fact]
+    public void FullSweepDoesNotRepeatedlyWakeMobsInLargeBiomes()
+    {
+        var schedule = new MobActivitySchedule();
+        Assert.True(schedule.BeginWake(201, 3));
+        for (int i = 0; i < 24; i++)
+        {
+            schedule.NextFrame();
+            if (i % 3 == 2) Assert.False(schedule.BeginWake(201, 3));
+        }
+        for (int i = 0; i < 4; i++) schedule.NextFrame();
+        Assert.True(schedule.BeginWake(201, 3));
+    }
+
+    [Fact]
     public void ContinuousWakeOnlyForcesFirstSnapshotAndARealGapForcesAnother()
     {
         var schedule = new MobActivitySchedule();

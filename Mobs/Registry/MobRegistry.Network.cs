@@ -358,7 +358,14 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 int id = MobToId.GetValueOrDefault(mob, -1);
                 live.Add(FormattableString.Invariant($"{id} {BuildMobStateTypeSignature(mob)}"));
                 if (id > 0)
-                    actors.Add(new { id, x = mob.cx, y = mob.cy, hp = mob.life, maxHp = mob.maxLife });
+                {
+                    var hasTarget = session.Replication.TryGetTargetLocked(mob, out var target);
+                    actors.Add(new { id, x = mob.cx, y = mob.cy, hp = mob.life, maxHp = mob.maxLife,
+                        px = GetWorldX(mob), py = GetWorldY(mob), frame = GetCurrentFrame(mob),
+                        visible = mob.isOnScreen, asleep = mob.isOutOfGame,
+                        interested = session.Replication.IsMobClientVisibleForSync(id),
+                        motion = hasTarget ? new { target.X, target.Y, target.Time, target.ReceivedFrame } : null });
+                }
             }
             live.Sort(StringComparer.Ordinal);
             return new

@@ -26,17 +26,34 @@ def compare(host, guest):
         result[field] = {"hostCount": left.total(), "guestCount": right.total(),
                          "hostOnly": sorted((left - right).elements()),
                          "guestOnly": sorted((right - left).elements())}
+    # Keep profile-specific shops and starting equipment out of the placement
+    # check, while preserving all differences in the raw initial report.
+    landmarks = {"UpgradeShrine", "RunicShrine", "LegendaryAltar", "WallEgg"}
+    result["landmarks"] = {
+        side: [row for row in result["initial"][side]
+               if row.startswith("object ") and row.split()[-1] in landmarks]
+        for side in ("hostOnly", "guestOnly")
+    }
     # Peers are sampled sequentially. A single moving enemy may legitimately be
     # in a different cell, so report offsets separately from a roster mismatch.
     if "actors" in host and "actors" in guest:
         left, right = ({m["id"]: m for m in peer["actors"]} for peer in (host, guest))
         result["offsets"] = {}
         result["health"] = {}
+        result["motion"] = {}
         for net_id in sorted(left.keys() & right.keys()):
             x, y = left[net_id], right[net_id]
             delta = [y["x"] - x["x"], y["y"] - x["y"]]
             if any(delta):
                 result["offsets"][net_id] = delta
+                if "px" in x and "px" in y:
+                    target = y.get("motion")
+                    result["motion"][net_id] = {
+                        "host": [x["px"], x["py"]], "guest": [y["px"], y["py"]],
+                        "guestAsleep": y["asleep"], "guestVisible": y["visible"],
+                        "interest": x["interested"], "target": target,
+                        "ageFrames": y["frame"] - target["ReceivedFrame"] if target else None,
+                    }
             if (x["hp"], x["maxHp"]) != (y["hp"], y["maxHp"]):
                 result["health"][net_id] = [x["hp"], x["maxHp"], y["hp"], y["maxHp"]]
     live = result["live"]
@@ -61,6 +78,8 @@ def main():
     parser.add_argument("client", type=int)
     parser.add_argument("--timeout", type=float, default=20)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--check-landmarks", action="store_true",
+                        help="also fail on shrine, legendary altar or wall egg differences")
     args = parser.parse_args()
     peers = [Peer(args.host), Peer(args.client)]
     deadline = time.monotonic() + args.timeout
@@ -85,6 +104,8 @@ def main():
     if args.output:
         args.output.write_text(data + "\n", encoding="utf8")
     print(data)
+    if args.check_landmarks and any(report["landmarks"].values()):
+        return 1
     return 0 if report["aligned"] else 1
 
 

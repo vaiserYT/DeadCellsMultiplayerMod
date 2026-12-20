@@ -120,6 +120,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (!TryCollectLivingRemotePlayers(_hostRemoteActivationPlayers))
                 return;
 
+            uint scanInterval;
             lock (Sync)
             {
                 var total = session.Registry.Count;
@@ -134,6 +135,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     _hostRemoteActivationCursor = 0;
 
                 _hostRemoteActivationMobs.Clear();
+                // Skipping a frame between scans of a large biome is not a new wake.
+                scanInterval = (uint)((total + HostRemoteActivationScanBudgetPerFrame - 1)
+                    / HostRemoteActivationScanBudgetPerFrame);
                 var budget = System.Math.Min(HostRemoteActivationScanBudgetPerFrame, total);
                 for (var scanned = 0; scanned < budget; scanned++)
                 {
@@ -150,7 +154,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // Target selection reads game state and takes Sync internally; never call it under lock.
             var activated = 0;
             for (var i = 0; i < _hostRemoteActivationMobs.Count; i++)
-                activated += TryActivateHostMobForRemotePlayer(_hostRemoteActivationMobs[i]) ? 1 : 0;
+                activated += TryActivateHostMobForRemotePlayer(_hostRemoteActivationMobs[i], scanInterval) ? 1 : 0;
 
             _hostRemoteActivationMobs.Clear();
 
@@ -173,7 +177,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
         /// target-selection path consider both players for it. Returns true when the mob actually
         /// needed waking, so the caller can report a meaningful rate rather than a per-frame count.
         /// </summary>
-        private bool TryActivateHostMobForRemotePlayer(Mob mob)
+        private bool TryActivateHostMobForRemotePlayer(Mob mob, uint scanInterval)
         {
             if (mob == null || !session.Registry.IsSyncMob(mob) || !IsMobHostileToPlayers(mob))
                 return false;
@@ -205,8 +209,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 {
                     lock (Sync)
                     {
-                        if (activity.BeginWake(id))
+                        if (activity.BeginWake(id, scanInterval))
                             session.Replication.EnqueueHostMobDirtyLocked(id, MobReplication.HostMobDirtyFlags.State | MobReplication.HostMobDirtyFlags.ForceState);
+                        else if (!session.Replication.IsMobClientVisibleForSync(id))
+                            session.Replication.QueueRemotePatrolMoveLocked(mob, id);
                     }
                 }
             }

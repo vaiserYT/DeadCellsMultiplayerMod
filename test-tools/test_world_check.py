@@ -20,6 +20,14 @@ class WorldCheckTests(unittest.TestCase):
         self.assertEqual(report["different"], ["Objects"])
         self.assertEqual(report["initial"]["guestOnly"], ["object 1,5 Mirror"])
 
+    def test_shrine_displacement_excludes_profile_specific_items(self):
+        host, guest = peer(), peer()
+        host["initial"] += ["object 1,5 UpgradeShrine", "object 2,4 ShopCategory"]
+        guest["initial"] += ["object 3,5 UpgradeShrine", "object 2,4 ShopBooth"]
+        difference = compare(host, guest)["landmarks"]
+        self.assertEqual(difference["hostOnly"], ["object 1,5 UpgradeShrine"])
+        self.assertEqual(difference["guestOnly"], ["object 3,5 UpgradeShrine"])
+
     def test_duplicate_or_missing_twin(self):
         guest = peer()
         guest["initial"].pop()
