@@ -103,6 +103,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // carry (see BeholderArenaSync). Installed last and self-guarded, so a binding mismatch
             // for one boss cannot prevent the generic hooks above from being active.
             BeholderArenaSync.InstallHooks();
+            session.Ai.InstallMamaTickHooks();
         }
 
         void IOnFrameUpdate.OnFrameUpdate(double dt)

@@ -184,6 +184,32 @@ internal static class TestHarness
         switch (command)
         {
 #if DCMM_BETA
+            case "inputprobe":
+            {
+                var c = dc.Boot.Class.ME.controller;
+                var b = c.get_bindings();
+                int[] Codes(dc.hl.types.ArrayBytes_Int a) => Enumerable.Range(0,a.length).Select(i => LobbySession.GetBinding(a,i)).ToArray();
+                var h = ModEntry.me;
+                var g = dc.pr.Game.Class.ME;
+                return new { live = g?.curLevel?.map?.id?.ToString(), awake=g?.hero?.awake, init=g?.hero?.initDone,
+                    cine = g?.curCine?.GetType().Name, gctrl=g?.controller != null, me=h!=null,
+                    current=ModEntry.Instance?.game?.HashlinkPointer == g?.HashlinkPointer,
+                    ownerRef=ReferenceEquals(g?.hero?._level?.game, ModEntry.Instance?.game),
+                    heroRef=ReferenceEquals(g?.hero, ModEntry.Instance?.game?.hero),
+                    gameUser=g?.user!=null, gameData=g?.data!=null, sameLevel=g?.hero?._level?.game?.HashlinkPointer==g?.HashlinkPointer,
+                    gone=g?.hero?.destroyed, inactive=g?.hero?.isOutOfGame, paused=g?.paused, modal=g?.wasModalPause,
+                    cooldown=g?.hero?.cd?.fastCheck!=null, restart=ModEntry.Instance?.IsRestartingWorld(g),
+                    hx=g?.hero?.cx, hy=g?.hero?.cy,
+                    visible=g?.hero?.visible, gravity=g?.hero?.hasGravity, hasHead=g?.hero?.heroHead?.heroHasHead,
+                    heads=LevelEntityScan.OfType<Homunculus>(g?.curLevel).Select(x=>new {x.forCinematic,skill=x.sourceSkill!=null,x.destroyed,x.cx,x.cy}).ToArray(),
+                    life=g?.hero?.life, counter=g?.hud?.cellsCount?.value, real=g?.hero?.cells, c.mode, main = c.mainMode?.GetType().Name, c.isLocked, gc = c.gc != null,
+                    heldPad=Enumerable.Range(0, 12).Where(i => c.padIsDown(i)).ToArray(),
+                    pads = c.activeGamepads?.length, manual=h?.controller?.manualLock,
+                    mapping=Codes(dc.libs.heaps.GamePad.Class.MAPPING),
+                    primary=Codes(b.primary), secondary=Codes(b.secondary), padA=Codes(b.padA),padB=Codes(b.padB),padC=Codes(b.padC),
+                    cells=h?._level?.game?.hud?.cellsCount?.value, money=h?._level?.game?.hud?.moneyCount?.value,
+                    backpack=h?.inventory?.getBackpackWeapon()?.getItemKind()?.ToString() };
+            }
             case "fusion": case "fusion open": case "fusion cancel": case "fusion confirm":
             case "fusion next": case "fusion prev": case "fusion left": case "fusion right":
                 if (Enabled && int.TryParse(Environment.GetEnvironmentVariable("DCCM_SAVE_SLOT"), out _) &&
@@ -256,6 +282,14 @@ internal static class TestHarness
             case "testgold":
             case "testforge":
             case "pauseprobe":
+            case "roomprobe":
+            case "testside":
+            case "testside challenge":
+            case "testside conditional":
+            case "testside teleport":
+            case "testside regular":
+            case "testbag":
+            case "testtemplate":
             case "testresearch":
             case "testcharacter":
             case "testsave":
@@ -264,6 +298,57 @@ internal static class TestHarness
                     !int.TryParse(Environment.GetEnvironmentVariable("DCCM_SAVE_SLOT"), out _) ||
                     ModEntry.me is not { } player || player._level?.game is not { } game)
                     return "ERR requires a pinned test run";
+                if (command == "roomprobe")
+                {
+                    var area = player._level;
+                    return new {
+                        area.isSubLevel,
+                        doors = LevelEntityScan.OfType<ZDoor>(area).Where(d => !d.destroyed)
+                            .Select(d => new { kind = d.GetType().Name, d.cx, d.cy, d.linkId, d.lockZDoor, d.visited,
+                                dest = d.destMap?.id?.ToString(), parent = area.from?.map?.HashlinkPointer == d.destMap?.HashlinkPointer,
+                                arrival = d switch {
+                                    RunicZDoor r => r.isArrival, ChallengeZDoor c => c.isArrival,
+                                    ConditionalZDoor b => b.isArrival, TeleportZDoor t => t.isExit, _ => d.visited } }).ToArray(),
+                        returns = LevelEntityScan.OfType<Interactive>(area)
+                            .Where(d => !d.destroyed && d is EntranceTeleporter or SubTeleporter)
+                            .Select(d => new { kind = d.GetType().Name, d.cx, d.cy }).ToArray()
+                    };
+                }
+                if (command.StartsWith("testside", StringComparison.Ordinal))
+                {
+                    var door = LevelEntityScan.OfType<ZDoor>(player._level).Find(d =>
+                        !d.destroyed && d.destMap != null && command switch
+                        {
+                            "testside challenge" => d is ChallengeZDoor { isArrival: false },
+                            "testside conditional" => d is ConditionalZDoor { isArrival: false },
+                            "testside teleport" => d is TeleportZDoor { isExit: false },
+                            "testside regular" => d.GetType() == typeof(ZDoor),
+                            _ => d is RunicZDoor { isArrival: false }
+                        });
+                    if (door == null || player._level.isSubLevel) return "ERR no side room";
+                    bool save = false, animate = false;
+                    var map = door.destMap;
+                    int link = door.linkId;
+                    game.activateSubLevel(map, link, ref save, ref animate);
+                    return "OK";
+                }
+                if (command == "testbag")
+                {
+                    var item = new dc.tool.InventItem(new dc.tool.InventItemKind.Weapon("StartSword".AsHaxeString()));
+                    bool armory = false;
+                    var drop = new ItemDrop(player._level, player.cx, player.cy, item, false, ref armory);
+                    drop.init();
+                    return new { slot = player.inventory.hasBackpackSlot(), canStore=player.inventory.canPutInBackpack(item) };
+                }
+                if (command == "testtemplate")
+                {
+                    if (LobbySession.CurrentRole != NetRole.Host) return "ERR host only";
+                    var l = player._level;
+                    var bat = new dc.en.mob.Bat(l, player.cx + 4, player.cy - 2,
+                        "BatKamikaze".AsHaxeString(), l.map.mobDmgTier, l.map.mobLifeTier);
+                    bat.init();
+                    return bat.life;
+                }
                 if (command == "testmotion") return LobbySession.NetRef?.DescribeRemoteMotion() ?? "offline";
                 if (command == "pauseprobe")
                     return new { game.paused, game.wasModalPause, game._pauseAfterFrames,
@@ -719,6 +804,13 @@ internal static class TestHarness
         switch (parts[0].ToLowerInvariant())
         {
 #if DCMM_BETA
+            case "localpads":
+                if (parts.Length != 4 || !uint.TryParse(parts[1], out var pad1) ||
+                    !uint.TryParse(parts[2], out var pad2) || !int.TryParse(parts[3], out var durationMs) ||
+                    LocalCoop.LocalSeat.Current?.TestPads(pad1, pad2, durationMs) != true)
+                    output.AppendLine("ERR localpads packedXInput1 packedXInput2 milliseconds");
+                else output.AppendLine("OK");
+                break;
             case "localps2":
                 if (parts.Length != 5 || !uint.TryParse(parts[1], out var p1) ||
                     !uint.TryParse(parts[2], out var p2) || !int.TryParse(parts[3], out var layout) ||

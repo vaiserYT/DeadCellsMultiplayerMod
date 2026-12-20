@@ -65,6 +65,22 @@ public sealed class TeamTests
     }
 
     [Fact]
+    public void FreeHeadRequiresMatchingRoomAndNeverBecomesARevivePoint()
+    {
+        var key = new CharacterKey(Guid.NewGuid(), 2, 100);
+        var head = new DeathCheckpoint(key, "StiltVillage", 42, true, 150, 200, 0);
+        bool CanResume(DeathCheckpoint saved) => saved.CanResumeHead(key, "StiltVillage", 42, 0, 10, 10);
+        Assert.True(CanResume(head));
+        Assert.False(head.CanUseBody(key, "StiltVillage", 42, 10, 10));
+        Assert.False(CanResume(head with { HeadBranch = null }));
+        Assert.False(CanResume(head with { HeadBranch = 1 }));
+        Assert.False(CanResume(head with { MapSeed = 43 }));
+        Assert.False(CanResume(head with { X = 240 }));
+        Assert.False(CanResume(head with { Y = double.NaN }));
+        Assert.False(CanResume(head with { NeedsBody = false }));
+    }
+
+    [Fact]
     public void DeathSurvivesReconnectButBodyRequiresTheSameMap()
     {
         var dir = Directory.CreateTempSubdirectory("dcmm-down-");

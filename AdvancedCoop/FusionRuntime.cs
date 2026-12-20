@@ -33,7 +33,6 @@ public partial class ModEntry
 
     private void RegisterFusion()
     {
-        RegisterFusionHeads();
         Hook_Hero.canReceiveAttack += (orig, h, a) =>
             !(FusionBody(h) && _bond is { Driving: false }) && orig(h, a);
         Hook_Hero.updateMaxLife += (orig, h) =>
@@ -194,7 +193,7 @@ public partial class ModEntry
     }
 
     private int _virtualButtons;
-    private const int FirstFusionKey = 135;
+    internal const int FirstFusionKey = 135;
     private BindingProfiles? _combatKeys, _sourceKeys;
 
     private static BindingProfiles CombatBindings(BindingProfiles source)

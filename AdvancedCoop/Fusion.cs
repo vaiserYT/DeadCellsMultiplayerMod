@@ -50,7 +50,7 @@ public partial class ModEntry
     }
 #endif
     private bool NearAltar(Hero hero) => _altar is { } altar &&
-        Math.Abs(hero.cx - altar.cx) <= 3 && Math.Abs(hero.cy - altar.cy) <= 2;
+        Math.Abs(hero.cx - altar.cx) <= 2 && Math.Abs(hero.cy - altar.cy) <= 2;
 
     private DropItemData?[] FusionGear(Hero hero)
     {
@@ -232,7 +232,7 @@ public partial class ModEntry
             if (!b.Armed || b.Active || _inPassage) EndFusion(null, false);
             else { b.Received = Environment.TickCount64; b.Sent = 0; }
         }
-        if (!_inPassage) return;
+        if (!_inPassage || hero._level.isSubLevel) return;
         _altar = FusionAltar.Locate(hero);
         if (_altar != null) DrawAltar(hero);
     }
@@ -240,6 +240,7 @@ public partial class ModEntry
     private void TickFusion(Hero hero, NetNode net, long now, bool active)
     {
         if (_invitation != null && (now - _inviteAt > 2400 || !NearAltar(hero))) _invitation = null;
+        if (_inPassage) AnimateAltar(now);
         bool near = _inPassage && NearAltar(hero);
         if (near && !_wasNear && !_localFakeDead)
             TeamHint("Fusion altar · Up + Interact or Cooperate");

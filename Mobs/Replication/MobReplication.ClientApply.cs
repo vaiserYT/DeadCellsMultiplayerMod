@@ -304,16 +304,19 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             var hasGravity = true;
             try { hasGravity = boss.hasGravity; } catch { }
             var networkAttackActive = session.Ai.IsClientNetworkAttackActive(boss);
+            // During Massive Cuts the Queen hovers at zero vertical speed. The
+            // replica still has gravity, so treating her as grounded repeatedly
+            // applies the below-floor recovery lift in midair.
+            bool hovering = boss is dc.en.mob.boss.Queen &&
+                target.AnimPayload?.Contains("massivecuts", StringComparison.OrdinalIgnoreCase) == true;
             var jumpLikeMotion =
                 hasGravity &&
                 (IsJumpLikeAnimPayload(target.AnimPayload) ||
                  (networkAttackActive &&
                   double.IsFinite(target.Dy) &&
                   System.Math.Abs(target.Dy) > ClientJumpVelocityEpsilon));
-            var safeGroundedLanding =
-                hasGravity &&
-                (target.ForcePositionSnap || target.ForceVerticalPositionSnap);
-            var syncVerticalPosition = !hasGravity || jumpLikeMotion || safeGroundedLanding;
+            var syncVerticalPosition = !hasGravity || jumpLikeMotion ||
+                target.ForcePositionSnap || target.ForceVerticalPositionSnap;
 
             var currentX = GetWorldX(boss);
             var currentY = GetWorldY(boss);
@@ -330,7 +333,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (!target.ForcePositionSnap && elapsed > 0.0)
             {
                 predictedX += velocityXPx * elapsed;
-                if (syncVerticalPosition)
+                if (syncVerticalPosition && !hovering)
                     predictedY += velocityYPx * elapsed;
             }
 
@@ -340,7 +343,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // while the host remained safely landed. Recover upward only after the host is stable;
             // never push a boss down or interrupt a real host jump/fall.
             var recoverGroundedBossFromBelowFloor =
-                hasGravity &&
+                !hovering && hasGravity &&
                 !jumpLikeMotion &&
                 !target.ForceVerticalPositionSnap &&
                 ShouldRecoverGroundedMobFromBelowHost(
@@ -350,12 +353,12 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                     predictedX,
                     predictedY,
                     velocityYPx);
-            safeGroundedLanding =
-                hasGravity &&
+            var safeGroundedLanding =
+                !hovering && hasGravity &&
                 (target.ForcePositionSnap ||
                  target.ForceVerticalPositionSnap ||
                  recoverGroundedBossFromBelowFloor);
-            syncVerticalPosition = !hasGravity || jumpLikeMotion || safeGroundedLanding;
+            syncVerticalPosition = hovering || !hasGravity || jumpLikeMotion || safeGroundedLanding;
 
             var deltaX = predictedX - currentX;
             var deltaY = predictedY - currentY;
@@ -422,12 +425,17 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // repeatedly zeroing gravity was what left walking bosses hovering above the floor.
             try
             {
-                if (session.Ai.IsClientNetworkAttackActive(boss))
+                if (hovering)
+                {
+                    boss.dy = boss.bdy = 0;
+                    boss.fallStartY = nextY;
+                }
+                if (networkAttackActive)
                 {
                     boss.dx = double.IsFinite(target.Dx)
                         ? System.Math.Clamp(target.Dx, -ClientBossVisualVelocityMaxRawMagnitude, ClientBossVisualVelocityMaxRawMagnitude)
                         : 0.0;
-                    if (syncVerticalPosition)
+                    if (syncVerticalPosition && !hovering)
                     {
                         boss.dy = double.IsFinite(target.Dy)
                             ? System.Math.Clamp(target.Dy, -ClientBossVisualVelocityMaxRawMagnitude, ClientBossVisualVelocityMaxRawMagnitude)

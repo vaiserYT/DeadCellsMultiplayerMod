@@ -15,14 +15,32 @@ public partial class ModEntry
     private nint _upperLib, _lowerLib, _fusionGroup;
     private int _fusionFrame;
     private double _fusionAlpha;
-    private const int FrontOffset = 7;
-    private const int RearOffset = -11;
+    private Kinghead? _frontHead;
+    private Mask? _faceMask, _backMask;
+    private readonly List<dc.h2d.Object> _hiddenParts = new();
 
-    internal static int FusionHeadOffset(Kinghead head)
+    // Keep the native layers alive so their particle timers advance. Save only
+    // the visible ones. The next update or split restores exactly those layers.
+    private void ShowOriginalHead()
     {
-        if (Instance?._bond is not { Active: true, Driving: false } bond) return 0;
-        int slot = Array.IndexOf(clientIds, bond.Peer);
-        return slot >= 0 && ReferenceEquals(clientHeads[slot], head) ? FrontOffset : 0;
+        foreach (var part in _hiddenParts)
+            if (part.parent != null) part.set_visible(true);
+        _hiddenParts.Clear();
+    }
+
+    private void HideOriginalHead(dc.tool.HeroHead? h)
+    {
+        void Hide(dc.h2d.Object? part)
+        {
+            if (part is not { visible: true }) return;
+            _hiddenParts.Add(part);
+            part.set_visible(false);
+        }
+        Hide(h?.headNormalSb);
+        Hide(h?.headAddSb);
+        Hide(h?.customHeadSpr);
+        Hide(h?.customBackSpr);
+        Hide(h?.eye);
     }
 
     private static (double x, double y) HeadAnchor(HSprite spr, dc.hl.types.ArrayBytes_Int? bone)
@@ -35,25 +53,23 @@ public partial class ModEntry
     private static dc.hl.types.ArrayBytes_Int? HeroBone(Hero hero) =>
         (hero.animationTracks?.get(hero.spr.groupName) as dc.haxe.ds.StringMap)?.get("headBone".AsHaxeString()) as dc.hl.types.ArrayBytes_Int;
 
-    private bool _drawingDriverHead;
-    private void RegisterFusionHeads()
+    private static void AnchorHalf(Mask mask, double x, double y)
     {
-        // HeroHead lives in world space. Shift just the native head lookup during
-        // its FX update. Never override the game's forced pose or combat origin.
-        dc.tool.Hook_HeroHead.updateHeadFx += (orig, head, dt) =>
-        {
-            bool previous = _drawingDriverHead;
-            _drawingDriverHead = _bond is { Active: true, Driving: true, Body: { destroyed: false } hero } &&
-                hero.heroHead?.HashlinkPointer == head.HashlinkPointer;
-            try { orig(head, dt); }
-            finally { _drawingDriverHead = previous; }
-        };
-        Hook_Hero.get_headX += (orig, hero) => orig(hero) +
-            (_drawingDriverHead && FusionBody(hero) ? hero.dir * FrontOffset : 0);
+        // Only move the clipping rectangle. Both particle systems still see
+        // the same body-local origin, including when the sprite is mirrored.
+        mask.x = x;
+        mask.y = y;
+        mask.posChanged = true;
+        var origin = (dc.h2d.Object)mask.children.getDyn(0);
+        origin.x = -x;
+        origin.y = -y;
+        origin.posChanged = true;
     }
 
     private void ClearFusionAppearance()
     {
+        var front = _frontHead;
+        _frontHead = null;
         var head = _fusionHead;
         _fusionHead = null;
         // A departing level can have disposed the children already. Visual
@@ -61,20 +77,24 @@ public partial class ModEntry
         try
         {
             RestoreBody();
+            _faceMask?.remove();
+            _backMask?.remove();
             _fusionLegs?.remove();
             _fusionTorso?.remove();
         }
         catch (Exception ex) { LogVisualSyncFailureOnce("fusion costume cleanup", ex); }
         _fusionSprite = null;
+        _faceMask = _backMask = null;
         _fusionLegs = _fusionTorso = null;
         _fusionGroup = 0;
-        try { head?.dispose(); }
+        try { front?.dispose(); head?.dispose(); }
         catch (Exception ex) { LogVisualSyncFailureOnce("fusion head cleanup", ex); }
     }
 
     private void RestoreBody()
     {
         if (_fusionSprite is { destroyed: false } spr && spr.color.w == 0) spr.color.w = _fusionAlpha;
+        ShowOriginalHead();
         _fusionLegs?.set_visible(false);
         _fusionTorso?.set_visible(false);
     }
@@ -115,21 +135,35 @@ public partial class ModEntry
         }
         var headId = (bond.Driving ? king.RemoteHeadSkinId :
             hero.heroHead?.forcedCustomHead?.item?.ToString() ?? hero._level.game.user.heroHeadSkin?.ToString()) ?? "BaseFlame";
-        if (_fusionSprite?.HashlinkPointer != spr.HashlinkPointer || _fusionHead?.FusionSkin != headId)
+        var faceId = (bond.Driving ? hero.heroHead?.forcedCustomHead?.item?.ToString() ??
+            hero._level.game.user.heroHeadSkin?.ToString() : king.RemoteHeadSkinId) ?? "BaseFlame";
+        if (_fusionSprite?.HashlinkPointer != spr.HashlinkPointer || _fusionHead?.FusionSkin != headId ||
+            _frontHead?.FusionSkin != faceId)
         {
             ClearFusionAppearance();
             _fusionSprite = spr;
             _fusionAlpha = spr.color.w;
             _fusionLegs = new Bitmap(null, spr);
             _fusionTorso = new Bitmap(null, spr);
+            _backMask = new Mask(64, 96, spr);
+            _faceMask = new Mask(64, 96, spr);
             _fusionHead = new Kinghead(hero, king, hero._level) { FusionSkin = headId };
+            _frontHead = new Kinghead(hero, king, hero._level) { FusionSkin = faceId };
             bool ui = false;
-            _fusionHead.init(hero._level, spr, ref ui);
+            _fusionHead.init(hero._level, new dc.h2d.Object(_backMask), ref ui);
+            _frontHead.init(hero._level, new dc.h2d.Object(_faceMask), ref ui);
         }
         var (x, y) = HeadAnchor(spr, bond.Driving ? HeroBone(hero) : king.ResolveHeadSkeleton());
-        _fusionHead.MotionX = bond.Driving ? hero.dx : clientHeads[slot]?.MotionX ?? 0;
-        _fusionHead.MotionY = bond.Driving ? hero.dy : clientHeads[slot]?.MotionY ?? 0;
-        _fusionHead.UpdateFusion(hero._level.game.ftime, driver, x + RearOffset, y - 2, driver.visible && !king.Actions.HideHead);
+        double seam = Math.Round(x), top = Math.Round(y) - 64;
+        AnchorHalf(_backMask!, seam - 64, top);
+        AnchorHalf(_faceMask!, seam, top);
+        ShowOriginalHead();
+        HideOriginalHead(bond.Driving ? hero.heroHead : clientHeads[slot]);
+        bool visible = driver.visible && !king.Actions.HideHead;
+        _fusionHead.MotionX = _frontHead!.MotionX = bond.Driving ? hero.dx : clientHeads[slot]?.MotionX ?? 0;
+        _fusionHead.MotionY = _frontHead.MotionY = bond.Driving ? hero.dy : clientHeads[slot]?.MotionY ?? 0;
+        _fusionHead.UpdateFusion(hero._level.game.ftime, driver, x, y + 1, visible);
+        _frontHead.UpdateFusion(hero._level.game.ftime, driver, x, y + 1, visible);
 
         if (_fusionGroup != spr.groupName.HashlinkPointer || _fusionFrame != spr.frame ||
             _upperLib != donor.lib.HashlinkPointer || _lowerLib != spr.lib.HashlinkPointer)

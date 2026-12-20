@@ -140,6 +140,8 @@ public static class BossStateSync
             // read nothing and wrote nothing, and her phase never crossed the wire at all.
             try
             {
+                if (mob is MamaTick tick && MamaTickPose.Capture(tick) is { } pose)
+                    parts.Add("mt:" + pose.Encode());
                 if (BossReflection.TryReadMember(mob, "isEmerged") is bool emerged)
                     parts.Add(EmergedPrefix + (emerged ? "1" : "0"));
             }
@@ -220,6 +222,7 @@ public static class BossStateSync
         int? phaseVal = null;
         int? actionVal = null;
         bool? emergedVal = null;
+        MamaTickPose? tickPose = null;
         bool? vulnerableVal = null;
         bool? platformsVal = null;
         int? targetVal = null;
@@ -248,6 +251,9 @@ public static class BossStateSync
                 if (int.TryParse(t[TargetPrefix.Length..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var u))
                     targetVal = u;
             }
+            else if (mob is MamaTick && t.StartsWith("mt:", StringComparison.Ordinal) &&
+                     MamaTickPose.TryParse(t[3..], out var pose))
+                tickPose = pose;
             else if (t.StartsWith(EmergedPrefix, StringComparison.OrdinalIgnoreCase))
             {
                 var s = t[EmergedPrefix.Length..].Trim();
@@ -384,6 +390,8 @@ public static class BossStateSync
                 }
             }
 
+            if (tickPose.HasValue && mob is MamaTick tick && !BossFinaleSync.IsPlaying(tick))
+                tickPose.Value.Apply(tick);
             if (emergedVal.HasValue)
             {
                 try

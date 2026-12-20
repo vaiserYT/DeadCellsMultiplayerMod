@@ -36,11 +36,40 @@ internal sealed partial class LocalSeat
     internal static uint ReadPad(int index, LocalBindings settings)
     {
         if (settings.AdapterMode == 0 && XInputGetState((uint)index, out var pad) == 0)
-            return LocalControls.Pad(pad.Buttons, pad.LT, pad.RT, pad.LX, pad.LY, pad.RX, pad.RY);
+            return DecodePad(pad);
         return LegacyPad.Read(index, settings.SquareFirst);
     }
 
-    private uint PadActions(uint mask) => Seat == 1 ? _bindings.MapPad(mask) : mask;
+    private dc.tool.BindingProfiles? _padProfile, _padSource;
+
+    // Override only the guest's gameplay actions. Leave UI actions (including
+    // backpack Y) on native face buttons and never persist to dc_options.
+    private dc.tool.BindingProfiles GuestBindings(dc.tool.BindingProfiles source)
+    {
+        if (_padSource?.HashlinkPointer == source.HashlinkPointer) return _padProfile!;
+        if (source.padA is not { length: >= 29 } || source.padB is not { length: >= 29 } ||
+            source.padC is not { length: >= 29 } ||
+            LobbySession.GetBinding(source.padA, 0) < 0 ||
+            LobbySession.GetBinding(source.primary, 2) == ModEntry.FirstFusionKey) return source;
+        var guest = new dc.tool.BindingProfiles
+        {
+            primary = source.primary, secondary = source.secondary, third = source.third,
+            padA = source.padA.copy(), padB = source.padB.copy(), padC = source.padC.copy()
+        };
+        ReadOnlySpan<int> actions = [11,13,10,12,0,1,2,3,5,4,6,7,28,9,8];
+        for (int i = 4; i < actions.Length; i++)
+        {
+            int offset = actions[i] * sizeof(int);
+            Marshal.WriteInt32(guest.padA.bytes, offset, LocalControls.PadCodes[_bindings.Pad[i]]);
+            Marshal.WriteInt32(guest.padB.bytes, offset, -1);
+            Marshal.WriteInt32(guest.padC.bytes, offset, -1);
+        }
+        // Retain the secondary stick-click shortcut for inventory swaps.
+        Marshal.WriteInt32(guest.padB.bytes, 20 * sizeof(int), LocalControls.PadCodes[_bindings.Pad[20]]);
+        _padSource = source;
+        return _padProfile = guest;
+    }
+
     private ReadOnlySpan<int> PhysicalKeys => Device == Device.KeyboardLeft ? LocalControls.Left : _bindings.Keys;
     private nint _window;
     private uint _held, _taps, _physical;
@@ -54,6 +83,17 @@ internal sealed partial class LocalSeat
     private int _x, _y, _width, _height;
     private bool _focused;
     private int? _originalMode, _displayMode;
+    private uint _pressedPad;
+    private dc.tool.MainMode? _originalMain;
+
+    private void SelectPad(dc.tool.Controller ctrl)
+    {
+        _originalMain ??= ctrl.mainMode;
+        ctrl.mode = dc.tool.Controller.Class.ENABLE_PAD | dc.tool.Controller.Class.ENABLE_KEY;
+        if (ctrl.mainMode is dc.tool.MainMode.MM_Gamepad) return;
+        ctrl.mainMode = new dc.tool.MainMode.MM_Gamepad();
+        ctrl.onChange?.Invoke();
+    }
 
     private static bool _installed;
     private readonly int _parentPid;
@@ -114,10 +154,25 @@ internal sealed partial class LocalSeat
         Log.Information("[LocalCoop] seat={Seat} device={Device} port={Port}", seat.Seat + 1, seat.Device, seat.Port);
         if (_installed) return;
         _installed = true;
-        // Bypass the game's "last active controller" selection. Each local pad
-        // is sampled separately and mapped to this copy's keyboard actions.
+        // Keep automatic device selection isolated. The controller queries
+        // below read only this seat, even when both SDL devices are visible.
         dc.libs.heaps.Hook_GamePad.enableDevice += static (orig, self, pad) => { if (Current == null) orig(self, pad); };
         dc.tool.Hook_Controller.onAnyPadEnabled += static (orig, self, pad) => { if (Current == null) orig(self, pad); };
+        dc.tool.Hook_Controller.get_bindings += static (orig, self) =>
+        {
+            var bindings = orig(self);
+            return Current is { Seat: 1, UsesKeyboard: false } seat && bindings != null
+                ? seat.GuestBindings(bindings) : bindings!;
+        };
+        dc.tool.Hook_Controller.updateMainMode += static (orig, self) =>
+        {
+            if (Current is { UsesKeyboard:false } seat) seat.SelectPad(self);
+            else orig(self);
+        };
+        dc.tool.Hook_Controller.padIsDown += static (orig, self, code) => Current is { } seat
+            ? !seat.UsesKeyboard && LocalControls.PadButton(seat._physical,code) : orig(self,code);
+        dc.tool.Hook_Controller.padIsPressed += static (orig, self, code) => Current is { } seat
+            ? !seat.UsesKeyboard && LocalControls.PadButton(seat._pressedPad,code) : orig(self,code);
         Hook_Window.@event += (orig, self, e) =>
         {
             if (Current is not { } player) { orig(self, e); return; }
@@ -131,7 +186,8 @@ internal sealed partial class LocalSeat
         };
         Hook__Key.onEvent += (orig, e) =>
         {
-            if (Current is { } player && !player._dispatch && e.kind.Index is EventKind.Indexes.EKeyDown or EventKind.Indexes.EKeyUp) return;
+            if (Current is { } player && !player._dispatch && e.keyCode is not (>= ModEntry.FirstFusionKey and <= ModEntry.FirstFusionKey + 3) &&
+                e.kind.Index is EventKind.Indexes.EKeyDown or EventKind.Indexes.EKeyUp) return;
             orig(e);
         };
     }
@@ -160,7 +216,10 @@ internal sealed partial class LocalSeat
             Tick();
         }
         if (_originalMode is { } mode && dc.Boot.Class.ME?.controller is { } controller)
+        {
             controller.mode = mode;
+            if (_originalMain != null) controller.mainMode = _originalMain;
+        }
         _shared?.Restore(Seat);
         Current = null;
         if (_displayMode is { } displayMode)
@@ -172,7 +231,15 @@ internal sealed partial class LocalSeat
         _page.Dispose();
     }
 
-    internal bool WeaponHeld(int slot) => slot is 0 or 1 && (_physical & (1u << (6 + slot))) != 0;
+    internal bool WeaponHeld(int slot)
+    {
+        if (slot is not (0 or 1)) return false;
+        if (UsesKeyboard) return (_physical & (1u << (6 + slot))) != 0;
+        var b = dc.Boot.Class.ME?.controller?.get_bindings();
+        return b != null && (LocalControls.PadButton(_physical, LobbySession.GetBinding(b.padA, slot + 2)) ||
+            LocalControls.PadButton(_physical, LobbySession.GetBinding(b.padB, slot + 2)) ||
+            LocalControls.PadButton(_physical, LobbySession.GetBinding(b.padC, slot + 2)));
+    }
 
     internal void PublishHost() => _view.Write(8, Port);
     internal int GuestProgress => _view.ReadInt32(SharedWindow.GuestProgress);
@@ -186,7 +253,8 @@ internal sealed partial class LocalSeat
             if (dc.Boot.Class.ME?.controller is { } ctrl)
             {
                 _originalMode ??= ctrl.mode;
-                ctrl.mode = dc.tool.Controller.Class.ENABLE_KEY;
+                if (UsesKeyboard) ctrl.mode = dc.tool.Controller.Class.ENABLE_KEY;
+                else SelectPad(ctrl);
             }
             var now = Environment.TickCount64;
             var window = Window.Class.getInstance.Invoke();
@@ -231,6 +299,7 @@ internal sealed partial class LocalSeat
             if (revision != _revision)
             {
                 _revision = revision;
+                _padSource = _padProfile = null;
                 _bindings = LocalBindings.Load();
                 _taps = 0;
             }
@@ -250,6 +319,8 @@ internal sealed partial class LocalSeat
                     {
                         int key = bindings[i];
                         int state = GetAsyncKeyState(key);
+                        if (Device == Device.KeyboardLeft && i == 21 && !_bindings.Keys.Contains(89))
+                            state |= (int)GetAsyncKeyState(89);
                         if (Device == Device.KeyboardRight && LocalControls.HasNumberAlias(bindings, i))
                             state |= (int)GetAsyncKeyState(key - 48);
                         if (state < 0) down |= 1u << i;
@@ -258,10 +329,13 @@ internal sealed partial class LocalSeat
                     mask = LocalControls.KeyboardFrame(down, _taps, _held, wasFocused);
                 }
                 else
-                    mask = PadActions(ReadPad(Device == Device.Pad1 ? 0 : 1, _bindings));
+                    mask = ReadPad(Device == Device.Pad1 ? 0 : 1, _bindings);
             }
             _taps = 0;
+            _pressedPad = mask & ~_physical;
+            if (!UsesKeyboard && _pressedPad != 0) _pressCount++;
             _physical = mask;
+            if (!UsesKeyboard) mask &= (1u << 22) | (1u << 23);
             if (_focused && UsesKeyboard && !capturing)
                 mask = _weaponTaps.Sample(mask, _held, now);
             else
@@ -279,7 +353,7 @@ internal sealed partial class LocalSeat
                 var ev = new Event(kind, ref x, ref y) { keyCode = keys[i] };
                 window.@event(ev);
             }
-            if ((mask & ~_held) != 0) _pressCount++;
+            if (UsesKeyboard && (mask & ~_held) != 0) _pressCount++;
             _held = mask;
         }
         catch (Exception ex)
@@ -302,11 +376,13 @@ internal sealed partial class LocalSeat
         Log.Information("[LocalCoop] P{Seat} SDL{Major} window {X},{Y} {Width}x{Height}", Seat+1,sdl.Major,_x,_y,_width,_height);
     }
 
-    internal object Probe() => new { Seat, shared = _shared?.Attached == true, owner = _shared?.Owner.ToInt64(), device = Device.ToString(), _pressCount, _focused, _fault, _held, _x, _y, _width, _height,
+    internal object Probe() => new { Seat, shared = _shared?.Attached == true, owner = _shared?.Owner.ToInt64(), device = Device.ToString(), _pressCount, _focused, _fault, _held = UsesKeyboard ? _held : _physical, _x, _y, _width, _height,
 #if DCMM_BETA
         geometry = _shared?.ProbeGeometry(),
 #endif
-        blurred = Window.Class.getInstance.Invoke()?.wasBlurred, left = Key.Class.isDown(65), right = Key.Class.isDown(68), jump = Key.Class.isDown(32) };
+        blurred = Window.Class.getInstance.Invoke()?.wasBlurred, left = UsesKeyboard ? Key.Class.isDown(65) : LocalControls.PadButton(_physical, 17),
+        right = UsesKeyboard ? Key.Class.isDown(68) : LocalControls.PadButton(_physical, 18),
+        jump = UsesKeyboard ? Key.Class.isDown(32) : LocalControls.PadButton(_physical, 0) };
 
 #if DCMM_BETA
     // Simulate two raw joyGetPosEx reports, including a gap in WinMM device IDs.
@@ -323,7 +399,7 @@ internal sealed partial class LocalSeat
             state.X = state.Y = 32768;
             return 0;
         }
-        TestHold(PadActions(LegacyPad.Read(Device == Device.Pad1 ? 0 : 1, layout == 2, 4, Poll)), ms);
+        TestHold(LegacyPad.Read(Device == Device.Pad1 ? 0 : 1, layout == 2, 4, Poll), ms);
         return true;
     }
 #endif
@@ -333,7 +409,7 @@ internal sealed partial class LocalSeat
         // Synthetic device input passes through the same binding tables as hardware.
         uint mask = Device is Device.KeyboardLeft or Device.KeyboardRight
             ? LocalControls.Keyboard(Device, PhysicalKeys, key => key == code)
-            : PadActions(LocalControls.Pad((ushort)code, 0, 0, 0, 0, 0, 0));
+            : LocalControls.Pad((ushort)code, 0, 0, 0, 0, 0, 0);
         TestHold(mask, ms);
     }
 
@@ -343,6 +419,23 @@ internal sealed partial class LocalSeat
         _testMask = mask;
         _testUntil = Environment.TickCount64 + System.Math.Clamp(ms, 0, 2500);
     }
+
+    private static uint DecodePad(PadState pad) =>
+        LocalControls.Pad(pad.Buttons, pad.LT, pad.RT, pad.LX, pad.LY, pad.RX, pad.RY);
+
+#if DCMM_BETA
+    internal bool TestPads(uint first, uint second, int duration)
+    {
+        if (!Tools.TestHarness.Enabled || Device is not (Device.Pad1 or Device.Pad2) ||
+            duration is < 1 or > 2500) return false;
+        static PadState Decode(uint raw) => new()
+        {
+            Buttons = (ushort)raw, LT = (byte)(raw >> 16), RT = (byte)(raw >> 24)
+        };
+        TestHold(DecodePad(Decode(Device == Device.Pad1 ? first : second)), duration);
+        return true;
+    }
+#endif
 
     [StructLayout(LayoutKind.Sequential)]
     private struct PadState

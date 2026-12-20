@@ -9,6 +9,26 @@ namespace DeadCellsMultiplayerMod.ProtocolReplay.Tests;
 public sealed class LocalControlsTests
 {
     [Fact]
+    public void NativePadCodesDistinguishTriggersShouldersAndBackpack()
+    {
+        uint Report(ushort buttons = 0, byte lt = 0, byte rt = 0) =>
+            LocalControls.Pad(buttons, lt, rt, 0, 0, 0, 0);
+        var guest = new LocalBindings();
+        Assert.Equal(new[] { 11, 10, 9, 8 }, guest.Pad[8..12]);
+        Assert.True(LocalControls.PadButton(Report(lt: 255), 6));
+        Assert.True(LocalControls.PadButton(Report(rt: 255), 7));
+        Assert.True(LocalControls.PadButton(Report(0x100), 8));
+        Assert.True(LocalControls.PadButton(Report(0x200), 9));
+        Assert.False(LocalControls.PadButton(Report(0x300), 6));
+        Assert.False(LocalControls.PadButton(Report(0x300), 7));
+        guest.AssignPad(7, 6);
+        Assert.Equal(2, LocalControls.PadCodes[guest.Pad[7]]);
+        Assert.True(LocalControls.PadButton(Report(0x8000), 3));
+        Assert.False(LocalControls.PadButton(Report(0x4000), 3));
+        Assert.False(LocalControls.PadButton(0xffffffff, -1));
+    }
+
+    [Fact]
     public void MenuRequiresTwoDistinctSlotsInTheSharedStore()
     {
         for (int host = -1; host <= 10; host++)

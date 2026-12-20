@@ -311,6 +311,7 @@ namespace DeadCellsMultiplayerMod
 
         internal static void StopNetworkFromMenu([System.Runtime.CompilerServices.CallerMemberName] string reason = "")
         {
+            if (_inActualRun) ModEntry.Instance?.SaveFreeHead(force: true);
             if (_role == NetRole.Client && _inActualRun)
                 SaveCharacter(ModEntry.me, force: true);
             // The receive loop may have already won the disconnect race. A duplicate

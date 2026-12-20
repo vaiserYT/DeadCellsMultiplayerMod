@@ -1,4 +1,5 @@
 using System.Reflection;
+using ModCore.Utilities;
 using Type = System.Type;
 using dc.en;
 using dc.pr;
@@ -141,7 +142,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 for (var i = 3; i < parameters.Length; i++)
                 {
                     var parameterType = parameters[i].ParameterType;
-                    if (parameterType.IsValueType || parameterType == typeof(string))
+                    if (parameterType.IsValueType || parameterType == typeof(string) || parameterType == typeof(dc.String))
                         continue;
 
                     usable = false;
@@ -174,12 +175,20 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             for (var i = 3; i < parameters.Length; i++)
             {
                 var parameter = parameters[i];
-                if (parameter.ParameterType == typeof(string))
+                if (parameter.ParameterType == typeof(string) || parameter.ParameterType == typeof(dc.String))
                 {
                     // Template mobs (Bat/S_Worm/etc.) need their real kind during native
                     // construction to find assets and skill data. A later HP snapshot cannot
                     // repair a constructor that already dereferenced a null kind.
-                    args[i] = DeadCellsMultiplayerMod.PortableCore.MobSpawnAuthority.RequireKind(typeSignature);
+                    var kind = DeadCellsMultiplayerMod.PortableCore.MobSpawnAuthority.RequireKind(typeSignature);
+                    args[i] = parameter.ParameterType == typeof(dc.String) ? kind.AsHaxeString() : (object)kind;
+                    continue;
+                }
+                int tierStart = parameters[3].ParameterType == typeof(dc.String) ? 4 : 3;
+                if (parameters.Length == tierStart + 2 && i >= tierStart &&
+                    parameters[tierStart].ParameterType == typeof(int) && parameters[tierStart + 1].ParameterType == typeof(int))
+                {
+                    args[i] = i == tierStart ? level.map.mobDmgTier : level.map.mobLifeTier;
                     continue;
                 }
                 if (parameter.HasDefaultValue)
@@ -228,14 +237,16 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             Level? level = null;
             try
             {
-                level = ModCore.Modules.Game.Instance?.HeroInstance?._level;
+                level = dc.pr.Game.Class.ME?.hero?._level;
             }
             catch
             {
                 level = null;
             }
 
-            if (level == null)
+            // A biome and its optional rooms share a generation. A late parent
+            // heartbeat must never create its entire population in a side room.
+            if (level == null || level.isSubLevel || currentLevel?.HashlinkPointer != level.HashlinkPointer)
             {
                 MobSyncTrace.LogClientSpawn(runtimeClass, false, "no_level");
                 return null;
@@ -255,7 +266,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 // world pixels. Feeding pixels straight in placed every replica 24x too far out,
                 // usually outside the level entirely.
                 var cx = (int)System.Math.Floor(x / PixelsPerCase);
-                var cy = (int)System.Math.Floor(y / PixelsPerCase);
+                var cy = (int)System.Math.Ceiling(y / PixelsPerCase) - 1;
+                if (cx < 0 || cy < 0 || cx >= level.map.wid || cy >= level.map.hei)
+                    return null;
 
                 // Mark the construction window: the entity registers itself from inside its own
                 // constructor, and the registry must not mistake this stand-in for a game spawn.

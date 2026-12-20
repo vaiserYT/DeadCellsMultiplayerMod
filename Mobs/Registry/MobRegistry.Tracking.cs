@@ -493,6 +493,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             ResetBossIdentityStateLocked();
             _clientMobTombstonesBySyncId.Clear();
             _seededHealth.Clear();
+            _generatedClientMobs.Clear();
+            _unmatchedLastSnapshot.Clear();
             _lastHostMobRegistryToken = 0;
             _lastHostMobRegistrySendFrame = -99999.0;
             _hostMobRegistryResendsRemaining = 0;

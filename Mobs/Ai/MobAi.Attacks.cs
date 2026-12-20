@@ -225,7 +225,10 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 bool aliveForInterrupt;
                 try { aliveForInterrupt = !mob.destroyed && mob.life > 0; }
                 catch { aliveForInterrupt = false; }
-                if (aliveForInterrupt)
+                // Mama Tick's harvest releases its charge before the second
+                // claw strikes. Lock the AI as usual, but let the scripted
+                // callbacks finish. Phase changes and lethal hits cancel them.
+                if (aliveForInterrupt && mob is not dc.en.mob.boss.MamaTick)
                     Bosses.BossReflection.TryInterruptMobSkills(mob);
             }
         }

@@ -10,8 +10,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
 {
     internal sealed partial class MobAi
     {
-        private void TryQueueClientMobAttack(Mob mob, string skillId, bool requiresTargetInArea, int? data, int targetUserId, int attackDir)
+        private void TryQueueClientMobAttack(Mob mob, in NetNode.MobAttack attack)
         {
+            var skillId = attack.SkillId;
             if (mob == null || string.IsNullOrWhiteSpace(skillId))
                 return;
 
@@ -23,7 +24,9 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             if (GiantArenaSync.OwnsActor(mob) || BossFinaleSync.IsPlaying(mob) || !GiantArenaSync.PreparePattern(mob, ref skillId))
                 return;
 
-            var intent = new ClientMobAttackIntent(skillId, requiresTargetInArea, data, targetUserId, attackDir);
+            var intent = new ClientMobAttackIntent(skillId, attack.RequiresTargetInArea, attack.Data, attack.TargetUserId, attack.Dir);
+            if (mob is dc.en.mob.boss.MamaTick tick && HandleTickAttack(tick, attack, intent))
+                return;
             if (BossSyncHelpers.IsBossMob(mob))
             {
                 MarkClientBossSkillCallbackLease(mob);

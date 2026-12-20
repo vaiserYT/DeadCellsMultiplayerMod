@@ -190,7 +190,7 @@ namespace DeadCellsMultiplayerMod.KingHead
                     AnchorFrame = frame;
                 }
                 TrySetForcedPos(
-                    AnimationTrack_Impl_.Class.x(bone, frame) - frameData.realWid * pivot.centerFactorX + ModEntry.FusionHeadOffset(this),
+                    AnimationTrack_Impl_.Class.x(bone, frame) - frameData.realWid * pivot.centerFactorX,
                     AnimationTrack_Impl_.Class.y(bone, frame) - frameData.realHei * pivot.centerFactorY - 3);
             }
             else if (forcedPos == null)

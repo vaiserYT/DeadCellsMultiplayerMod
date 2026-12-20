@@ -734,6 +734,7 @@ namespace DeadCellsMultiplayerMod
                 orig(level);
             };
             RegisterBodyChoice();
+            RegisterReturnStones();
             Hook_Hero.kill += Hook_Hero_kill;
             Hook_Hero.onDie += Hook_Hero_onDie;
             Hook_Hero.onDamage += Hook_Hero_onDamage;
@@ -1197,6 +1198,7 @@ namespace DeadCellsMultiplayerMod
 
         private void Hook__Save_save(Hook__Save.orig_save orig, User u, bool onlyGameData)
         {
+            SaveFreeHead(force: true);
             if (FusionBody(u.game?.hero)) EndFusion("Fusion ended before saving.");
             if (_netRole == NetRole.Client)
                 LobbySession.SaveCharacter(u.game?.hero, force: true);
@@ -1231,6 +1233,7 @@ namespace DeadCellsMultiplayerMod
                 return;
             }
 
+            DisposeAllRemoteDownedCines();
             // Never let multiplayer GhostKing / KingSkin avatars enter MSave. A persisted GhostKing
             // reloads through KingSkin.initGfx with a null cooldown map and fatals the game.
             //
@@ -1637,6 +1640,7 @@ namespace DeadCellsMultiplayerMod
                 return;
 
             me = localHero;
+            LobbySession.RefreshRestoredHud(localHero);
             ResumeDeath(localHero);
             if (_netRole == NetRole.Client && !_restoreDownOnLaunch)
                 LobbySession.SaveCharacter(localHero);

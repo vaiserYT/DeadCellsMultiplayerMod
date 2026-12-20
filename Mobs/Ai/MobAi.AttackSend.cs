@@ -38,6 +38,8 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // replayed / out-of-order boss attacks deterministically via a high-water mark.
             var attackSeq = session.Registry.NextHostBossAttackSeq(mob);
             var attackEvent = $"attack|{encodedSkill}|0|0|{reqTarget}|{dataVal}|{targetUserId}|{dir}|{attackSeq}";
+            if (mob is dc.en.mob.boss.MamaTick tick && TryCaptureTickCharge(tick, skillId, out var cue))
+                attackEvent += "|" + cue;
             var mobType = BuildMobStateTypeSignature(mob);
             var update = new NetNode.MobEventUpdate(mobSyncId, x, y, dir, session.Replication.SingleEvent(attackEvent), mobType, identityToken);
             MobSyncTrace.LogSendMobEvents(MobSyncNetRoleForTrace(net), session.Replication.SingleUpdate(update));

@@ -661,7 +661,10 @@ namespace DeadCellsMultiplayerMod
                                 downedCine != null &&
                                 !downedCine.destroyed)
                             {
-                                downedCine.UpdateTarget(drawX, drawY, remote.Dir);
+                                downedCine.UpdateTarget(drawX, drawY, remote.Dir,
+                                    downed.HasHeadPosition ? downed.HeadX : null,
+                                    downed.HasHeadPosition ? downed.HeadY : null,
+                                    downed.HasHeadAnim ? downed.HeadAnim : null);
                             }
                         }
                     }

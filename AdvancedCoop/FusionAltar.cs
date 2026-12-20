@@ -7,7 +7,7 @@ namespace DeadCellsMultiplayerMod;
 
 internal sealed record FusionAltar(int cx, int cy)
 {
-    // A stand-alone prop on the entrance walkway. Never borrow an interactable's
+    // A stand-alone prop on the way out. Never borrow an interactable's
     // position or activation volume, even in a passage without the mutation shop.
     internal static FusionAltar? Locate(Hero hero)
     {
@@ -23,12 +23,29 @@ internal sealed record FusionAltar(int cx, int cy)
         {
             if (e.destroyed) continue;
             if (e is Examinable obj && obj.customId?.ToString() == "pile") avoid.Add((e.cx, 15));
+            else if (e is Exit or dc.en.inter.door.BasicDoor) avoid.Add((e.cx, 4));
             else if (e is Interactive) avoid.Add((e.cx, 6));
+        }
+        // The final lighthouse stairway has a walk-in trigger instead of a
+        // destination door. Objects on the floors below must not block the landing.
+        var top = LevelEntityScan.OfType<ExitToQueenTrigger>(level).Find(e => !e.destroyed);
+        if (top != null)
+        {
+            var props = LevelEntityScan.OfType<Interactive>(level);
+            for (int y = top.cy + 5; y < Math.Min(h - 1, top.cy + 45); y++)
+            {
+                var sameFloor = props.Where(e => !e.destroyed && Math.Abs(e.cy - y) <= 3)
+                    .Select(e => (e.cx, 4)).ToList();
+                var spot = Find(cells, w, h, Math.Min(w - 1, top.cx + 20), y, top.cx, sameFloor) ??
+                           Find(cells, w, h, Math.Max(0, top.cx - 20), y, top.cx, sameFloor);
+                if (spot != null) return spot;
+            }
         }
         var exits = LevelEntityScan.OfType<Exit>(level).Where(e => !e.destroyed).ToArray();
         var entrance = exits.FirstOrDefault(e => e.destLevel == null);
         int sx = entrance?.cx ?? hero.cx, sy = entrance?.cy ?? hero.cy;
-        var exit = exits.MaxBy(e => Math.Abs(e.cx - sx));
+        var exit = exits.Where(e => e.destLevel != null).MaxBy(e => Math.Abs(e.cx - sx))
+            ?? exits.MaxBy(e => Math.Abs(e.cx - sx));
         return Find(cells, w, h, sx, sy, exit?.cx ?? w / 2, avoid, exit?.cy);
     }
 
@@ -38,38 +55,19 @@ internal sealed record FusionAltar(int cx, int cy)
         bool Floor(int x, int y) => x >= 0 && x < w && y >= 2 && y + 1 < h &&
             (cells[(y + 1) * w + x] & 9) != 0 && (cells[y * w + x] & 25) == 0 &&
             (cells[(y - 1) * w + x] & 25) == 0 && (cells[(y - 2) * w + x] & 25) == 0;
+        // Start four tiles in front of the outgoing gate, including reversed
+        // layouts and passages where the entrance and exit are on different floors.
         int direction = exit < sx ? -1 : 1;
-        foreach (var dy in new[] { 0, 1, -1 })
+        int row = exitY ?? sy;
+        ReadOnlySpan<int> rows = [row, row - 1, row + 1];
+        for (int step = 4; step < Math.Abs(exit - sx); step++)
         {
-            int y = sy + dy;
-            if (!Floor(sx, y)) continue;
-            // Derive the center from the ledge ends, independent of fractional spawn offsets.
-            int left = sx, right = sx;
-            while (Floor(left - 1, y)) left--;
-            while (Floor(right + 1, y)) right++;
-            int entrance = direction < 0 ? right : left;
-            for (int step = 0; step <= right - left; step++)
+            int x = exit - direction * step;
+            if (avoid.Any(a => Math.Abs(x - a.x) < a.distance)) continue;
+            foreach (int y in rows)
             {
-                int x = entrance + direction * (12 + step);
-                if (x < left + 2 || x > right - 2) break;
-                if (avoid.All(a => Math.Abs(x - a.x) >= a.distance)) return new(x, y);
-            }
-            for (int step = 11; step >= 3; step--)
-            {
-                int x = entrance + direction * step;
-                if (x >= left + 2 && x <= right - 2 && avoid.All(a => Math.Abs(x - a.x) >= a.distance)) return new(x, y);
-            }
-        }
-        // Sewer passages start on a tiny shelf above a long drop. Look for
-        // a level stretch of the main corridor below, along the path to the exit.
-        if (exitY is int row && row >= 2 && row + 1 < h)
-        {
-            for (int step = 12; step < Math.Abs(exit - sx); step++)
-            {
-                int x = sx + direction * step;
-                if (!Floor(x, row) || !Floor(x - 1, row) || !Floor(x + 1, row) ||
-                    !Floor(x - 2, row) || !Floor(x + 2, row)) continue;
-                if (avoid.All(a => Math.Abs(x - a.x) >= a.distance)) return new(x, row);
+                if (Floor(x, y) && Floor(x - 1, y) && Floor(x + 1, y) &&
+                    Floor(x - 2, y) && Floor(x + 2, y)) return new(x, y);
             }
         }
         return null;

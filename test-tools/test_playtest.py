@@ -136,6 +136,24 @@ class RunnerTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertFalse(paired(a, b | {key: None}))
 
+    def test_continue_checks_both_free_head_owners(self):
+        from playtest import downed_heads_match
+        owner, partner = self.world.players
+        owner["downed"] = True
+        head = dict(skill=False, destroyed=False, forCinematic=False)
+        local, other = dict(heads=[head]), dict(heads=[])
+        replica = dict(id=owner["player"], action=dict(kind="Homunculus", parts=18, x=116, y=72))
+        a, b = dict(local=dict(x=116, y=80)), dict(remote=[replica])
+        self.assertTrue(downed_heads_match([owner, partner], [local, other], [a, b]))
+        self.assertTrue(downed_heads_match([partner, owner], [other, local], [b, a]))
+        self.assertFalse(downed_heads_match([owner, partner], [local, local], [a, b]))
+        self.assertFalse(downed_heads_match([owner, partner], [dict(heads=[head, head]), other], [a, b]))
+        replica["id"] = 0
+        self.assertFalse(downed_heads_match([owner, partner], [local, other], [a, b]))
+        replica["id"] = owner["player"]
+        replica["action"]["x"] += 64
+        self.assertFalse(downed_heads_match([owner, partner], [local, other], [a, b]))
+
     def test_continue_needs_foreign_user_and_live_world(self):
         a, b = self.world.players
         for p in (a, b):

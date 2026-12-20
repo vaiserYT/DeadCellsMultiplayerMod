@@ -161,6 +161,16 @@ namespace DeadCellsMultiplayerMod
                     continue;
                 }
 
+                // Side rooms share the biome id, but their coordinates and
+                // corpses are local to the corresponding branch.
+                if (TryGetLocalLevelContext(out _, out var branch) &&
+                    net.TryGetRemoteRoom(state.UserId, out _, out var otherBranch) && branch != otherBranch)
+                {
+                    DisposeRemoteDownedCine(state.UserId);
+                    continue;
+                }
+                // DOWN can arrive before the first position on Continue.
+                clientIds[index] = state.UserId;
                 var client = clients[index];
                 if (client == null)
                 {

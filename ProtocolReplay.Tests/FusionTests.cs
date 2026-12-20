@@ -5,9 +5,9 @@ namespace DeadCellsMultiplayerMod.ProtocolReplay.Tests;
 public sealed class FusionTests
 {
     [Theory]
-    [InlineData(1, 59, 12)]
-    [InlineData(58, 0, 47)]
-    public void AltarIsOnTheEntranceWalkwayInEitherDirection(int start, int exit, int expected)
+    [InlineData(1, 59, 55)]
+    [InlineData(58, 0, 4)]
+    public void AltarIsOnTheExitWalkwayInEitherDirection(int start, int exit, int expected)
     {
         var cells = new int[60 * 5];
         Array.Fill(cells, 1, 60 * 4, 60);
@@ -16,12 +16,21 @@ public sealed class FusionTests
     }
 
     [Fact]
+    public void AltarFitsBetweenPassageDoorAndExit()
+    {
+        var cells = new int[150 * 32];
+        Array.Fill(cells, 1, 150 * 30, 150);
+        Assert.Equal(new FusionAltar(136, 29), FusionAltar.Find(cells, 150, 32, 33, 29, 140,
+            [(113, 15), (132, 4), (140, 4)], 29));
+    }
+
+    [Fact]
     public void ShortSewerEntranceUsesTheLowerCorridor()
     {
         var cells = new int[60 * 12];
         Array.Fill(cells, 1, 60 * 4, 8);
         Array.Fill(cells, 1, 60 * 11, 60);
-        Assert.Equal(new FusionAltar(16, 10), FusionAltar.Find(cells, 60, 12, 4, 3, 58, [(4, 6), (37, 15)], 10));
+        Assert.Equal(new FusionAltar(54, 10), FusionAltar.Find(cells, 60, 12, 4, 3, 58, [(4, 6), (37, 15)], 10));
     }
 
     [Fact]
@@ -29,8 +38,8 @@ public sealed class FusionTests
     {
         var cells = new int[60 * 5];
         Array.Fill(cells, 8, 60 * 4, 60);
-        Assert.Equal(new FusionAltar(36, 3), FusionAltar.Find(cells, 60, 5, 1, 3, 59, [(12, 15), (30, 6)]));
-        cells[60 * 4 + 25] = 0;
+        Assert.Equal(new FusionAltar(36, 3), FusionAltar.Find(cells, 60, 5, 1, 3, 59, [(12, 15), (51, 15)]));
+        Array.Clear(cells, 60 * 4 + 25, 35);
         Assert.Null(FusionAltar.Find(cells, 60, 5, 1, 3, 59, [(12, 15)]));
     }
 
