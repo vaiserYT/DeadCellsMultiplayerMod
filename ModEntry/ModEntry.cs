@@ -415,10 +415,11 @@ namespace DeadCellsMultiplayerMod
             for (int i = 0; i < clients.Length; i++)
             {
                 clients[i]?.Actions.Clear();
+                clients[i]?.ReleaseWorldReferences();
                 var head = clientHeads[i];
                 if (head != null)
                 {
-                    head.dispose();
+                    head.DisposeRemote();
                     clientHeads[i] = null;
                 }
                 clients[i] = null!;
@@ -695,6 +696,7 @@ namespace DeadCellsMultiplayerMod
             Hook__LevelStruct.get += Hook__LevelStruct_get;
             Hook_LevelGen.generateGraph += Hook_LevelGen_generateGraph;
             Hook_LevelGen.generate += Hook_LevelGen_generate;
+            RegisterWorldPlacement();
             Hook_Game.genSecretLevel += Hook_Game_genSecretLevel;
             LocalCoop.LocalSeat.Initialize();
             Hook_Boot.update += hook_boot_update;
@@ -1189,6 +1191,9 @@ namespace DeadCellsMultiplayerMod
                 LobbySession.ReleaseForeignWorldUser(user);
                 if (ReferenceEquals(game, self))
                 {
+                    GhostHero.ClearLabels();
+                    _levelStructForGraphSync = null;
+                    ResetLocalHeroPositionSendCache();
                     me = null!;
                     game = null;
                     kingInitialized = false;

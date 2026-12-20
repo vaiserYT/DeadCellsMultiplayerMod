@@ -218,6 +218,8 @@ internal static class TestHarness
 #endif
             case "probe":
                 return Probe();
+            case "worldprobe":
+                return MobSync.WorldProbe();
             case "actiontrace":
                 return ModEntry.clients.Where(g => g != null).Select(g => g.Actions.TakeTrace()).ToArray();
             case "actionprobe":
@@ -437,6 +439,13 @@ internal static class TestHarness
                 return "OK";
             case "sessionprobe":
                 return SessionProbe();
+#if DCMM_BETA
+            case "heapcheck":
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                Hashlink.HashlinkNative.hl_gc_major();
+                return SessionProbe();
+#endif
             case "sessiongc":
                 if (CoopSession.Current != null || LobbySession.IsInActualRun()) return "ERR session still active";
                 GC.Collect();
@@ -532,6 +541,8 @@ internal static class TestHarness
             ghosts = ModEntry.clients.Count(c => c != null), retired = Retired.Count, menus = Menus.Count,
             ready = LobbySession.ReadSessionSnapshot().LocalReady, inRun = LobbySession.IsInActualRun(),
             heap = GC.GetTotalMemory(false), memory = proc.PrivateMemorySize64, handles = proc.HandleCount,
+            textures = dc.Boot.Class.ME?.engine?.mem?.textures?.length, texBytes = dc.Boot.Class.ME?.engine?.mem?.texMemory,
+            managedCommit = GC.GetGCMemoryInfo().TotalCommittedBytes,
             threads = proc.Threads.Count, queues = MainThreadPump.PendingCounts(),
             activeMenus = Menus.Count(w => w.Target is MultiplayerModUI.Connection.ConnectionUI ui && ui.IsLiveMenu),
             countdown = LobbySession._hostDisconnectCountdownActive };

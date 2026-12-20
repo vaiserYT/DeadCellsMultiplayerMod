@@ -6,6 +6,11 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
     /// <summary>Read-only views of the mob registry for Tools/TestHarness.</summary>
     public partial class MobsSynchronization
     {
+        internal static object WorldProbe()
+        {
+            lock (Sync) return session.Registry.WorldProbeLocked();
+        }
+
         // Compare the fast path to the native accessor on a real level, outside timing runs.
         internal static string TestMobBuckets()
         {

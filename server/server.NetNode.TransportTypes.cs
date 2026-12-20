@@ -3,11 +3,13 @@ using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using Steamworks;
+using DeadCellsMultiplayerMod;
 
 public sealed partial class NetNode
 {
     private sealed class ClientConnection : IDisposable
     {
+        public LiveJoin Join { get; } = new(LobbySession.IsInActualRun());
         public TcpClient Client { get; }
         public NetworkStream Stream { get; }
         public SemaphoreSlim SendLock { get; } = new(1, 1);
@@ -35,6 +37,7 @@ public sealed partial class NetNode
 
     private sealed class SteamClientConnection : IDisposable
     {
+        public LiveJoin Join { get; } = new(LobbySession.IsInActualRun());
         public CSteamID SteamId { get; }
         public SemaphoreSlim SendLock { get; } = new(1, 1);
         public int AssignedId { get; }

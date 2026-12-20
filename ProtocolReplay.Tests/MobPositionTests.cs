@@ -62,6 +62,20 @@ public sealed class MobPositionTests
         Assert.Equal(2.25, MobReplication.GroundedCorrectionLimit(100, 0, false));
     }
 
+    [Theory]
+    [InlineData(true, 8, 0, 0, true)]
+    [InlineData(true, 8, 2, 0, false)]
+    [InlineData(true, 8, 0, 0.2, false)]
+    [InlineData(false, 8, 12, 0.2, true)]
+    [InlineData(false, 0.1, 0, 0, false)]
+    [InlineData(false, 96, 0, 0, false)]
+    [InlineData(false, double.NaN, 0, 0, false)]
+    public void SleepingCorrectionsRespectFloorsAndLeaveLargeDriftToRecovery(
+        bool gravity, double x, double y, double vy, bool allowed)
+    {
+        Assert.Equal(allowed, MobReplication.CanFollowSleepingSample(gravity, x, y, vy));
+    }
+
     [Fact]
     public void LargeDriftNeedsMultipleFreshSamplesAndResetsAfterRecovery()
     {

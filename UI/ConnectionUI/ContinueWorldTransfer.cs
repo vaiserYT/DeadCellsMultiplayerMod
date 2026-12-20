@@ -48,11 +48,49 @@ namespace DeadCellsMultiplayerMod
 
         // ---------------------------------------------------------------- host
 
+        internal static bool TryResumePeer(Action<string> send)
+        {
+            // Run only on the game thread. Never load an older save when the game
+            // refuses a checkpoint, e.g. while changing biomes.
+            try
+            {
+                var game = dc.pr.Game.Class.ME;
+                var id = MUser.GetCurrentCoopId();
+                if (game?.curLevel == null || ModEntry.TeamRestartInProgress ||
+                    string.IsNullOrWhiteSpace(id) || !dc.Main.Class.ME.writeSave())
+                {
+                    _log?.Warning("[NetMod][Continue] Current world cannot be saved yet. Toggle ready to retry.");
+                    return false;
+                }
+                if (!TrySendContinueWorldToClients(out var reason, send))
+                {
+                    _log?.Warning("[NetMod][Continue] Rejoin snapshot failed: {Reason}", reason);
+                    return false;
+                }
+                var intent = RunLaunchCoordinator.GetPendingLaunchIntent();
+                var json = Newtonsoft.Json.JsonConvert.SerializeObject(new
+                {
+                    levelDesc = GetCachedLevelDescSync() ?? new LevelDescSync(),
+                    launchAction = PendingLaunchAction.LoadSave.ToString(),
+                    launchCustom = intent.Custom, launchStreamEnabled = intent.StreamEnabled,
+                    newCoopWorldPrepared = false, coopId = id, hostHasContinueSave = true
+                });
+                send("GEN|" + json + "\n");
+                _log?.Information("[NetMod][Continue] Sent live rejoin snapshot for {Level}", game.curLevel.map.id.ToString());
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _log?.Warning(ex, "[NetMod][Continue] Rejoin snapshot failed");
+                return false;
+            }
+        }
+
         /// <summary>
         /// Host: send the selected multiplayer slot's save to every joining player. Must be called
         /// before the launch intent goes out, so the world is complete when they act on it.
         /// </summary>
-        internal static bool TrySendContinueWorldToClients(out string reason)
+        internal static bool TrySendContinueWorldToClients(out string reason, Action<string>? target = null)
         {
             reason = string.Empty;
             var net = NetRef;
@@ -87,7 +125,10 @@ namespace DeadCellsMultiplayerMod
                 {
                     var start = i * ContinueWorldChunkChars;
                     var size = Math.Min(ContinueWorldChunkChars, text.Length - start);
-                    net.SendContinueWorldChunk(id, i, count, text.Substring(start, size));
+                    var chunk = text.Substring(start, size);
+                    if (target == null) net.SendContinueWorldChunk(id, i, count, chunk);
+                    else target(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                        $"CWORLD|{id}|{i}|{count}|{chunk}\n"));
                 }
 
                 _log?.Information(

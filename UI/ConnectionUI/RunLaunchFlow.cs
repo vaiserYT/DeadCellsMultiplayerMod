@@ -51,7 +51,7 @@ internal static partial class LobbySession
             initialLevelSeed: null,
             difficulty: bossCells,
             bossCells: bossCells,
-            dlcFlags: 0,
+            dlcFlags: (ulong)Math.Max(0, WorldBaseline.InstalledDlc()),
             saveSlot: ResolveSaveSlotNumber(null),
             route: route,
             targetArena: initialLevelId);

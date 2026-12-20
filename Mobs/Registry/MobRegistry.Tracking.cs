@@ -98,6 +98,19 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 }
             }
 
+            if (rebuildAccepted && level != null && LobbySession.NetRef?.IsAlive == true)
+            {
+                var baseline = WorldBaseline.Capture(level, candidateTrackedMobs, out var rows);
+                lock (Sync)
+                {
+                    if (generationAfterRebuild == _levelIdentityGeneration && ReferenceEquals(level, currentLevel))
+                    {
+                        _world = baseline;
+                        _initialRows = rows;
+                    }
+                }
+            }
+
             MobSyncTrace.LogRebuildCandidate(
                 role,
                 levelId,
@@ -494,7 +507,12 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             _clientMobTombstonesBySyncId.Clear();
             _seededHealth.Clear();
             _generatedClientMobs.Clear();
-            _unmatchedLastSnapshot.Clear();
+            _confirmedRoster = null;
+            _world = null;
+            _initialRows = null;
+            _hostWorld = null;
+            _firstDifference = null;
+            _lastSequence = _retiredExtras = _missing = 0;
             _lastHostMobRegistryToken = 0;
             _lastHostMobRegistrySendFrame = -99999.0;
             _hostMobRegistryResendsRemaining = 0;

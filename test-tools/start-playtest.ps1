@@ -17,8 +17,8 @@ $exe = Join-Path $GameRoot "coremod\core\host\startup\DeadCellsModding.exe"
 $mod = Join-Path $GameRoot "coremod\mods\DeadCellsMultiplayerMod"
 $manifest = Get-Content -LiteralPath (Join-Path $mod "modinfo.json") -Raw | ConvertFrom-Json
 $installed = Get-Item -LiteralPath (Join-Path $mod "DeadCellsMultiplayerMod.dll")
-if ($manifest.version -ne "0.9.2" -or $installed.VersionInfo.ProductName -ne "DeadCellsMultiplayerMod (isolated playtest)") {
-    throw "Expected isolated playtest build 0.9.2. Refusing to run on regular saves."
+if ($manifest.version -ne "0.9.3" -or $installed.VersionInfo.ProductName -ne "DeadCellsMultiplayerMod (isolated playtest)") {
+    throw "Expected isolated playtest build 0.9.3. Refusing to run on regular saves."
 }
 $package = Join-Path $PSScriptRoot "..\DeadCellsMultiplayerMod\DeadCellsMultiplayerMod.dll"
 if ((Test-Path -LiteralPath $package) -and

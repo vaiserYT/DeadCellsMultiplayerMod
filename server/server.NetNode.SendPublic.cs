@@ -434,7 +434,7 @@ public sealed partial class NetNode
             ? $"{safeId}|{sequence.ToString(CultureInfo.InvariantCulture)}|{safeSeed}"
             : $"{safeId}|{safeSeed}";
         if (sequence > 0 && generation is { } seeds)
-            payload += string.Create(CultureInfo.InvariantCulture, $"|{seeds.Level}|{seeds.Game}");
+            payload += string.Create(CultureInfo.InvariantCulture, $"|{seeds.Level}|{seeds.Game}|{seeds.Curses.Encode()}");
 
         if (_role == NetRole.Host)
         {
@@ -989,15 +989,18 @@ public sealed partial class NetNode
     /// Host spawn table: NetId + type + spawn position so clients bind without using native/list ids.
     /// </summary>
     public void SendMobRegistry(int generation, IReadOnlyList<MobRegistryEntry> entries)
+        => SendMobRegistry(generation, entries, null);
+
+    internal void SendMobRegistry(int generation, IReadOnlyList<MobRegistryEntry> entries, WorldStamp? stamp)
     {
         if (_role != NetRole.Host)
             return;
         if (!HasAnyConnection())
             return;
-        if (entries == null || entries.Count == 0)
+        if (entries == null || (entries.Count == 0 && !stamp.HasValue))
             return;
 
-        var line = MobWireCodec.BuildMobRegistryLine(generation, entries);
+        var line = MobWireCodec.BuildMobRegistryLine(generation, entries, stamp);
         _ = SendLineSafe(line);
     }
 

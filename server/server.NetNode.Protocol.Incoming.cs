@@ -212,11 +212,13 @@ public sealed partial class NetNode
                 return true;
 
             var payload = line["MOBREG|".Length..];
-            if (TryParseMobRegistryPayload(payload, out var parsedRegistry) && parsedRegistry.Count > 0)
+            if (TryParseMobRegistryPayload(payload, out var parsedRegistry, out var registryGeneration, out var worldStamp) &&
+                (parsedRegistry.Count > 0 || worldStamp.HasValue))
             {
                 lock (_sync)
                 {
-                    AppendBoundedLocked(_pendingMobRegistry, parsedRegistry, PendingMobStateLimit);
+                    if (_pendingMobRegistry.Count >= 4) _pendingMobRegistry.Dequeue();
+                    _pendingMobRegistry.Enqueue((parsedRegistry, registryGeneration, worldStamp));
                     _hasRemote = true;
                 }
             }
@@ -717,6 +719,8 @@ public sealed partial class NetNode
                     }
 
                     ReadySync.ReceiveRemoteReady(effectiveId.Value, ready);
+                    if (ready && _role == NetRole.Host && senderId.HasValue)
+                        QueueLiveJoin(senderId.Value);
 
                     if (_role == NetRole.Host && senderId.HasValue)
                         forwardLine = BuildReadyLine(effectiveId.Value, ready);

@@ -52,9 +52,7 @@ namespace DeadCellsMultiplayerMod
             return _netRole != NetRole.None &&
                    _net != null &&
                    _net.IsAlive &&
-                   me != null &&
-                   lostBody != null &&
-                   ReferenceEquals(lostBody, me);
+                   IsLocalDeathHero(lostBody);
         }
 
         private bool SuppressVanillaHeroDeathCinematic(Hero? lostBody, dc.GameCinematic? cine)

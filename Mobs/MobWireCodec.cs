@@ -222,7 +222,7 @@ internal static class MobWireCodec
     /// MOBREG|&lt;generation&gt;|&lt;netId&gt;,&lt;escapedType&gt;,&lt;x&gt;,&lt;y&gt;;...
     /// Type is Uri-escaped so commas/pipes in signatures cannot break the table.
     /// </summary>
-    public static string BuildMobRegistryLine(int generation, IReadOnlyList<NetNode.MobRegistryEntry> entries)
+    public static string BuildMobRegistryLine(int generation, IReadOnlyList<NetNode.MobRegistryEntry> entries, WorldStamp? stamp = null)
     {
         var sb = MobLineBuilder.Value!;
         sb.Clear();
@@ -262,6 +262,11 @@ internal static class MobWireCodec
                     AppendInvariant(sb, e.MaxLife);
                 }
             }
+        }
+        if (stamp.HasValue)
+        {
+            if (entries?.Count > 0) sb.Append(EntrySep);
+            sb.Append(stamp.Value.Encode());
         }
         sb.Append('\n');
         return sb.ToString();

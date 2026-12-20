@@ -20,10 +20,10 @@ internal sealed class MobActivitySchedule
     // Vanilla may cull a remote-only mob again on every update. It still needs promotion
     // each time, but only the transition needs a forced snapshot. Normal deltas and
     // reliable keyframes continue independently. A skipped scan errs on the safe side.
-    internal bool BeginWake(int id)
+    internal bool BeginWake(int id, uint scanInterval = 1)
     {
         if (id <= 0) return false;
-        bool first = !lastWake.TryGetValue(id, out uint previous) || unchecked(frame - previous) > 1;
+        bool first = !lastWake.TryGetValue(id, out uint previous) || unchecked(frame - previous) > scanInterval;
         lastWake[id] = frame;
         return first;
     }

@@ -25,6 +25,7 @@ namespace DeadCellsMultiplayerMod
             new GhostLabelManager(new DisplayScaleProvider());
 
         internal static object? LabelMetrics() => (_labelManager as GhostLabelManager)?.TextMetrics();
+        internal static void ClearLabels() => (_labelManager as GhostLabelManager)?.Clear();
 
         private readonly Hero _me;
         private static ILogger? _log;
@@ -154,6 +155,7 @@ namespace DeadCellsMultiplayerMod
                 failures.Add(ex);
             }
 
+            k.ReleaseWorldReferences();
             if (failures != null && failures.Count > 0)
                 _log?.Warning("[NetMod] GhostKing dispose reported {Count} step failure(s)", failures.Count);
         }

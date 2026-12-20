@@ -9,7 +9,7 @@ namespace DeadCellsMultiplayerMod
 {
     public class DeadBase : dc.GameCinematic
     {
-        private readonly Hero _hero;
+        private Hero _hero;
         private HeroDeadCorpse? _corpse;
         private Homunculus? _homunculus;
         private dc.ui.Pointer? _guide;
@@ -101,6 +101,9 @@ namespace DeadCellsMultiplayerMod
             DisposeHomunculus();
             RestoreHeroVisibility();
             EnsureViewportTracksHero(immediate: true);
+            _DeadBase.Release(this);
+            _hero = null!;
+            RetiredProxy<DeadBase>.Clear(this);
         }
 
         private void EnsureCorpse()

@@ -96,6 +96,16 @@ public sealed class GhostLabelManager : IGhostRenderer
         {
             RemoveLabel(entity);
         }
+        _staleLabels.Clear();
+    }
+
+    internal void Clear()
+    {
+        foreach (var state in _labels.Values) state.Remove();
+        _labels.Clear();
+        _staleLabels.Clear();
+        _resize.Clear();
+        _occupied.Clear();
     }
 
     internal void RemoveLabel(dc.Entity entity)

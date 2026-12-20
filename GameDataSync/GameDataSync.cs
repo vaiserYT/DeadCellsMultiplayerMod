@@ -73,7 +73,8 @@ namespace DeadCellsMultiplayerMod
         /// </remarks>
         /// <param name="Level">What the host passed to LevelGen.generate; places rooms, mobs and altars.</param>
         /// <param name="Game">The host's run seed at that moment; a re-rolled level replaces it.</param>
-        public readonly record struct LevelGenerationSeeds(int Level, int Game);
+        /// <param name="Curses">Run-wide curse selection, including the next possible destinations.</param>
+        public readonly record struct LevelGenerationSeeds(int Level, int Game, CursedBiomes Curses);
 
         private sealed class RemoteLevelSeedSync
         {
@@ -715,11 +716,16 @@ namespace DeadCellsMultiplayerMod
                 double.IsNaN(seed) || double.IsInfinity(seed))
                 return;
 
-            LevelGenerationSeeds? generation = parts.Length >= 5 &&
-                int.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out var levelSeed) &&
-                int.TryParse(parts[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out var gameSeed)
-                    ? new LevelGenerationSeeds(levelSeed, gameSeed)
-                    : null;
+            LevelGenerationSeeds? generation = null;
+            if (parts.Length > 3)
+            {
+                if (parts.Length != 8 ||
+                    !int.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out var levelSeed) ||
+                    !int.TryParse(parts[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out var gameSeed) ||
+                    !CursedBiomes.TryParse(parts[5], parts[6], parts[7], out var curses))
+                    return;
+                generation = new LevelGenerationSeeds(levelSeed, gameSeed, curses);
+            }
 
             lock (_levelSeedLock)
             {

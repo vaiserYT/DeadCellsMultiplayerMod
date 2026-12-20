@@ -180,4 +180,45 @@ public sealed partial class NetNode
             await Task.Delay(100, cancellationToken).ConfigureAwait(false);
         }
     }
+
+    // Bound to the connection, never to a reusable player id.
+    internal sealed class LiveJoin(bool alreadyPlaying)
+    {
+        private int _claimed;
+        public bool NeedsWorld(string? kind) => alreadyPlaying && !GameDataSync.IsBossRushLaunchKind(kind);
+        public bool TryClaim(string? kind) => NeedsWorld(kind) && Interlocked.Exchange(ref _claimed, 1) == 0;
+        public void Retry() => Volatile.Write(ref _claimed, 0);
+    }
+
+    private void QueueLiveJoin(int id)
+    {
+        LiveJoin join;
+        Action<string> send;
+        Func<bool> current;
+        string? kind;
+        lock (_hostCacheSync) kind = _cachedHostLaunchKind;
+        lock (_clientsLock)
+        {
+            if (_useSteamTransport && _steamClients.TryGetValue(id, out var steam) && steam.HandshakeComplete)
+            {
+                join = steam.Join;
+                send = line => _ = SendLineToSteamClientSafe(steam, line);
+                current = () => IsCurrentSteamClientConnection(steam);
+            }
+            else if (!_useSteamTransport && _clients.TryGetValue(id, out var tcp) && tcp.HandshakeComplete)
+            {
+                join = tcp.Join;
+                send = line => _ = SendLineToClientSafe(tcp, line);
+                current = () => { lock (_clientsLock) return _clients.TryGetValue(id, out var c) && c == tcp; };
+            }
+            else return;
+        }
+        if (!join.TryClaim(kind)) return;
+        MainThreadPump.EnqueueCriticalMainThreadCoalesced($"net:livejoin:{id}", () =>
+        {
+            if (!IsCurrentNetworkSession() || !current() || !LobbySession.IsInActualRun()) return;
+            if (!TryGetRemoteReady(id, out var ready) || !ready || !LobbySession.TryResumePeer(send))
+                join.Retry();
+        });
+    }
 }

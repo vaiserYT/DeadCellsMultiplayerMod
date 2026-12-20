@@ -780,6 +780,12 @@ public sealed partial class NetNode
             cachedBossesHpMult = _cachedHostBossesHpMult;
         }
 
+        if (connection.Join.NeedsWorld(cachedLaunchKind))
+        {
+            cachedSeed = null;
+            cachedRunCommitPayload = cachedRunExecutePayload = cachedRunReadyPayload = null;
+            cachedGeneratePayload = null;
+        }
         if (cachedSerializerSeq.HasValue && cachedSerializerUid.HasValue)
             await SendLineToSteamClientSafe(connection, $"HXSYNC|{cachedSerializerSeq.Value}|{cachedSerializerUid.Value}\n").ConfigureAwait(false);
         if (cachedBossRune.HasValue)

@@ -254,6 +254,17 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
                 return false;
             }
 
+            // A throttled last step must still differ from the last SENT position
+            // when it is retried, even if the mob stopped in the meantime.
+            var movementOnly = !forceFullState && hadPrevious && !lifeChanged && !payloadChanged &&
+                               !teleportDiscontinuity && (positionChanged || animChanged);
+            if (movementOnly && (!animChanged || string.IsNullOrEmpty(animPayload)) &&
+                !IsHostMobMoveDue(mob, mobSyncId))
+            {
+                lock (Sync) EnqueueHostMobDirtyLocked(mobSyncId, HostMobDirtyFlags.Move);
+                return false;
+            }
+
             lock (Sync)
             {
                 hostLastSentMobStatesBySyncId[mobSyncId] = current;
@@ -262,8 +273,7 @@ namespace DeadCellsMultiplayerMod.Mobs.MobsSynchronization
             // Ordinary movement can use the droppable MOBMOVE stream. Teleports/warps must use a
             // reliable MOBSTATE keyframe so one lost realtime packet cannot leave the peer at the
             // pre-teleport position for the rest of the fight.
-            if (!forceFullState && hadPrevious && !lifeChanged && !payloadChanged &&
-                !teleportDiscontinuity && (positionChanged || animChanged))
+            if (movementOnly)
             {
                 sendStateSnapshot = false;
                 moveSnapshot = new NetNode.MobMoveSnapshot(

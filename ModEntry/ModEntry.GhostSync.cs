@@ -546,7 +546,7 @@ namespace DeadCellsMultiplayerMod
             newHead.init(localLevel, client.spr, Ref<bool>.From(ref fromUI));
             clientHeads[slot] = newHead;
             client.head = newHead;
-            existing?.dispose();
+            existing?.DisposeRemote();
             pendingClientHeadRecreate[slot] = false;
             clientNextHeadRecreateTick[slot] = 0;
             MarkGhostHeadDirty(slot, immediate: true);
@@ -1355,7 +1355,7 @@ namespace DeadCellsMultiplayerMod
             clientHeads[slot] = null;
             if (head != null && !TryDisposeRuntimeProcessImmediately(head))
             {
-                try { head.dispose(); } catch { }
+                try { head.DisposeRemote(); } catch { }
             }
             pendingClientHeadRecreate[slot] = false;
             ResetGhostHeadRuntimeState(slot);
@@ -1379,6 +1379,7 @@ namespace DeadCellsMultiplayerMod
                     }
                     catch { }
                 }
+                client.ReleaseWorldReferences();
             }
             clientLastHeadAnims[slot] = null;
             clientLastDirs[slot] = 0;
@@ -1459,13 +1460,14 @@ namespace DeadCellsMultiplayerMod
                 try
                 {
                     if (!TryDisposeRuntimeProcessImmediately(head))
-                        head.dispose();
+                        head.DisposeRemote();
                 }
                 catch
                 {
                 }
             }
 
+            clients[slot]?.ReleaseWorldReferences();
             clients[slot] = null!;
             pendingClientHeadRecreate[slot] = false;
             ResetGhostHeadRuntimeState(slot);
@@ -1489,7 +1491,7 @@ namespace DeadCellsMultiplayerMod
             var head = clientHeads[slot];
             if (head != null)
             {
-                head.dispose();
+                head.DisposeRemote();
                 clientHeads[slot] = null;
             }
             pendingClientHeadRecreate[slot] = false;
@@ -1502,6 +1504,7 @@ namespace DeadCellsMultiplayerMod
                 client.destroy();
                 client.dispose();
                 client.disposeGfx();
+                client.ReleaseWorldReferences();
             }
             clients[slot] = null!;
             clientLastHeadAnims[slot] = null;
@@ -1852,12 +1855,11 @@ namespace DeadCellsMultiplayerMod
 
         private void ClearCoopGhostRuntimeRefs()
         {
-            var ghost = _ghost;
+            GhostHero.ClearLabels();
             _ghost = null!;
             _ghostOwnerHero = null;
             _ghostOwnerGame = null;
             _ghostBootstrapNet = null;
-            _ = ghost;
         }
 
         internal void DisposeCoopGhostRuntimeForWorldTeardown(dc.pr.Game? disposingGame = null)

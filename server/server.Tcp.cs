@@ -236,6 +236,13 @@ public sealed partial class NetNode
                         cachedBossesHpMult = _cachedHostBossesHpMult;
                     }
 
+                    // A live world replaces the old NewGame barrier for this connection only.
+                    if (connection.Join.NeedsWorld(cachedLaunchKind))
+                    {
+                        cachedSeed = null;
+                        cachedRunCommitPayload = cachedRunExecutePayload = cachedRunReadyPayload = null;
+                        cachedGeneratePayload = null;
+                    }
                     if (cachedSerializerSeq.HasValue && cachedSerializerUid.HasValue)
                         await SendLineToClientSafe(connection, $"HXSYNC|{cachedSerializerSeq.Value}|{cachedSerializerUid.Value}\n").ConfigureAwait(false);
 
