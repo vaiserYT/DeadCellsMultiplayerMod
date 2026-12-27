@@ -62,6 +62,7 @@
     <Copy SourceFiles="$(SteamApi64HintPath)" DestinationFolder="$(_ModOutputDir)" SkipUnchangedFiles="true" />
   </Target>
   <ItemGroup>
+    <Compile Remove="CoopFixes\**" />
     <Compile Remove="local-play\**" />
     <ProjectReference Include="local-play\Launcher.csproj" ReferenceOutputAssembly="false" Private="false"
                       AdditionalProperties="Version=$(Version)" />
