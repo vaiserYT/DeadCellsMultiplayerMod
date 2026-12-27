@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Version>0.3.1</Version>
+    <ModType>mod</ModType>
+    <ModMain>CoopFixes.Entry</ModMain>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <AutoInstallMod>false</AutoInstallMod>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="DeadCellsCoreModding.MDK" Version="1.0.1" />
+    <ModDependency Include="DeadCellsMultiplayerMod" />
+    <Reference Include="DeadCellsMultiplayerMod">
+      <HintPath>$(DCCM_MDK_ROOT)\..\..\mods\DeadCellsMultiplayerMod\DeadCellsMultiplayerMod.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>
